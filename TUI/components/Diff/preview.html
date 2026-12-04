@@ -1,0 +1,22 @@
+<!-- @dsCard group="Code" height=420 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Diff — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+
+  var oldT = ['export function total(items) {', '  let sum = 0', '  for (const it of items) sum += it.price', '  return sum', '}'].join('\n');
+  var newT = ['export function total(items, tax = 0) {', '  let sum = 0', '  for (const it of items) sum += it.price * it.qty', '  return Math.round(sum * (1 + tax))', '}'].join('\n');
+  function Demo() {
+    var split = React.useState(false);
+    return h(T.Screen, null,
+      h(T.Diff, { title: 'cart.ts', oldText: oldT, newText: newT, cols: 80, split: split[0] }),
+      h('div', { style: { height: 18 } }),
+      h(T.Diff, { title: 'cart.ts', oldText: oldT, newText: newT, cols: 80, split: true }));
+  }
+  ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

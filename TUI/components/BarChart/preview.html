@@ -1,0 +1,27 @@
+<!-- @dsCard group="Data" height=290 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>BarChart — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+
+  var langs = [
+    { label: 'Go', value: 4210 }, { label: 'TypeScript', value: 3380 }, { label: 'Rust', value: 1920 },
+    { label: 'Python', value: 1135 }, { label: 'Shell', value: 402 }
+  ];
+  var week = [
+    { label: 'Mo', value: 12 }, { label: 'Tu', value: 19 }, { label: 'We', value: 9 }, { label: 'Th', value: 22 },
+    { label: 'Fr', value: 15 }, { label: 'Sa', value: 4 }, { label: 'Su', value: 2 }
+  ];
+  ReactDOM.createRoot(document.getElementById('root')).render(
+    h(T.Screen, null,
+      h(T.Text, { bold: true, tone: 'accent', block: true }, 'Lines by language'),
+      h(T.BarChart, { data: langs, cols: 32, label: 'Lines by language' }),
+      h('div', { style: { height: 18 } }),
+      h(T.Text, { bold: true, tone: 'accent', block: true }, 'Deploys this week'),
+      h(T.BarChart, { data: week, orientation: 'vertical', rows: 4, color: 'chart-2', label: 'Deploys this week' })));
+</script>
+</body>
+</html>

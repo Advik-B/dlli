@@ -1,0 +1,30 @@
+<!-- @dsCard group="Mobile" height=430 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>EmptyState — preview</title></head>
+<body>
+<div id="root" style="padding: 9px 18px 27px"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+  function Demo() {
+    var n = React.useState(0);
+    return h('div', { className: 'tui-row', style: { flexWrap: 'wrap', gap: '36px' } },
+      h(T.MobileScreen, { cols: 40, rows: 21, device: true,
+        header: h(T.AppBar, { title: 'Inbox' }) },
+        h(T.MotionScope, { key: n[0], kind: 'snap' },
+          h(T.EmptyState, { title: 'Inbox zero.', description: 'Enjoy the quiet.',
+            action: h(T.Button, { onClick: function () { n[1](n[0] + 1); } }, 'Write a message') }))
+      ),
+      h(T.MobileScreen, { cols: 40, rows: 21, device: true,
+        header: h(T.AppBar, { title: 'Search' }) },
+        h(T.EmptyState, { key: n[0], mark: h(T.Text, { tone: 'faint' }, '/ ░░░░░░░░'),
+          title: 'Nothing matches “deploy 419”',
+          description: 'Try fewer words, or search all folders.',
+          action: h(T.Button, null, 'Search all') })
+      )
+    );
+  }
+  ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

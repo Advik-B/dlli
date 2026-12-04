@@ -1,0 +1,40 @@
+<!-- @dsCard group="Qt widgets" height=170 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>TabView — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+  var still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // Cycles a demo until the person touches the preview; then returns null and the components take over.
+  function useCycle(n, ms) {
+    var s = React.useState(0);
+    var stopped = React.useState(false);
+    React.useEffect(function () {
+      if (still || stopped[0]) return undefined;
+      var id = setInterval(function () { s[1](function (i) { return (i + 1) % n; }); }, ms);
+      function stop() { stopped[1](true); }
+      document.addEventListener('pointerdown', stop, true);
+      document.addEventListener('keydown', stop, true);
+      return function () {
+        clearInterval(id);
+        document.removeEventListener('pointerdown', stop, true);
+        document.removeEventListener('keydown', stop, true);
+      };
+    }, [n, ms, stopped[0]]);
+    return still || stopped[0] ? null : s[0];
+  }
+  var tabs = [
+    { label: 'General', content: h('div', null, h(T.Checkbox, { label: 'Open last project on start', defaultChecked: true })) },
+    { label: 'Editor', content: h('div', null, h(T.Text, { tone: 'muted' }, 'Tab size  '), h(T.SpinBox, { defaultValue: 4, min: 1, max: 8, cols: 3, label: 'Tab size' })) },
+    { label: 'Network', content: h('div', null, h(T.Switch, { label: 'Use proxy' })) }
+  ];
+  function Demo() {
+    var i = useCycle(3, 1600);
+    return h(T.Screen, null, h(T.TabView, { tabs: tabs, cols: 50, rows: 3, active: i === null ? undefined : i }));
+  }
+  ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

@@ -1,0 +1,37 @@
+<!-- @dsCard group="Motion" height=290 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>MotionScope — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+  var scopes = [
+    { kind: 'glide', note: 'every day' },
+    { kind: 'snap', note: 'one moment' },
+    { kind: 'terminal', note: 'raw redraw' }
+  ];
+  var lines = ['✓ build passed', '✓ 214 tests', '✓ deployed web-2', '→ next: review'];
+  function Demo() {
+    var n = React.useState(0);
+    return h(T.Screen, { cols: 72 },
+      h('div', { className: 'tui-row tui-gap-col-4' },
+        scopes.map(function (s) {
+          return h(T.MotionScope, { key: s.kind + n[0], kind: s.kind, style: { width: 216 } },
+            h(T.Text, { block: true, bold: true, tone: 'accent' }, s.kind),
+            h(T.Text, { block: true, tone: 'muted' }, s.note),
+            h('div', { style: { height: 18 } }),
+            h(T.Stagger, { name: 'print' }, lines.map(function (l) {
+              return h(T.Text, { key: l, block: true, tone: l.charAt(0) === '✓' ? 'success' : 'muted' }, l);
+            }))
+          );
+        })
+      ),
+      h('div', { style: { height: 36 } }),
+      h(T.Button, { onClick: function () { n[1](n[0] + 1); } }, 'Replay')
+    );
+  }
+  ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

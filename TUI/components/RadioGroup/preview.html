@@ -1,0 +1,40 @@
+<!-- @dsCard group="Qt widgets" height=130 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>RadioGroup — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+  var still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // Cycles a demo until the person touches the preview; then returns null and the components take over.
+  function useCycle(n, ms) {
+    var s = React.useState(0);
+    var stopped = React.useState(false);
+    React.useEffect(function () {
+      if (still || stopped[0]) return undefined;
+      var id = setInterval(function () { s[1](function (i) { return (i + 1) % n; }); }, ms);
+      function stop() { stopped[1](true); }
+      document.addEventListener('pointerdown', stop, true);
+      document.addEventListener('keydown', stop, true);
+      return function () {
+        clearInterval(id);
+        document.removeEventListener('pointerdown', stop, true);
+        document.removeEventListener('keydown', stop, true);
+      };
+    }, [n, ms, stopped[0]]);
+    return still || stopped[0] ? null : s[0];
+  }
+  var sizes = [{ label: 'Small', value: 's' }, { label: 'Medium', value: 'm' }, { label: 'Large', value: 'l' }];
+  function Demo() {
+    var i = useCycle(3, 1100);
+    return h(T.Screen, null,
+      h(T.RadioGroup, { label: 'Size', options: sizes, defaultValue: 'm', value: i === null ? undefined : sizes[i].value }),
+      h('div', { style: { height: 18 } }),
+      h(T.RadioGroup, { label: 'Theme', orientation: 'horizontal', defaultValue: 'dark', options: [{ label: 'Dark', value: 'dark' }, { label: 'Light', value: 'light' }, { label: 'System', value: 'sys' }] })
+    );
+  }
+  ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

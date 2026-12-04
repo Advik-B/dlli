@@ -1,0 +1,25 @@
+<!-- @dsCard group="Data" height=330 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>LineChart — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+
+  var req = [], err = [];
+  for (var i = 0; i < 48; i++) {
+    req.push(220 + Math.round(90 * Math.sin(i / 6) + 40 * Math.sin(i / 2.3) + i * 3));
+    err.push(40 + Math.round(30 * Math.cos(i / 5) + (i > 30 && i < 36 ? 140 : 0)));
+  }
+  ReactDOM.createRoot(document.getElementById('root')).render(
+    h(T.Screen, null,
+      h(T.Text, { bold: true, tone: 'accent', block: true }, 'Requests per minute'),
+      h(T.LineChart, {
+        cols: 56, rows: 10, label: 'Requests per minute, last 48 minutes',
+        series: [{ name: 'requests', values: req }, { name: 'errors', values: err }],
+        xLabels: ['-48m', '-24m', 'now']
+      })));
+</script>
+</body>
+</html>

@@ -1,0 +1,22 @@
+<!-- @dsCard group="Code" height=300 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Traceback — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+
+  ReactDOM.createRoot(document.getElementById('root')).render(
+    h(T.Screen, null,
+      h(T.Traceback, {
+        cols: 74,
+        frames: [
+          { file: 'app/main.py', line: 18, fn: '<module>', source: { start: 16, lines: ['', 'if __name__ == "__main__":', '    run(load_config("prod.toml"))'] } },
+          { file: 'app/config.py', line: 41, fn: 'load_config', source: { start: 39, lines: ['    with open(path) as f:', '        data = toml.load(f)', '    return Config(port=int(data["port"]))', ''] } }
+        ],
+        error: { type: 'KeyError', message: "'port'" }
+      })));
+</script>
+</body>
+</html>

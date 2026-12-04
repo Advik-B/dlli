@@ -1,0 +1,48 @@
+<!-- @dsCard group="Motion" height=560 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>ScreenStack — preview</title></head>
+<body>
+<div id="root" style="padding: 9px 18px 27px"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+  var hosts = [
+    { id: 'web-1', region: 'eu-central', cpu: '23%', up: '41 days' },
+    { id: 'web-2', region: 'eu-central', cpu: '81%', up: '3 days' },
+    { id: 'db-1', region: 'us-east', cpu: '12%', up: '112 days' }
+  ];
+  function Demo() {
+    var tab = React.useState(0), open = React.useState(null), nav = React.useState('tab');
+    var host = hosts.filter(function (x) { return x.id === open[0]; })[0];
+    function go(id) { nav[1]('push'); open[1](id); }
+    function pickTab(i) { nav[1]('tab'); open[1](null); tab[1](i); }
+    var key = host ? 'host-' + host.id : 'tab-' + tab[0];
+    var order = host ? 100 : tab[0];
+    var title = host ? host.id : ['Hosts', 'Alerts', 'Me'][tab[0]];
+    var screen = host
+      ? h('div', null,
+          h(T.CellGroup, { title: 'Status' },
+            h(T.Cell, { title: 'Region', value: host.region }),
+            h(T.Cell, { title: 'CPU', value: host.cpu }),
+            h(T.Cell, { title: 'Uptime', value: host.up })),
+          h('div', { style: { height: 18 } }),
+          h(T.Button, null, 'Restart'))
+      : tab[0] === 0
+        ? h(T.CellGroup, { title: 'Running' }, hosts.map(function (x) {
+            return h(T.Cell, { key: x.id, title: x.id, description: x.region, value: x.cpu, onClick: function () { go(x.id); } });
+          }))
+        : tab[0] === 1
+          ? h(T.EmptyState, { title: 'No alerts', description: 'We’ll list anything that needs you here.' })
+          : h(T.CellGroup, { title: 'Account' }, h(T.Cell, { title: 'Email', value: 'you@example.dev' }));
+    return h(T.MobileScreen, {
+      cols: 40, rows: 28, device: true,
+      header: h(T.AppBar, { title: h(T.Swap, { swapKey: title }, title), back: host ? 'hosts' : false, onBack: function () { nav[1]('push'); open[1](null); } }),
+      footer: h(T.TabBar, { active: tab[0], onChange: pickTab, items: [{ icon: '>', label: 'hosts' }, { icon: '!', label: 'alerts' }, { icon: '~', label: 'me' }] })
+    },
+      h(T.ScreenStack, { screenKey: key, order: order, kind: nav[0] }, screen)
+    );
+  }
+  ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

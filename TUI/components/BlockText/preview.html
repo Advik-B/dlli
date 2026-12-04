@@ -1,0 +1,17 @@
+<!-- @dsCard group="Brand" height=260 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>BlockText — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+
+  ReactDOM.createRoot(document.getElementById('root')).render(
+    h(T.Screen, null,
+      h(T.BlockText, { text: 'TUI', scale: 2, shadow: true, reveal: true }),
+      h('div', { style: { height: 18 } }),
+      h(T.BlockText, { text: 'Deploy 2.4', color: 'highlight' })));
+</script>
+</body>
+</html>

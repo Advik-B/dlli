@@ -1,0 +1,67 @@
+<!-- @dsCard group="Windows" height=400 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Window — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+  var still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // Cycles a demo until the person touches the preview; then returns null and the components take over.
+  function useCycle(n, ms) {
+    var s = React.useState(0);
+    var stopped = React.useState(false);
+    React.useEffect(function () {
+      if (still || stopped[0]) return undefined;
+      var id = setInterval(function () { s[1](function (i) { return (i + 1) % n; }); }, ms);
+      function stop() { stopped[1](true); }
+      document.addEventListener('pointerdown', stop, true);
+      document.addEventListener('keydown', stop, true);
+      return function () {
+        clearInterval(id);
+        document.removeEventListener('pointerdown', stop, true);
+        document.removeEventListener('keydown', stop, true);
+      };
+    }, [n, ms, stopped[0]]);
+    return still || stopped[0] ? null : s[0];
+  }
+  var logs = [];
+  for (var n = 0; n < 24; n++) logs.push(['12:0' + (n % 10) + ':' + (10 + n), ['info', 'info', 'warn', 'info'][n % 4], ['pull image', 'health ok', 'slow query', 'scale 3 to 4'][n % 4]]);
+  var plan = [
+    { metrics: [48, 11], focus: 'metrics', collapsed: false },
+    { metrics: [52, 2], focus: 'metrics', collapsed: false },
+    { metrics: [52, 2], focus: 'inspector', collapsed: true },
+    { metrics: [48, 11], focus: 'console', collapsed: false }
+  ];
+  function Demo() {
+    var auto = React.useState(!still);
+    var i = useCycle(4, 1700);
+    var step = plan[auto[0] ? i : 0];
+    function stop() { if (auto[0]) auto[1](false); }
+    return h('div', { onPointerDownCapture: stop, onKeyDownCapture: stop },
+      h(T.Desktop, { cols: 84, rows: 21 },
+        h(T.Window, { id: 'inspector', title: 'Inspector', x: 2, y: 1, cols: 34, rows: 11, focused: auto[0] ? step.focus === 'inspector' : undefined, collapsed: auto[0] ? step.collapsed : undefined },
+          h(T.Text, { block: true }, h(T.Text, { tone: 'muted' }, 'service   '), 'api-gateway'),
+          h(T.Text, { block: true }, h(T.Text, { tone: 'muted' }, 'region    '), 'eu-central'),
+          h(T.Text, { block: true }, h(T.Text, { tone: 'muted' }, 'replicas  '), '3'),
+          h('div', { style: { height: 18 } }),
+          h(T.MultiSelect, { value: ['logs', 'trace'], focused: false, options: [{ label: 'Logs', value: 'logs' }, { label: 'Trace', value: 'trace' }, { label: 'Profile', value: 'prof' }] })
+        ),
+        h(T.Window, { id: 'console', title: 'Console', x: 6, y: 13, cols: 40, rows: 8, closable: true, focused: auto[0] ? step.focus === 'console' : undefined },
+          logs.map(function (l, k) {
+            return h(T.Text, { key: k, block: true }, h(T.Text, { tone: 'faint' }, l[0] + ' '), h(T.Text, { tone: l[1] === 'warn' ? 'warning' : 'info' }, l[1] + ' '), l[2]);
+          })
+        ),
+        h(T.Window, { id: 'metrics', title: 'Metrics', x: step.metrics[0], y: step.metrics[1], cols: 32, rows: 7, focused: auto[0] ? step.focus === 'metrics' : undefined },
+          h(T.Text, { block: true, tone: 'muted' }, 'cpu'),
+          h(T.Progress, { value: 0.41, cols: 20 }),
+          h(T.Text, { block: true, tone: 'muted' }, 'memory'),
+          h(T.Progress, { value: 0.68, cols: 20 })
+        )
+      )
+    );
+  }
+  ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

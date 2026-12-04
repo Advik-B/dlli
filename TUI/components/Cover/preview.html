@@ -1,0 +1,54 @@
+<!-- @dsCard height=288 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>TUI — cover</title></head>
+<body>
+<div id="cover">
+  <!--
+    blocks: accent 207x198 (23 cols x 11 rows), highlight 153x126 (17 x 7), selection-bg 87x90 (bleeds right, 5 rows), success 45x36 (5 x 2), bg-raised 207x90 (bleeds bottom)
+    arrangement: a flush modular grid of panes, like a split terminal, slab bleeding off the top
+    pattern: a dot at every second cell centre cut out of the accent slab; the system is "everything on a 9 x 18 cell grid"
+    scales: col-1 9px, row-1 18px, every side a whole number of cells, radius-none
+  -->
+  <svg class="art" width="960" height="288" viewBox="0 0 960 288" aria-hidden="true">
+    <rect class="b-raised" x="513" y="198" width="207" height="90"/>
+    <rect class="b-accent" x="513" y="0" width="207" height="198"/>
+    <rect class="b-highlight" x="720" y="90" width="153" height="126"/>
+    <rect class="b-selection" x="873" y="0" width="87" height="90"/>
+    <rect class="b-success" x="873" y="216" width="45" height="36"/>
+    <g id="dots" class="dots"></g>
+  </svg>
+  <div class="text">
+    <div class="name">TUI</div>
+    <div class="tagline">Every screen made of 9 x 18 cells.</div>
+  </div>
+</div>
+<style>
+  html, body { margin: 0; background: var(--bg); }
+  #cover { position: relative; width: 960px; height: 288px; overflow: hidden; background: var(--bg); }
+  .art { position: absolute; inset: 0; }
+  .b-accent { fill: var(--accent); }
+  .b-highlight { fill: var(--highlight); }
+  .b-selection { fill: var(--selection-bg); }
+  .b-success { fill: var(--success); }
+  .b-raised { fill: var(--bg-raised); }
+  .dots circle { fill: var(--bg); }
+  .text { position: absolute; left: 36px; bottom: 36px; max-width: 440px; font-family: var(--font-mono); }
+  .name { font-size: 120px; line-height: .95; font-weight: 700; color: var(--fg); letter-spacing: 0; }
+  .tagline { margin-top: 18px; font-size: 14px; line-height: 18px; color: var(--fg-muted); }
+</style>
+<script>
+  var g = document.getElementById('dots');
+  var ns = 'http://www.w3.org/2000/svg';
+  for (var row = 1; row < 11; row += 2) {
+    for (var col = 1; col < 23; col += 2) {
+      var c = document.createElementNS(ns, 'circle');
+      c.setAttribute('cx', 513 + col * 9 + 4.5);
+      c.setAttribute('cy', row * 18 + 9);
+      c.setAttribute('r', 1.5);
+      g.appendChild(c);
+    }
+  }
+</script>
+</body>
+</html>

@@ -1,0 +1,50 @@
+<!-- @dsCard group="Dev" height=560 page -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Snapshot — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+
+  function Screen() {
+    return h(T.Screen, { cols: 50, rows: 10, className: 'snap-src' },
+      h(T.Box, { variant: 'rounded', title: 'Deploy', subtitle: 'prod', color: 'accent', cols: 50 },
+        h('div', { className: 'tui-line' }, h(T.Text, { tone: 'success' }, '✓'), ' build #418    ', h(T.Text, { tone: 'muted' }, '2m 14s')),
+        h('div', { className: 'tui-line' }, h(T.Text, { tone: 'success' }, '✓'), ' tests        ', h(T.Text, { tone: 'muted' }, '214 passed')),
+        h('div', { className: 'tui-line' }, h(T.Spinner, { kind: 'dot', still: true, tone: 'highlight' }), 'rolling out  ', h(T.Text, { tone: 'muted' }, '3 of 8')),
+        h('div', { className: 'tui-line' }, h(T.Sparkline, { values: [2, 3, 5, 4, 6, 8, 7, 9, 12, 10, 14, 13], label: 'traffic', reveal: false }), ' traffic')),
+      h(T.StatusBar, { mode: 'DEPLOY', text: 'main @ 8dc01b2', items: [{ label: 'prod' }], cols: 50 }));
+  }
+  function Demo() {
+    var fmt = React.useState('text');
+    var out = React.useState('');
+    var src = React.useRef(null);
+    React.useEffect(function () {
+      var t = setTimeout(function () { out[1](T.snapshot(src.current.querySelector('.snap-src'), { format: fmt[0] })); }, 300);
+      return function () { clearTimeout(t); };
+    }, [fmt[0]]);
+    var shown = fmt[0] === 'ansi' ? out[0].replace(/\x1b/g, '␛') : out[0];
+    function save() {
+      var ext = { text: 'txt', ansi: 'ans', svg: 'svg' }[fmt[0]];
+      var blob = new Blob([out[0]], { type: fmt[0] === 'svg' ? 'image/svg+xml' : 'text/plain' });
+      var a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'screen.' + ext;
+      a.click();
+    }
+    return h(T.Screen, null,
+      h('div', { ref: src }, h(Screen)),
+      h('div', { style: { height: 18 } }),
+      h('div', { className: 'tui-row tui-gap-col-2' },
+        h(T.SegmentedControl, { options: [{ value: 'text', label: 'text' }, { value: 'ansi', label: 'ansi' }, { value: 'svg', label: 'svg' }], value: fmt[0], onChange: function (v) { fmt[1](v); } }),
+        h(T.Button, { onClick: save }, 'Download')),
+      h('div', { style: { height: 18 } }),
+      fmt[0] === 'svg' && out[0]
+        ? h('img', { src: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(out[0]), alt: 'SVG snapshot of the screen above', style: { display: 'block' } })
+        : h('pre', { className: 'tui-line', style: { color: 'var(--fg-muted)', whiteSpace: 'pre', maxHeight: 216, overflow: 'auto' } }, shown));
+  }
+  ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

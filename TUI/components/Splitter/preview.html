@@ -1,0 +1,46 @@
+<!-- @dsCard group="Qt widgets" height=230 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Splitter — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+  var still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // Cycles a demo until the person touches the preview; then returns null and the components take over.
+  function useCycle(n, ms) {
+    var s = React.useState(0);
+    var stopped = React.useState(false);
+    React.useEffect(function () {
+      if (still || stopped[0]) return undefined;
+      var id = setInterval(function () { s[1](function (i) { return (i + 1) % n; }); }, ms);
+      function stop() { stopped[1](true); }
+      document.addEventListener('pointerdown', stop, true);
+      document.addEventListener('keydown', stop, true);
+      return function () {
+        clearInterval(id);
+        document.removeEventListener('pointerdown', stop, true);
+        document.removeEventListener('keydown', stop, true);
+      };
+    }, [n, ms, stopped[0]]);
+    return still || stopped[0] ? null : s[0];
+  }
+  ReactDOM.createRoot(document.getElementById('root')).render(
+    h(T.Screen, null,
+      h(T.Splitter, { defaultSize: 24, cols: 70, rows: 10 },
+        h('div', null,
+          h(T.Text, { block: true, bold: true, tone: 'accent' }, 'Files'),
+          h(T.Text, { block: true }, 'main.go'), h(T.Text, { block: true }, 'deploy.yaml'), h(T.Text, { block: true }, 'README.md')),
+        h(T.Splitter, { orientation: 'vertical', defaultSize: 5 },
+          h('div', { style: { paddingLeft: 9 } },
+            h(T.Text, { block: true, bold: true, tone: 'accent' }, 'Editor'),
+            h(T.Text, { block: true }, 'package main'), h(T.Text, { block: true, tone: 'muted' }, '// drag the lines')),
+          h('div', { style: { paddingLeft: 9 } },
+            h(T.Text, { block: true, bold: true, tone: 'accent' }, 'Terminal'),
+            h(T.Text, { block: true }, h(T.Text, { tone: 'highlight' }, '> '), 'go test ./...')))
+      )
+    )
+  );
+</script>
+</body>
+</html>

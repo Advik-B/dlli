@@ -1,0 +1,54 @@
+<!-- @dsCard group="Patterns" height=720 page -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Chat — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+
+  var START = [
+    { from: 'lena', time: '09:12', text: 'Deploy is green. Anyone seen the **rounding** bug again?' },
+    { from: 'maria', time: '09:14', text: 'Only on totals with tax. I think `total()` rounds too early.' },
+    { from: 'you', time: '09:15', text: 'Pushed a fix to `fix/rounding`, can one of you review?' }
+  ];
+  var REPLIES = ['Looking now.', 'Nice, the diff is tiny. Approved ✓', 'Ship it after lunch?'];
+  function Bubble(m, i, list) {
+    var mine = m.from === 'you';
+    var first = i === 0 || list[i - 1].from !== m.from;
+    return h('div', { key: i, style: { marginTop: first && i ? 18 : 0 } },
+      first ? h('div', { className: 'tui-line' }, h(T.Text, { bold: true, tone: mine ? 'highlight' : 'accent' }, m.from), h(T.Text, { tone: 'muted' }, '  ' + m.time)) : null,
+      h('div', { style: { paddingLeft: 18, background: 'linear-gradient(var(--' + (mine ? 'highlight' : 'border') + '), var(--' + (mine ? 'highlight' : 'border') + ')) no-repeat 3.75px 0 / 1.5px 100%' } },
+        h(T.Markdown, { source: m.text })));
+  }
+  function Demo() {
+    var msgs = React.useState(START), draft = React.useState(''), typing = React.useState(false), n = React.useRef(0);
+    var body = React.useRef(null);
+    React.useEffect(function () { var el = body.current && body.current.closest('.tui-mobile__body'); if (el) el.scrollTop = el.scrollHeight; }, [msgs[0].length, typing[0]]);
+    function now() { var d = new Date(); return ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2); }
+    function send() {
+      var t = draft[0].trim();
+      if (!t) return;
+      msgs[1](function (m) { return m.concat({ from: 'you', time: now(), text: t }); });
+      draft[1]('');
+      typing[1](true);
+      setTimeout(function () {
+        typing[1](false);
+        msgs[1](function (m) { return m.concat({ from: n.current % 2 ? 'maria' : 'lena', time: now(), text: REPLIES[n.current++ % REPLIES.length] }); });
+      }, 1400);
+    }
+    var composer = h('div', { className: 'tui-line', style: { display: 'flex', alignItems: 'center', gap: 9, padding: '0 18px', background: 'var(--bg-bar)' }, onKeyDown: function (e) { if (e.key === 'Enter') send(); } },
+      h('div', { style: { flex: 1 } }, h(T.TextInput, { value: draft[0], onChange: function (v) { draft[1](v); }, placeholder: 'message #checkout', cols: 22, label: 'Message' })),
+      h(T.Button, { onClick: send }, h(T.Icon, { name: 'send' }), ' send'));
+    return h(T.MobileScreen, { device: true, cols: 42, rows: 36,
+      header: h(T.AppBar, { title: h('span', null, h(T.Icon, { name: 'hash', tone: 'accent' }), ' checkout'), back: 'chats', actions: [{ icon: '/', label: 'Search' }, { icon: '≡', label: 'More' }] }),
+      footer: composer },
+      h('div', { ref: body },
+        h(T.Rule, { title: 'today', align: 'center' }),
+        h(T.Stagger, null, msgs[0].map(Bubble)),
+        typing[0] ? h('div', { className: 'tui-line', style: { marginTop: 18 } }, h(T.Spinner, { kind: 'points', tone: 'muted' }), h(T.Text, { tone: 'muted' }, ' lena is typing')) : null));
+  }
+  ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

@@ -1,0 +1,30 @@
+<!-- @dsCard group="Brand" height=240 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Icon — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+
+  var sets = [
+    ['git', ['branch', 'commit', 'merge', 'pull-request', 'compare', 'diff', 'tag', 'stash', 'history']],
+    ['files', ['folder', 'folder-open', 'file', 'file-code', 'lang-js', 'lang-ts', 'lang-py', 'lang-go', 'lang-rs', 'lang-md', 'lang-json']],
+    ['status', ['check', 'x', 'alert', 'info', 'bell', 'clock', 'zap', 'bug', 'shield']],
+    ['things', ['terminal', 'code', 'person', 'comment', 'database', 'server', 'cloud', 'package', 'rocket', 'cpu']]
+  ];
+  ReactDOM.createRoot(document.getElementById('root')).render(
+    h(T.Screen, null,
+      sets.map(function (s) {
+        return h('div', { key: s[0], className: 'tui-line' },
+          h(T.Text, { tone: 'muted' }, (s[0] + '        ').slice(0, 8)),
+          s[1].map(function (n) { return h('span', { key: n, title: n }, h(T.Icon, { name: n, tone: s[0] === 'status' ? undefined : 'fg' }), ' '); }));
+      }),
+      h('div', { style: { height: 18 } }),
+      ['src/', 'main.go', 'index.ts', 'README.md', 'config.yaml', '.gitignore'].map(function (f) {
+        var dir = /\/$/.test(f);
+        return h('div', { key: f, className: 'tui-line' }, h(T.Icon, { file: f, dir: dir }), ' ', h(T.Text, { tone: dir ? 'accent' : 'fg', bold: dir }, f));
+      })));
+</script>
+</body>
+</html>

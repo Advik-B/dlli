@@ -1,0 +1,22 @@
+<!-- @dsCard group="Mobile" height=230 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>AppBar — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+  function Demo() {
+    var seg = React.useState('day');
+    return h('div', { className: 'tui-screen', style: { width: 360, padding: '18px 0' } },
+      h(T.AppBar, { title: 'Deploys', actions: [{ icon: '/', label: 'Search' }, { icon: '+', label: 'New deploy' }] }),
+      h('div', { style: { height: 18 } }),
+      h(T.AppBar, { title: 'web-2', back: 'deploys', actions: [{ icon: '≡', label: 'More' }] },
+        h(T.SegmentedControl, { block: true, label: 'Range', value: seg[0], onChange: seg[1],
+          options: [{ label: 'day', value: 'day' }, { label: 'week', value: 'week' }, { label: 'month', value: 'month' }] }))
+    );
+  }
+  ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

@@ -1,0 +1,27 @@
+<!-- @dsCard group="Mobile" height=450 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Cell — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+  function Demo() {
+    var sync = React.useState(true), region = React.useState('eu-central');
+    return h('div', { className: 'tui-screen tui-mobile', style: { width: 360, height: 'auto', padding: '18px 0' } },
+      h(T.Cell, { icon: '>', title: 'Open project', onClick: function () {} }),
+      h(T.Cell, { title: 'Branch', value: 'main', onClick: function () {} }),
+      h(T.Cell, { title: 'ci-bot', description: 'build #418 passed in 2m 14s', value: '09:41', onClick: function () {} }),
+      h(T.Cell, { title: 'Sync on cellular', toggle: sync[0], onToggle: sync[1] }),
+      ['eu-central', 'us-east'].map(function (r) {
+        return h(T.Cell, { key: r, role: 'radio', title: r, selected: region[0] === r, onClick: function () { region[1](r); } });
+      }),
+      h(T.Cell, { title: 'deploy #419', description: 'swipe left for actions', value: '2m', onClick: function () {},
+        actions: [{ label: 'retry' }, { label: 'cancel', tone: 'error' }] }),
+      h(T.Cell, { title: 'Sign out', tone: 'error', chevron: false, onClick: function () {} })
+    );
+  }
+  ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

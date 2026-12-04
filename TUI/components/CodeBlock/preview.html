@@ -1,0 +1,28 @@
+<!-- @dsCard group="Code" height=330 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>CodeBlock — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+
+  var src = [
+    'package main',
+    '',
+    'import "fmt"',
+    '',
+    '// Greet says hello on one cell grid at a time.',
+    'func Greet(name string, times int) []string {',
+    '\tout := make([]string, 0, times)',
+    '\tfor i := 0; i < times; i++ {',
+    '\t\tout = append(out, fmt.Sprintf("hello, %s #%d", name, i+1))',
+    '\t}',
+    '\treturn out',
+    '}'
+  ].join('\n');
+  ReactDOM.createRoot(document.getElementById('root')).render(
+    h(T.Screen, null, h(T.CodeBlock, { title: 'greet.go', code: src, cols: 72, highlight: [9] })));
+</script>
+</body>
+</html>

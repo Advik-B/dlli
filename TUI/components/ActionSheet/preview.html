@@ -1,0 +1,38 @@
+<!-- @dsCard group="Mobile" height=650 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>ActionSheet — preview</title></head>
+<body>
+<div id="root" style="padding: 9px 18px 27px"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+  function Demo() {
+    var open = React.useState(true), pinned = React.useState(true), folder = React.useState('Inbox'), last = React.useState('nothing yet');
+    var folders = ['Inbox', 'Projects', 'Archive'].map(function (f) {
+      return { label: f, checked: folder[0] === f, onSelect: function () { folder[1](f); last[1]('moved to ' + f.toLowerCase()); } };
+    });
+    return h(T.MobileScreen, {
+      cols: 40, rows: 33, device: true,
+      header: h(T.AppBar, { title: 'Note', back: 'notes', actions: [{ icon: '≡', label: 'Options', onClick: function () { open[1](true); } }] }),
+      overlay: h(T.ActionSheet, { inline: true, open: open[0], onClose: function () { open[1](false); }, title: 'Weekly plan',
+        items: [
+          { icon: '↗', label: 'Share', description: 'Send a read-only link', onSelect: function () { last[1]('link copied'); } },
+          { icon: '*', label: 'Pin to top', checked: pinned[0], onSelect: function () { pinned[1](!pinned[0]); last[1](pinned[0] ? 'unpinned' : 'pinned'); } },
+          { icon: '/', label: 'Move to', description: 'now in ' + folder[0], submenu: folders },
+          { divider: true },
+          { icon: '×', label: 'Delete', tone: 'error' }
+        ] })
+    },
+      h(T.Text, { block: true, tone: 'muted' }, 'Rows with an icon tile, a description'),
+      h(T.Text, { block: true, tone: 'muted' }, 'where it helps, ✓ for toggles and › for'),
+      h(T.Text, { block: true, tone: 'muted' }, 'a submenu.'),
+      h('div', { style: { height: 18 } }),
+      h(T.Text, { block: true }, h(T.Text, { tone: 'muted' }, 'last: '), last[0]),
+      h('div', { style: { height: 18 } }),
+      h(T.Button, { onClick: function () { open[1](true); } }, 'Options')
+    );
+  }
+  ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

@@ -1,0 +1,61 @@
+<!-- @dsCard group="Code" height=300 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Log — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+  var still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // Cycles a demo until the person touches the preview; then returns null and the components take over.
+  function useCycle(n, ms) {
+    var s = React.useState(0);
+    var stopped = React.useState(false);
+    React.useEffect(function () {
+      if (still || stopped[0]) return undefined;
+      var id = setInterval(function () { s[1](function (i) { return (i + 1) % n; }); }, ms);
+      function stop() { stopped[1](true); }
+      document.addEventListener('pointerdown', stop, true);
+      document.addEventListener('keydown', stop, true);
+      return function () {
+        clearInterval(id);
+        document.removeEventListener('pointerdown', stop, true);
+        document.removeEventListener('keydown', stop, true);
+      };
+    }, [n, ms, stopped[0]]);
+    return still || stopped[0] ? null : s[0];
+  }
+
+  var E = '\x1b[';
+  var seed = [
+    { time: '09:41:02', level: 'info', text: 'starting server', fields: { addr: ':8080' } },
+    { time: '09:41:02', level: 'debug', text: 'loaded 14 routes' },
+    { time: '09:41:03', level: 'info', text: 'connected to postgres', fields: { pool: 10 } },
+    { time: '09:41:07', level: 'warn', text: 'slow query', fields: { ms: 812, table: 'orders' } },
+    E + '1m' + E + '32m✓' + E + '0m build ' + E + '2m#418' + E + '0m passed in ' + E + '33m2m 14s' + E + '0m',
+    E + '31m*' + E + '0m test ' + E + '1mcart_test.go:42' + E + '0m: want 12, got 11'
+  ];
+  var more = [
+    { time: '09:41:12', level: 'info', text: 'GET /api/orders', fields: { status: 200, ms: 14 } },
+    { time: '09:41:13', level: 'info', text: 'GET /api/orders/88', fields: { status: 200, ms: 9 } },
+    { time: '09:41:15', level: 'error', text: 'payment failed', fields: { order: 88, code: 'card_declined' } },
+    { time: '09:41:16', level: 'info', text: 'POST /api/retry', fields: { status: 202, ms: 31 } }
+  ];
+  function Demo() {
+    var n = React.useState(0);
+    React.useEffect(function () {
+      if (still) { n[1](more.length); return undefined; }
+      var id = setInterval(function () { n[1](function (i) { return i < more.length ? i + 1 : i; }); }, 900);
+      return function () { clearInterval(id); };
+    }, []);
+    var q = React.useState('');
+    return h(T.Screen, null,
+      h(T.Field, { title: 'Filter' }, h(T.TextInput, { value: q[0], onChange: function (v) { q[1](v); }, placeholder: 'orders', cols: 30 })),
+      h('div', { style: { height: 18 } }),
+      h(T.Box, { variant: 'rounded', title: 'server.log', cols: 76 },
+        h(T.Log, { lines: seed.concat(more.slice(0, n[0])), rows: 7, filter: q[0] })));
+  }
+  ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

@@ -1,0 +1,35 @@
+<!-- @dsCard group="Qt widgets" height=200 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>ScrollArea — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+  var still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // Cycles a demo until the person touches the preview; then returns null and the components take over.
+  function useCycle(n, ms) {
+    var s = React.useState(0);
+    var stopped = React.useState(false);
+    React.useEffect(function () {
+      if (still || stopped[0]) return undefined;
+      var id = setInterval(function () { s[1](function (i) { return (i + 1) % n; }); }, ms);
+      function stop() { stopped[1](true); }
+      document.addEventListener('pointerdown', stop, true);
+      document.addEventListener('keydown', stop, true);
+      return function () {
+        clearInterval(id);
+        document.removeEventListener('pointerdown', stop, true);
+        document.removeEventListener('keydown', stop, true);
+      };
+    }, [n, ms, stopped[0]]);
+    return still || stopped[0] ? null : s[0];
+  }
+  var lines = [];
+  for (var n = 1; n <= 40; n++) lines.push(h(T.Text, { key: n, block: true }, h(T.Text, { tone: 'faint' }, (n < 10 ? ' ' : '') + n + '  '), ['GET /health 200', 'POST /deploy 202', 'GET /metrics 200', 'GET /api/users 404'][n % 4]));
+  ReactDOM.createRoot(document.getElementById('root')).render(
+    h(T.Screen, null, h(T.ScrollArea, { cols: 40, rows: 8, label: 'Access log' }, lines))
+  );
+</script>
+</body>
+</html>

@@ -1,0 +1,34 @@
+<!-- @dsCard group="Motion" height=170 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Swap — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+  function Demo() {
+    var copied = React.useState(false), unread = React.useState(3);
+    React.useEffect(function () {
+      if (!copied[0]) return undefined;
+      var id = setTimeout(function () { copied[1](false); }, 1600);
+      return function () { clearTimeout(id); };
+    }, [copied[0]]);
+    return h(T.Screen, { cols: 40 },
+      h(T.Text, { block: true }, h(T.Text, { tone: 'muted' }, 'git clone '), 'git@example.dev:tui.git'),
+      h('div', { style: { height: 18 } }),
+      h(T.Button, { onClick: function () { copied[1](true); } },
+        h(T.Swap, { swapKey: copied[0], 'aria-live': 'polite' }, copied[0] ? '✓ Copied' : 'Copy    ')),
+      h('div', { style: { height: 36 } }),
+      h('div', { className: 'tui-row' },
+        h(T.Text, { tone: 'accent', bold: true }, 'Inbox'),
+        h('span', { style: { width: 9 } }),
+        h(T.Swap, { swapKey: unread[0] }, h(T.Text, { tone: 'highlight' }, unread[0] + ' unread')),
+        h('span', { style: { width: 18 } }),
+        h(T.Button, { onClick: function () { unread[1](unread[0] + 1); } }, '+1')
+      )
+    );
+  }
+  ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

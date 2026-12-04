@@ -1,0 +1,10 @@
+# FileDialog
+
+Open, open several, save or choose a folder, as Qt's QFileDialog, over any file system you give it.
+
+- Provide `fs`: an object with `list(path)` that returns, or promises, entries `{ name, type: 'file' | 'dir', size, modified }`. `TUI.createMemoryFS(tree)` builds one from a nested object. In that object a file is `{ __file: true, size, modified }`, a folder is a plain object, and a folder's own date goes in `__modified`. For a real disk or a server, write a `list` that fetches; a `line` Spinner shows while it loads.
+- `mode`: `'open'` (default), `'openMultiple'`, `'save'` or `'directory'`. `onAccept` gets a path, or an array of paths in `openMultiple`. `onCancel` is called by Cancel, Escape and a click outside the panel. As with `ColorDialog`, set `open` to false yourself.
+- Also: `home` (default `/`), `defaultPath`, `places` (`[{ label, path }]`, default Home), `filters` (`[{ label, patterns }]` with globs such as `*.go`, default All files), `defaultName` for save, `showHidden` (dotfiles are hidden by default), `acceptLabel`, `title`, `onNavigate`, `open` and `inline`. `cols` sets the panel width (default 72) and `rows` the list height (default 10). `embedded` returns the body without its Dialog, for a page or a `Window`.
+- Layout: back `◂`, forward `▸` and up `↑` buttons, then a clickable breadcrumb. A 14-column Places column and a vertical `Rule` sit to the left of the list. The list has Name, Size and Modified columns; clicking a header sorts by it (`▴`/`▾`), and folders always come first and end in `/`. Sizes read `B`, `KB`, `MB`. The footer shows what is selected, or a Name input in save mode, and a Type `ComboBox` for the filters. Directory mode has no Type row.
+- Keyboard: up/down and `j`/`k` move, Home/End jump, and Enter opens a folder or accepts a file. Backspace or Alt+up goes to the parent; Alt+left/right go back and forward. Typing jumps to the first name with that prefix. In `openMultiple`, Space toggles a file, Ctrl-click adds one and Shift-click selects a range. A double click opens.
+- Motion: the highlight bar glides between rows; a new folder's rows replace the old ones.

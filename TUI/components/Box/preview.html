@@ -1,0 +1,45 @@
+<!-- @dsCard group="Layout" height=260 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Box — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+  var still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // Cycles a demo until the person touches the preview; then returns null and the components take over.
+  function useCycle(n, ms) {
+    var s = React.useState(0);
+    var stopped = React.useState(false);
+    React.useEffect(function () {
+      if (still || stopped[0]) return undefined;
+      var id = setInterval(function () { s[1](function (i) { return (i + 1) % n; }); }, ms);
+      function stop() { stopped[1](true); }
+      document.addEventListener('pointerdown', stop, true);
+      document.addEventListener('keydown', stop, true);
+      return function () {
+        clearInterval(id);
+        document.removeEventListener('pointerdown', stop, true);
+        document.removeEventListener('keydown', stop, true);
+      };
+    }, [n, ms, stopped[0]]);
+    return still || stopped[0] ? null : s[0];
+  }
+  var kinds = ['normal', 'rounded', 'thick', 'double', 'block', 'outer-half', 'inner-half', 'hidden'];
+  function box(k, i) { return h(T.Box, { key: k, variant: k, color: 'accent', cols: 14, reveal: true, revealDelay: i * 60 }, k); }
+  ReactDOM.createRoot(document.getElementById('root')).render(
+    h(T.Screen, { pad: [1, 2] },
+      h('div', { className: 'tui-row' }, kinds.slice(0, 4).map(box)),
+      h('div', { className: 'tui-row' }, kinds.slice(4).map(function (k, i) { return box(k, i + 4); })),
+      h('div', { style: { height: 18 } }),
+      h('div', { className: 'tui-row tui-gap-col-2' },
+        h(T.Box, { variant: 'rounded', color: 'accent', title: 'Panel', subtitle: '1/3', cols: 30, padY: 0 },
+          h(T.Text, { block: true }, 'Rounded panel'),
+          h(T.Text, { block: true, tone: 'muted' }, 'with a border title')),
+        h(T.Box, { variant: 'thick', color: 'highlight', cols: 22 }, h(T.Text, { block: true }, 'Focused'), h(T.Text, { block: true, tone: 'muted' }, 'thick frame'))
+      )
+    )
+  );
+</script>
+</body>
+</html>

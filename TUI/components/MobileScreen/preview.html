@@ -1,0 +1,110 @@
+<!-- @dsCard group="Mobile" height=660 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>MobileScreen — preview</title></head>
+<body>
+<div id="root" style="padding: 9px 18px 27px"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+  var mail = [
+    { id: 1, from: 'ci-bot', subj: 'build #418 passed', time: '09:41', unread: true, body: 'All 214 tests passed in 2m 14s on main.' },
+    { id: 2, from: 'maria', subj: 're: release notes draft', time: '09:12', unread: true, body: 'Looks good. Can we move the CLI flags up?' },
+    { id: 3, from: 'ops', subj: 'disk at 81% on web-2', time: '08:55', flagged: true, body: 'Logs are rotating; we expect 70% by noon.' },
+    { id: 4, from: 'github', subj: '3 new reviews on #212', time: 'yesterday', body: 'lena, maria and ops reviewed your pull request.' },
+    { id: 5, from: 'lena', subj: 'standup moved to 10:30', time: 'yesterday', body: 'Same room. Bring the roadmap.' }
+  ];
+  function Demo() {
+    var loading = React.useState(true), tab = React.useState(0), filter = React.useState('all');
+    var gone = React.useState({}), open = React.useState(null), nav = React.useState('tab');
+    var toast = React.useState(null), lastToast = React.useRef({}), sheet = React.useState(false), landed = React.useState(null);
+    var staggered = React.useRef(false);
+    React.useEffect(function () {
+      var id = setTimeout(function () { loading[1](false); }, 1500);
+      var id2 = setTimeout(function () { staggered.current = true; }, 2200);
+      return function () { clearTimeout(id); clearTimeout(id2); };
+    }, []);
+    function visible(m) { return !gone[0][m.id] && (filter[0] === 'all' || m[filter[0]]); }
+    var shown = mail.filter(visible);
+    var left = mail.filter(function (m) { return !gone[0][m.id]; }).length;
+    var msg = mail.filter(function (m) { return m.id === open[0]; })[0];
+    function remove(m, word) {
+      nav[1]('push'); open[1](null); sheet[1](false);
+      // Back on the list first, then the row leaves and the gap closes.
+      setTimeout(function () {
+        gone[1](function (g0) { var g = Object.assign({}, g0); g[m.id] = true; return g; });
+        toast[1]({ tone: 'success', message: word, id: m.id, n: Date.now() });
+      }, 260);
+    }
+    function removeHere(m, word) {
+      gone[1](function (g0) { var g = Object.assign({}, g0); g[m.id] = true; return g; });
+      toast[1]({ tone: 'success', message: word, id: m.id, n: Date.now() });
+    }
+    function refresh() { return new Promise(function (r) { setTimeout(r, 1200); }); }
+    function undo(id) {
+      gone[1](function (g0) { var g = Object.assign({}, g0); delete g[id]; return g; });
+      landed[1]({ id: id, n: Date.now() });
+    }
+    if (toast[0]) lastToast.current = toast[0];
+
+    var inbox = loading[0]
+      ? h('div', { 'aria-busy': true }, h(T.CellGroup, { title: 'Today' }, h(T.Skeleton, { variant: 'cell', count: 4, icon: true, label: 'Loading messages' })))
+      : !left
+        ? h(T.MotionScope, { kind: 'snap' }, h(T.EmptyState, { title: 'Inbox zero.', description: 'Enjoy the quiet.' }))
+        : h('div', null,
+            h(T.CellGroup, { title: 'Today' }, mail.map(function (m, i) {
+              var hit = landed[0] && landed[0].id === m.id;
+              return h(T.Presence, { key: m.id, show: visible(m), collapse: true, index: i, appear: !staggered.current },
+                h(T.Cell, { key: hit ? landed[0].n : 'c', className: hit ? 'tui-m tui-m-flash' : undefined,
+                  icon: m.unread ? '•' : m.flagged ? '*' : ' ', title: m.from, description: m.subj, value: m.time,
+                  onClick: function () { nav[1]('push'); open[1](m.id); },
+                  actions: [{ label: 'archive', onSelect: function () { removeHere(m, 'archived'); } },
+                    { label: 'delete', tone: 'error', onSelect: function () { removeHere(m, 'moved to trash'); } }] }));
+            })),
+            shown.length ? null : h(T.EmptyState, { mark: false, title: 'Nothing ' + filter[0] + '.', description: 'Messages you mark ' + filter[0] + ' collect here.',
+              action: h(T.Button, { onClick: function () { filter[1]('all'); } }, 'Show all') }));
+    var screen = msg
+      ? h('div', null,
+          h(T.Text, { block: true, bold: true }, msg.subj),
+          h(T.Text, { block: true, tone: 'muted' }, 'from ' + msg.from + ' • ' + msg.time),
+          h('div', { style: { height: 18 } }),
+          h('div', { style: { whiteSpace: 'pre-wrap' } }, msg.body),
+          h('div', { style: { height: 36 } }),
+          h(T.Button, { focused: true }, 'Reply'))
+      : tab[0] === 0 ? inbox
+      : tab[0] === 1 ? h(T.EmptyState, { title: 'Search your mail', description: 'Tap / above to start.' })
+      : h(T.CellGroup, { title: tab[0] === 2 ? 'Channels' : 'Account' }, h(T.Cell, { title: tab[0] === 2 ? '#deploys' : 'Email', value: tab[0] === 2 ? '12' : 'you@example.dev', onClick: function () {} }));
+    var title = msg ? msg.from : ['Inbox', 'Search', 'Channels', 'Me'][tab[0]];
+
+    return h(T.MobileScreen, {
+      cols: 40, rows: 34, device: true,
+      onRefresh: !msg && tab[0] === 0 && !loading[0] ? refresh : undefined,
+      onBack: msg ? function () { nav[1]('push'); open[1](null); } : undefined,
+      header: h(T.AppBar, {
+        title: h(T.Swap, { swapKey: title }, title),
+        back: msg ? 'inbox' : false,
+        onBack: function () { nav[1]('push'); open[1](null); },
+        actions: msg ? [{ icon: '≡', label: 'Actions', onClick: function () { sheet[1](true); } }] : [{ icon: '/', label: 'Search' }, { icon: '+', label: 'New message' }]
+      }, !msg && tab[0] === 0 && !loading[0] && left
+        ? h(T.SegmentedControl, { block: true, label: 'Filter', value: filter[0], onChange: filter[1],
+            options: [{ label: 'all', value: 'all' }, { label: 'unread', value: 'unread' }, { label: 'flagged', value: 'flagged' }] })
+        : null),
+      footer: h(T.TabBar, { active: tab[0], onChange: function (i) { nav[1]('tab'); open[1](null); tab[1](i); }, items: [
+        { icon: '@', label: 'inbox', badge: left ? mail.filter(function (m) { return m.unread && !gone[0][m.id]; }).length || false : false },
+        { icon: '/', label: 'search' }, { icon: '#', label: 'channels' }, { icon: '~', label: 'me' }] }),
+      overlay: [
+        h(T.ActionSheet, { key: 'a', inline: true, open: sheet[0], onClose: function () { sheet[1](false); },
+          title: msg ? msg.subj : '', items: [
+            { icon: '✓', label: 'Archive', onSelect: function () { remove(msg, 'archived'); } },
+            { icon: '×', label: 'Delete', tone: 'error', onSelect: function () { remove(msg, 'moved to trash'); } }] }),
+        h(T.Toast, { key: 'b', inline: true, open: !!toast[0], tone: lastToast.current.tone, message: lastToast.current.message,
+          onClose: function () { toast[1](null); },
+          action: { label: 'undo', onClick: function () { undo(lastToast.current.id); } } })
+      ]
+    },
+      h(T.ScreenStack, { screenKey: msg ? 'm' + msg.id : 't' + tab[0], order: msg ? 100 : tab[0], kind: nav[0] }, screen)
+    );
+  }
+  ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

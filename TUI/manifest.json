@@ -1,0 +1,608 @@
+{
+  "manifestVersion": 3,
+  "name": "TUI",
+  "namespace": "TUI",
+  "files": [
+    "assets/Logos/README.md",
+    "components/ActionSheet/README.md",
+    "components/AppBar/README.md",
+    "components/Badge/README.md",
+    "components/BarChart/README.md",
+    "components/BlockText/README.md",
+    "components/Box/README.md",
+    "components/Button/README.md",
+    "components/Calendar/README.md",
+    "components/Cell/README.md",
+    "components/CellGroup/README.md",
+    "components/Chat/README.md",
+    "components/Checkbox/README.md",
+    "components/Chooser/README.md",
+    "components/CodeBlock/README.md",
+    "components/ColorDialog/README.md",
+    "components/ColorPicker/README.md",
+    "components/ComboBox/README.md",
+    "components/CommandPalette/README.md",
+    "components/ContextMenu/README.md",
+    "components/DateEdit/README.md",
+    "components/Desktop/README.md",
+    "components/Dialog/README.md",
+    "components/Diff/README.md",
+    "components/DockArea/README.md",
+    "components/EmptyState/README.md",
+    "components/Field/README.md",
+    "components/FileDialog/README.md",
+    "components/FileManager/README.md",
+    "components/Gauge/README.md",
+    "components/GitClient/README.md",
+    "components/GridLint/README.md",
+    "components/Heatmap/README.md",
+    "components/Help/README.md",
+    "components/Icon/README.md",
+    "components/Kbd/README.md",
+    "components/LineChart/README.md",
+    "components/List/README.md",
+    "components/Log/README.md",
+    "components/Markdown/README.md",
+    "components/Menu/README.md",
+    "components/MenuBar/README.md",
+    "components/MobileForms/README.md",
+    "components/MobileScreen/README.md",
+    "components/Motion/README.md",
+    "components/MotionScope/README.md",
+    "components/MultiSelect/README.md",
+    "components/Paginator/README.md",
+    "components/Picker/README.md",
+    "components/Presence/README.md",
+    "components/Progress/README.md",
+    "components/RadioGroup/README.md",
+    "components/Rule/README.md",
+    "components/Screen/README.md",
+    "components/ScreenStack/README.md",
+    "components/ScrollArea/README.md",
+    "components/SegmentedControl/README.md",
+    "components/Select/README.md",
+    "components/Sheet/README.md",
+    "components/Skeleton/README.md",
+    "components/Slider/README.md",
+    "components/Snapshot/README.md",
+    "components/Sparkline/README.md",
+    "components/SpinBox/README.md",
+    "components/Spinner/README.md",
+    "components/Splitter/README.md",
+    "components/Stagger/README.md",
+    "components/Stat/README.md",
+    "components/StatusBar/README.md",
+    "components/Swap/README.md",
+    "components/Switch/README.md",
+    "components/TabBar/README.md",
+    "components/TabView/README.md",
+    "components/Table/README.md",
+    "components/Tabs/README.md",
+    "components/Text/README.md",
+    "components/TextArea/README.md",
+    "components/TextInput/README.md",
+    "components/Toast/README.md",
+    "components/Toolbar/README.md",
+    "components/Tooltip/README.md",
+    "components/Traceback/README.md",
+    "components/Tree/README.md",
+    "components/TreeView/README.md",
+    "components/Typewriter/README.md",
+    "components/WhichKey/README.md",
+    "components/Window/README.md",
+    "components/bundle.css",
+    "components/bundle.js",
+    "components/index.d.ts",
+    "fonts/JetBrainsMono-Bold.woff2",
+    "fonts/JetBrainsMono-BoldItalic.woff2",
+    "fonts/JetBrainsMono-Italic.woff2",
+    "fonts/JetBrainsMono-Regular.woff2",
+    "fonts/TUIBraille.woff2",
+    "fonts/TUISymbols-MD.woff2",
+    "fonts/TUISymbols.woff2",
+    "licenses/JetBrainsMono-OFL.txt",
+    "licenses/TUISymbols.txt",
+    "tokens.css"
+  ],
+  "libraries": [
+    {
+      "name": "react",
+      "version": "18",
+      "global": "React"
+    },
+    {
+      "name": "react-dom",
+      "version": "18",
+      "global": "ReactDOM"
+    }
+  ],
+  "components": [
+    {
+      "name": "Screen",
+      "group": "Layout",
+      "summary": "The terminal ground: sets the font, the 9 x 18 cell, the bg and fg colours, and padding in cells."
+    },
+    {
+      "name": "Text",
+      "group": "Layout",
+      "summary": "One run of text with a tone, the three terminal attributes (bold, italic, underline) and a size in whole cells."
+    },
+    {
+      "name": "Typewriter",
+      "group": "Display",
+      "summary": "Text that types itself out, or decodes from noise, one cell at a time, with a blinking block cursor."
+    },
+    {
+      "name": "Box",
+      "group": "Layout",
+      "summary": "A Lip Gloss border around content, drawn on the cell grid so it reads as box-drawing characters."
+    },
+    {
+      "name": "Dialog",
+      "group": "Overlays",
+      "summary": "A floating Box over a scrim: an accent frame rounded at radius-overlay with its fill and the one-cell shadow-overlay rounded to match, two columns of padding,…"
+    },
+    {
+      "name": "Desktop",
+      "group": "Windows",
+      "summary": "The ground that Windows float on: a positioned area with a faint dot at every second cell, which keeps track of which window is in front."
+    },
+    {
+      "name": "Window",
+      "group": "Windows",
+      "summary": "An ImGui-style subwindow drawn as a TUI panel: a rounded frame with the title in the top border, a collapse arrow, an optional close button, a scroll thumb on…"
+    },
+    {
+      "name": "Badge",
+      "group": "Display",
+      "summary": "A one-row filled label with one column of padding each side, like the Bubbles list title."
+    },
+    {
+      "name": "Button",
+      "group": "Actions",
+      "summary": "Huh's button: a filled run with two columns of padding and one column after it."
+    },
+    {
+      "name": "Field",
+      "group": "Forms",
+      "summary": "Huh's field wrapper: a bold title, an optional muted description, the control, and a heavy rail in the first column when focused."
+    },
+    {
+      "name": "TextInput",
+      "group": "Forms",
+      "summary": "A single-line input: a > prompt in highlight, then the value on the grid."
+    },
+    {
+      "name": "TextArea",
+      "group": "Forms",
+      "summary": "A multi-line editor: a rail, a line-number gutter, and a raised cursor line."
+    },
+    {
+      "name": "Select",
+      "group": "Forms",
+      "summary": "Huh's single choice: one option per row, > on the cursor row, the chosen option in success."
+    },
+    {
+      "name": "MultiSelect",
+      "group": "Forms",
+      "summary": "Huh's multiple choice: ✓ in success for chosen options, • in fg-muted for the rest."
+    },
+    {
+      "name": "List",
+      "group": "Collections",
+      "summary": "The Bubbles list: a title badge, a status line, two-row items, a paginator and help."
+    },
+    {
+      "name": "Table",
+      "group": "Collections",
+      "summary": "Rows and columns on the grid, in two styles: plain (the Bubbles table) and grid (the Lip Gloss table)."
+    },
+    {
+      "name": "Tree",
+      "group": "Collections",
+      "summary": "The Lip Gloss tree: branches drawn with box-drawing text (├──, ╰──, │), so they match a terminal exactly."
+    },
+    {
+      "name": "Tabs",
+      "group": "Navigation",
+      "summary": "The tab row from the Lip Gloss layout example: rounded tops, an accent baseline, and an open bottom under the active tab."
+    },
+    {
+      "name": "Spinner",
+      "group": "Feedback",
+      "summary": "An animated glyph from the Bubbles spinner set, at the Bubbles frame rates."
+    },
+    {
+      "name": "Progress",
+      "group": "Feedback",
+      "summary": "The Bubbles progress bar: a progress-from to progress-to blend in half-cell steps, ░ for the rest, and a percentage."
+    },
+    {
+      "name": "Paginator",
+      "group": "Navigation",
+      "summary": "Page dots (•) or a 2/12 counter."
+    },
+    {
+      "name": "Help",
+      "group": "Navigation",
+      "summary": "A one-line key help, key desc • key desc, that people can switch off: mouse users often don't need it."
+    },
+    {
+      "name": "StatusBar",
+      "group": "Navigation",
+      "summary": "The bottom bar from the Lip Gloss layout example: a highlight mode segment, text on bg-bar, and filled segments on the right."
+    },
+    {
+      "name": "Checkbox",
+      "group": "Qt widgets",
+      "summary": "A two-state (or mixed) check: [✓] Label."
+    },
+    {
+      "name": "RadioGroup",
+      "group": "Qt widgets",
+      "summary": "One choice from a few, (●) Label."
+    },
+    {
+      "name": "Switch",
+      "group": "Qt widgets",
+      "summary": "An on/off toggle drawn as a one-cell knob on a heavy track: █━━━ becomes ━━━█."
+    },
+    {
+      "name": "ComboBox",
+      "group": "Qt widgets",
+      "summary": "A drop-down list: the current value on a bg-control run with ▾, and a floating panel of options."
+    },
+    {
+      "name": "SpinBox",
+      "group": "Qt widgets",
+      "summary": "A number with − and +: Qt's QSpinBox and QDoubleSpinBox."
+    },
+    {
+      "name": "Slider",
+      "group": "Qt widgets",
+      "summary": "A value on a track: a light line, a heavy accent fill up to a one-cell knob, and the value after it."
+    },
+    {
+      "name": "MenuBar",
+      "group": "Qt widgets",
+      "summary": "A row of menus at the top of the screen: Qt's QMenuBar with QMenus."
+    },
+    {
+      "name": "Menu",
+      "group": "Qt widgets",
+      "summary": "A floating list of commands: Qt's QMenu, used by MenuBar and ContextMenu and on its own."
+    },
+    {
+      "name": "ContextMenu",
+      "group": "Qt widgets",
+      "summary": "A Menu that opens where the person right-clicks inside an area: Qt's context menu."
+    },
+    {
+      "name": "Toolbar",
+      "group": "Qt widgets",
+      "summary": "A row of tool buttons: a glyph and a label each, with separators."
+    },
+    {
+      "name": "Splitter",
+      "group": "Qt widgets",
+      "summary": "Two panes divided by a line you can drag: Qt's QSplitter."
+    },
+    {
+      "name": "ScrollArea",
+      "group": "Qt widgets",
+      "summary": "A fixed-size area that scrolls its content by whole rows, with a TUI scrollbar: a light track in the last column and a heavy thumb."
+    },
+    {
+      "name": "Tooltip",
+      "group": "Qt widgets",
+      "summary": "A one-line hint that appears under its target after a short delay: a bg-raised run with an accent rail."
+    },
+    {
+      "name": "TreeView",
+      "group": "Qt widgets",
+      "summary": "An expandable tree with a moving selection: Qt's QTreeView, drawn like the Lip Gloss tree."
+    },
+    {
+      "name": "Calendar",
+      "group": "Qt widgets",
+      "summary": "A month grid laid out like cal: Qt's QCalendarWidget."
+    },
+    {
+      "name": "DateEdit",
+      "group": "Qt widgets",
+      "summary": "A date field that opens a Calendar: Qt's QDateEdit with a popup."
+    },
+    {
+      "name": "Rule",
+      "group": "Qt widgets",
+      "summary": "A divider line: Qt's QFrame HLine and VLine."
+    },
+    {
+      "name": "TabView",
+      "group": "Qt widgets",
+      "summary": "Tabs with their pages: Qt's QTabWidget."
+    },
+    {
+      "name": "ColorPicker",
+      "group": "Dialogs",
+      "summary": "An HSV colour field with a hue strip, hex and RGB entry and a row of swatches."
+    },
+    {
+      "name": "ColorDialog",
+      "group": "Dialogs",
+      "summary": "A ColorPicker in a Dialog with OK and Cancel, as Qt's QColorDialog."
+    },
+    {
+      "name": "FileDialog",
+      "group": "Dialogs",
+      "summary": "Open, open several, save or choose a folder, as Qt's QFileDialog, over any file system you give it."
+    },
+    {
+      "name": "DockArea",
+      "group": "Windows",
+      "summary": "Panels docked as tabs in left, right, bottom and center regions, or floating as Windows: Qt's QMainWindow dock areas with QDockWidget panels."
+    },
+    {
+      "name": "MobileScreen",
+      "group": "Mobile",
+      "summary": "A phone app shell: a fixed header, a body that scrolls, a fixed footer, and a layer for sheets and toasts, all on the 9 x 18 grid."
+    },
+    {
+      "name": "AppBar",
+      "group": "Mobile",
+      "summary": "The top bar of a MobileScreen: three rows tall, with back, a bold accent title and character actions on the middle row, and a light rule through the third."
+    },
+    {
+      "name": "TabBar",
+      "group": "Mobile",
+      "summary": "Bottom navigation for a MobileScreen: two to five tabs, each a character over a label, with a heavy highlight rail that glides along the top rule to the active…"
+    },
+    {
+      "name": "Cell",
+      "group": "Mobile",
+      "summary": "A touch row: three rows tall with one line, four with a description, text on the grid and a light rule between rows."
+    },
+    {
+      "name": "CellGroup",
+      "group": "Mobile",
+      "summary": "A section of Cells inside a rounded Box, with the section title set into the top border and an optional note underneath."
+    },
+    {
+      "name": "SegmentedControl",
+      "group": "Mobile",
+      "summary": "Two to four mutually exclusive choices on one row, drawn as a bg-control run with a highlight thumb that glides to the chosen segment."
+    },
+    {
+      "name": "Sheet",
+      "group": "Mobile",
+      "summary": "A floating panel that rises from the bottom edge over a scrim: the mobile replacement for a Dialog or Window."
+    },
+    {
+      "name": "ActionSheet",
+      "group": "Mobile",
+      "summary": "A Sheet of actions and a full-width Cancel: the mobile replacement for Menu, ContextMenu and a toolbar overflow."
+    },
+    {
+      "name": "Toast",
+      "group": "Mobile",
+      "summary": "A short message in a floating panel one row above the TabBar, with an optional action such as undo."
+    },
+    {
+      "name": "MotionScope",
+      "group": "Motion",
+      "summary": "Sets how everything inside it moves: glide (the default everywhere), snap (for a moment worth noticing) or terminal (an instant redraw, like a real TTY)."
+    },
+    {
+      "name": "Motion",
+      "group": "Motion",
+      "summary": "Plays one catalog animation on its element when it mounts; change replay to play it again."
+    },
+    {
+      "name": "Presence",
+      "group": "Motion",
+      "summary": "Keeps its child mounted until its exit has played, so things leave as cleanly as they arrive."
+    },
+    {
+      "name": "Stagger",
+      "group": "Motion",
+      "summary": "Wraps each child and staggers their entrance on first load: 40ms apart in glide, 60ms in snap, one duration-type in terminal."
+    },
+    {
+      "name": "Swap",
+      "group": "Motion",
+      "summary": "Changes a one-row label by rolling: the old text rolls up out of its row while the new one rolls in from below."
+    },
+    {
+      "name": "ScreenStack",
+      "group": "Motion",
+      "summary": "Moves between screens in a MobileScreen: pushes slide in from the right and pops slide back; tabs shift one column in the direction you moved."
+    },
+    {
+      "name": "Skeleton",
+      "group": "Mobile",
+      "summary": "Holds the layout while content loads: runs of ░ in fg-faint, with a six-column band of fg-muted sweeping across every bar together."
+    },
+    {
+      "name": "EmptyState",
+      "group": "Mobile",
+      "summary": "What a screen shows when there is nothing in it yet: a small mark, a title, one line of help and at most one action, printing in that order."
+    },
+    {
+      "name": "Picker",
+      "group": "Mobile",
+      "summary": "A wheel: one or more columns of values that scroll under a fixed band, the iOS-style picker set on the TUI grid."
+    },
+    {
+      "name": "Chooser",
+      "group": "Collections",
+      "summary": "A list you scroll, drag or step through to choose: moving the cursor is the choice, like a Picker that shows more."
+    },
+    {
+      "name": "Icon",
+      "group": "Brand",
+      "summary": "A Nerd Font glyph from TUI Symbols, refitted to sit in one cell like any other character."
+    },
+    {
+      "name": "Kbd",
+      "group": "Commands",
+      "summary": "A key as a terminal user types it, lowercase, on a one-column bg-control run either side: ctrl + k ."
+    },
+    {
+      "name": "Sparkline",
+      "group": "Data",
+      "summary": "A trend in one row of eighth blocks (▁▂▃▄▅▆▇█), one value per column."
+    },
+    {
+      "name": "BarChart",
+      "group": "Data",
+      "summary": "Bars of whole blocks with an eighth-block tip, so a bar ends between cells without leaving the grid."
+    },
+    {
+      "name": "LineChart",
+      "group": "Data",
+      "summary": "Lines plotted in Braille dots: each cell holds 2 x 4 dots, so a 40 x 8 chart has 80 x 32 points."
+    },
+    {
+      "name": "Heatmap",
+      "group": "Data",
+      "summary": "A grid of values drawn as shade blocks: ░ ▒ ▓ █ from low to high, and · for none."
+    },
+    {
+      "name": "Gauge",
+      "group": "Data",
+      "summary": "A meter for a value with limits: ▕████████┊░░░░┊░░▏ 81% high."
+    },
+    {
+      "name": "Stat",
+      "group": "Data",
+      "summary": "The one number a screen is about: a label, the value at scale-4 (each digit 4 x 4 cells), a change and a trend."
+    },
+    {
+      "name": "CodeBlock",
+      "group": "Code",
+      "summary": "Source code in a rounded frame: file icon and name on the top border, language on the bottom, line numbers in a gutter."
+    },
+    {
+      "name": "Diff",
+      "group": "Code",
+      "summary": "Changes between two versions: unified by default, side by side with split."
+    },
+    {
+      "name": "Log",
+      "group": "Code",
+      "summary": "Terminal output that follows its tail: ANSI colours, Charm-log levels, a filter."
+    },
+    {
+      "name": "Traceback",
+      "group": "Code",
+      "summary": "An exception the way Rich prints one: a rounded error frame, each stack frame with its source, the failing line marked ❱."
+    },
+    {
+      "name": "Markdown",
+      "group": "Code",
+      "summary": "Markdown drawn the way Glamour's dark style draws it: a filled first heading, ## prefixes, • bullets, │ quotes, box-drawn tables."
+    },
+    {
+      "name": "BlockText",
+      "group": "Brand",
+      "summary": "Letters drawn in pixels on the grid, for a splash, an empty screen or the wordmark."
+    },
+    {
+      "name": "CommandPalette",
+      "group": "Commands",
+      "summary": "A fuzzy finder in the manner of fzf: a > prompt, a count, and a list that narrows as you type, with the matched letters in bold highlight."
+    },
+    {
+      "name": "WhichKey",
+      "group": "Commands",
+      "summary": "Press the leader, see every key you can press next; groups open, actions run."
+    },
+    {
+      "name": "GridLint",
+      "group": "Dev",
+      "summary": "A development overlay: draws the 9 x 18 grid faintly over its children and outlines everything that is off it."
+    },
+    {
+      "name": "Chat",
+      "group": "Patterns",
+      "summary": "A pattern for a phone: a MobileScreen with an AppBar, a thread, and a composer pinned above the safe area.",
+      "page": true
+    },
+    {
+      "name": "FileManager",
+      "group": "Patterns",
+      "summary": "A pattern: Miller columns in the manner of ranger and yazi, built from Box, Icon, CodeBlock, Markdown, StatusBar and Help.",
+      "page": true
+    },
+    {
+      "name": "GitClient",
+      "group": "Patterns",
+      "summary": "A pattern, not a component: a lazygit-style client built only from the system's parts.",
+      "page": true
+    },
+    {
+      "name": "MobileForms",
+      "group": "Mobile",
+      "summary": "Select, MultiSelect, ComboBox, DateEdit and Calendar inside a MobileScreen: the same components, sized for a thumb.",
+      "page": true
+    },
+    {
+      "name": "Snapshot",
+      "group": "Dev",
+      "summary": "TUI.snapshot(element, {format}) turns a mounted screen back into terminal text, the way Rich and Textual export a screen.",
+      "page": true
+    },
+    {
+      "name": "TypeScale",
+      "group": "Layout"
+    }
+  ],
+  "assetGroups": [
+    {
+      "name": "Logos",
+      "tile": "l",
+      "order": [
+        "tui-wordmark-dark.svg",
+        "tui-wordmark-light.svg",
+        "tui-mark.svg"
+      ],
+      "files": [
+        {
+          "path": "assets/Logos/tui-wordmark-dark.svg",
+          "id": "5aeda10488be691295a1d7d86993b02d"
+        },
+        {
+          "path": "assets/Logos/tui-wordmark-light.svg",
+          "id": "918d2184a1ccf0d1ea8024bd038aeb5f"
+        },
+        {
+          "path": "assets/Logos/tui-mark.svg",
+          "id": "e589af88591c880f3d0071371cb65e56"
+        }
+      ]
+    }
+  ],
+  "storage": {
+    "files": {
+      "assets/Logos/tui-mark.svg": {
+        "store": "blob",
+        "id": "e589af88591c880f3d0071371cb65e56",
+        "bytes": 382,
+        "type": "image/svg+xml"
+      },
+      "assets/Logos/tui-wordmark-dark.svg": {
+        "store": "blob",
+        "id": "5aeda10488be691295a1d7d86993b02d",
+        "bytes": 878,
+        "type": "image/svg+xml"
+      },
+      "assets/Logos/tui-wordmark-light.svg": {
+        "store": "blob",
+        "id": "918d2184a1ccf0d1ea8024bd038aeb5f",
+        "bytes": 878,
+        "type": "image/svg+xml"
+      }
+    },
+    "blobBytesUsed": 2138
+  }
+}

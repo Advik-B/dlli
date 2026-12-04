@@ -1,0 +1,28 @@
+<!-- @dsCard group="Motion" height=420 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Presence — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+  var all = ['web-1', 'web-2', 'web-3', 'db-1', 'cache-1'];
+  function Demo() {
+    var on = React.useState({ 'web-1': true, 'web-2': true, 'db-1': true, 'cache-1': true });
+    function toggle(id) { var next = Object.assign({}, on[0]); next[id] = !next[id]; on[1](next); }
+    var hidden = all.filter(function (id) { return !on[0][id]; });
+    return h(T.MobileScreen, { cols: 40, rows: 22 },
+      h(T.CellGroup, { title: 'Hosts', footer: 'Tap a host to remove it. The rows below close the gap.' },
+        all.map(function (id) {
+          return h(T.Presence, { key: id, show: !!on[0][id], collapse: true },
+            h(T.Cell, { icon: '>', title: id, value: 'running', chevron: false, onClick: function () { toggle(id); } }));
+        })
+      ),
+      h('div', { style: { height: 18 } }),
+      h(T.Button, { disabled: !hidden.length, onClick: function () { toggle(hidden[0]); } }, hidden.length ? 'Add ' + hidden[0] : 'All added')
+    );
+  }
+  ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

@@ -1,0 +1,33 @@
+<!-- @dsCard group="Mobile" height=660 page -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Mobile forms — preview</title></head>
+<body>
+<div id="root" style="padding: 9px 18px 27px"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+  var regions = [{ label: 'eu-central', value: 'eu' }, { label: 'us-east', value: 'us' }, { label: 'ap-south', value: 'ap' }];
+  var checks = [{ label: 'lint', value: 'lint' }, { label: 'unit tests', value: 'unit' }, { label: 'e2e', value: 'e2e' }];
+  var sizes = ['nano', 'small', 'medium', 'large', 'xlarge', '2xlarge', '4xlarge'].map(function (s) { return { label: s, value: s }; });
+  var branches = [{ label: 'main', value: 'main', description: 'protected' }, { label: 'release/4.2', value: 'r42' }, { label: 'feat/sheets', value: 'sheets', description: '3 commits ahead' }];
+  function Demo() {
+    var region = React.useState('eu'), run = React.useState(['lint', 'unit']), size = React.useState('small'), branch = React.useState('main'), day = React.useState('2026-12-18');
+    return h('div', { className: 'tui-row', style: { flexWrap: 'wrap', gap: '36px' } },
+      h(T.MobileScreen, { cols: 40, rows: 34, device: true, header: h(T.AppBar, { title: 'New deploy' }) },
+        h(T.Field, { title: 'Region' }, h(T.Select, { options: regions, value: region[0], onChange: region[1] })),
+        h('div', { style: { height: 18 } }),
+        h(T.Field, { title: 'Run before deploy' }, h(T.MultiSelect, { options: checks, value: run[0], onChange: run[1], focused: false }))
+      ),
+      h(T.MobileScreen, { cols: 40, rows: 34, device: true, header: h(T.AppBar, { title: 'Schedule' }) },
+        h(T.Field, { title: 'Branch', description: 'Opens a sheet of choices.' }, h(T.ComboBox, { options: branches, value: branch[0], onChange: branch[1], cols: 24, label: 'Branch' })),
+        h('div', { style: { height: 36 } }),
+        h(T.Field, { title: 'Machine size', description: 'Opens a wheel.' }, h(T.ComboBox, { options: sizes, value: size[0], onChange: size[1], cols: 24, label: 'Machine size', mobile: 'wheel' })),
+        h('div', { style: { height: 36 } }),
+        h(T.Field, { title: 'Deploy on', description: 'Day, month and year wheels.' }, h(T.DateEdit, { value: day[0], onChange: day[1], today: '2026-12-04', label: 'Deploy on' }))
+      )
+    );
+  }
+  ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

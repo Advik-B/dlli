@@ -1,0 +1,50 @@
+<!-- @dsCard group="Commands" height=200 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>WhichKey — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+  var still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // Cycles a demo until the person touches the preview; then returns null and the components take over.
+  function useCycle(n, ms) {
+    var s = React.useState(0);
+    var stopped = React.useState(false);
+    React.useEffect(function () {
+      if (still || stopped[0]) return undefined;
+      var id = setInterval(function () { s[1](function (i) { return (i + 1) % n; }); }, ms);
+      function stop() { stopped[1](true); }
+      document.addEventListener('pointerdown', stop, true);
+      document.addEventListener('keydown', stop, true);
+      return function () {
+        clearInterval(id);
+        document.removeEventListener('pointerdown', stop, true);
+        document.removeEventListener('keydown', stop, true);
+      };
+    }, [n, ms, stopped[0]]);
+    return still || stopped[0] ? null : s[0];
+  }
+
+  var keymap = {
+    f: { label: 'file', children: { f: { label: 'find file' }, r: { label: 'recent files' }, s: { label: 'save' }, n: { label: 'new file' } } },
+    g: { label: 'git', children: { s: { label: 'status' }, c: { label: 'commit' }, p: { label: 'push' }, b: { label: 'branches' }, l: { label: 'log' } } },
+    b: { label: 'buffers', children: { n: { label: 'next' }, p: { label: 'previous' }, d: { label: 'close' } } },
+    w: { label: 'save' },
+    q: { label: 'quit' },
+    t: { label: 'toggle', children: { t: { label: 'theme' }, w: { label: 'word wrap' }, n: { label: 'line numbers' } } },
+    '/': { label: 'search project' },
+    x: { label: 'diagnostics' }
+  };
+  var paths = [[], ['g'], [], ['t']];
+  function Demo() {
+    var i = useCycle(paths.length, 1600);
+    var ran = React.useState(null);
+    return h(T.Screen, null,
+      h(T.WhichKey, { keymap: keymap, inline: true, path: i === null ? undefined : paths[i], defaultPath: [], delay: 0, cols: 70, colCols: 22, onRun: function (p, n) { ran[1](n.label); } }),
+      h('div', { className: 'tui-line', style: { marginTop: 18 } }, ran[0] ? h(T.Text, { tone: 'success' }, '✓ ' + ran[0]) : h(T.Text, { tone: 'muted' }, 'press a key: g then c, or space to start again')));
+  }
+  ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

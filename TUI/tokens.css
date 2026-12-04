@@ -1,0 +1,369 @@
+/* TUI — generated from tokens.json */
+:root, [data-theme="dark"] {
+  --bg: #171717; /* Terminal ground behind everything. Dark is the VHS default background; light is Huh's cream. Phosphor is a P1 green CRT: one hue, told apart by lightness. */
+  --bg-raised: #282a2e; /* Cursor line in TextArea, hovered rows. Carries `fg` (10.6:1 dark, 13:1 light); `fg-muted` drops to 4.2:1 on it in dark, so keep muted text off it. */
+  --bg-control: #3a3a3a; /* Unfocused Button fill. Carries `fg` only. */
+  --bg-bar: #353533; /* StatusBar ground, from the Lip Gloss layout example. Carries `fg-bar`. */
+  --fg: #dddddd; /* Body text on `bg`, `bg-raised` and `bg-control` (13.2:1 dark, 14.9:1 light). */
+  --fg-bar: #c1c6b2; /* Text on `bg-bar` (7.0:1 dark, 9.0:1 light). */
+  --fg-muted: #8a8a8a; /* Descriptions, secondary columns, help descriptions, counts. On `bg` only (5.2:1 dark, 5.2:1 light). Lifted from Charm's 243 (3.9:1) to pass AA. */
+  --fg-faint: #626262; /* Decoration only: separators, placeholder text, inactive paginator dots, empty progress cells. 2.9:1 dark, 2.3:1 light: never the only carrier of information. */
+  --border: #585858; /* Neutral container frames and table rules (xterm 240 and 250). Decorative: a frame that marks focus or state uses `accent`. */
+  --accent: #7571f9; /* Huh's indigo. Field titles (bold), focused frames, tab outlines, the focus rail. 4.7:1 dark, 5.4:1 light on `bg`. */
+  --highlight: #f780e2; /* The prompt and selector colour: `>` prompts, the selected list item, the focused Button fill. Dark is Huh's fuchsia (7.8:1); light is xterm 127 (6.0:1) because the fuchsia is 2.3:1 on cream. */
+  --on-highlight: #171717; /* Text on a `highlight` fill (7.8:1 dark, 6.0:1 light). Huh uses cream on fuchsia (2.3:1); this system uses ink instead. */
+  --highlight-dim: #c06ac6; /* Second line of a selected List item (5.2:1 dark, 5.1:1 light). */
+  --success: #02bf87; /* Checked options, the text cursor, done states. Always paired with `✓` or a word. 7.5:1 dark, 5.3:1 light. */
+  --warning: #ffd700; /* Warnings, always with a word. xterm 220 dark (12.8:1), 94 light (5.6:1). */
+  --error: #ed567a; /* Validation errors and failures, always with `*` or a word. Huh's red dark (5.3:1), xterm 161 light (5.1:1). In Phosphor every state is the same green, so the `*` and the word carry it alone. */
+  --info: #04d7d7; /* Neutral notices and links. VHS cyan dark (10.0:1), darkened teal light (5.1:1). */
+  --selection-bg: #5f00ff; /* Selected Table row and StatusBar nuggets (xterm 57, the Bubbles table example). */
+  --selection-fg: #ffffaf; /* Text on `selection-bg` (6.9:1). */
+  --badge-bg: #5f5fd7; /* Badge and List title fill (xterm 62, the Bubbles list default). */
+  --badge-fg: #ffffd7; /* Text on `badge-bg` (5.0:1). */
+  --scrim: rgba(0, 0, 0, 0.55); /* Dims the screen behind a Dialog. The only translucent fill. */
+  --progress-from: #5a56e0; /* Left end of the Progress blend (Bubbles default). */
+  --progress-to: #ee6ff8; /* Right end of the Progress blend (Bubbles default). */
+  --chart-1: var(--ansi-magenta); /* Series 1 in charts (Sparkline, BarChart, LineChart, Heatmap). Dark takes the VHS ANSI colour; Light and Phosphor use values that hold 3:1 on `bg`. Series are also told apart by their legend label, never by colour alone. */
+  --chart-2: var(--ansi-cyan); /* Series 2 in charts (Sparkline, BarChart, LineChart, Heatmap). Dark takes the VHS ANSI colour; Light and Phosphor use values that hold 3:1 on `bg`. Series are also told apart by their legend label, never by colour alone. */
+  --chart-3: var(--ansi-yellow); /* Series 3 in charts (Sparkline, BarChart, LineChart, Heatmap). Dark takes the VHS ANSI colour; Light and Phosphor use values that hold 3:1 on `bg`. Series are also told apart by their legend label, never by colour alone. */
+  --chart-4: var(--ansi-bright-blue); /* Series 4 in charts (Sparkline, BarChart, LineChart, Heatmap). Dark takes the VHS ANSI colour; Light and Phosphor use values that hold 3:1 on `bg`. Series are also told apart by their legend label, never by colour alone. */
+  --chart-5: var(--ansi-green); /* Series 5 in charts (Sparkline, BarChart, LineChart, Heatmap). Dark takes the VHS ANSI colour; Light and Phosphor use values that hold 3:1 on `bg`. Series are also told apart by their legend label, never by colour alone. */
+  --chart-6: var(--ansi-red); /* Series 6 in charts (Sparkline, BarChart, LineChart, Heatmap). Dark takes the VHS ANSI colour; Light and Phosphor use values that hold 3:1 on `bg`. Series are also told apart by their legend label, never by colour alone. */
+  --ansi-black: #282a2e; /* ANSI 0 from the VHS terminal palette. Use for data colouring and syntax only, never for UI chrome; the same in Dark and Light, so check contrast against the ground you put it on; Phosphor maps each to a green of a different lightness. */
+  --ansi-red: #d74e6f; /* ANSI 1 from the VHS terminal palette. Use for data colouring and syntax only, never for UI chrome; the same in Dark and Light, so check contrast against the ground you put it on; Phosphor maps each to a green of a different lightness. */
+  --ansi-green: #31bb71; /* ANSI 2 from the VHS terminal palette. Use for data colouring and syntax only, never for UI chrome; the same in Dark and Light, so check contrast against the ground you put it on; Phosphor maps each to a green of a different lightness. */
+  --ansi-yellow: #d3e561; /* ANSI 3 from the VHS terminal palette. Use for data colouring and syntax only, never for UI chrome; the same in Dark and Light, so check contrast against the ground you put it on; Phosphor maps each to a green of a different lightness. */
+  --ansi-blue: #8056ff; /* ANSI 4 from the VHS terminal palette. Use for data colouring and syntax only, never for UI chrome; the same in Dark and Light, so check contrast against the ground you put it on; Phosphor maps each to a green of a different lightness. */
+  --ansi-magenta: #ed61d7; /* ANSI 5 from the VHS terminal palette. Use for data colouring and syntax only, never for UI chrome; the same in Dark and Light, so check contrast against the ground you put it on; Phosphor maps each to a green of a different lightness. */
+  --ansi-cyan: #04d7d7; /* ANSI 6 from the VHS terminal palette. Use for data colouring and syntax only, never for UI chrome; the same in Dark and Light, so check contrast against the ground you put it on; Phosphor maps each to a green of a different lightness. */
+  --ansi-white: #bfbfbf; /* ANSI 7 from the VHS terminal palette. Use for data colouring and syntax only, never for UI chrome; the same in Dark and Light, so check contrast against the ground you put it on; Phosphor maps each to a green of a different lightness. */
+  --ansi-bright-black: #4d4d4d; /* ANSI 8 from the VHS terminal palette. Use for data colouring and syntax only, never for UI chrome; the same in Dark and Light, so check contrast against the ground you put it on; Phosphor maps each to a green of a different lightness. */
+  --ansi-bright-red: #fe5f86; /* ANSI 9 from the VHS terminal palette. Use for data colouring and syntax only, never for UI chrome; the same in Dark and Light, so check contrast against the ground you put it on; Phosphor maps each to a green of a different lightness. */
+  --ansi-bright-green: #00d787; /* ANSI 10 from the VHS terminal palette. Use for data colouring and syntax only, never for UI chrome; the same in Dark and Light, so check contrast against the ground you put it on; Phosphor maps each to a green of a different lightness. */
+  --ansi-bright-yellow: #ebff71; /* ANSI 11 from the VHS terminal palette. Use for data colouring and syntax only, never for UI chrome; the same in Dark and Light, so check contrast against the ground you put it on; Phosphor maps each to a green of a different lightness. */
+  --ansi-bright-blue: #9b79ff; /* ANSI 12 from the VHS terminal palette. Use for data colouring and syntax only, never for UI chrome; the same in Dark and Light, so check contrast against the ground you put it on; Phosphor maps each to a green of a different lightness. */
+  --ansi-bright-magenta: #ff7aea; /* ANSI 13 from the VHS terminal palette. Use for data colouring and syntax only, never for UI chrome; the same in Dark and Light, so check contrast against the ground you put it on; Phosphor maps each to a green of a different lightness. */
+  --ansi-bright-cyan: #00fefe; /* ANSI 14 from the VHS terminal palette. Use for data colouring and syntax only, never for UI chrome; the same in Dark and Light, so check contrast against the ground you put it on; Phosphor maps each to a green of a different lightness. */
+  --ansi-bright-white: #e6e6e6; /* ANSI 15 from the VHS terminal palette. Use for data colouring and syntax only, never for UI chrome; the same in Dark and Light, so check contrast against the ground you put it on; Phosphor maps each to a green of a different lightness. */
+  --shadow-overlay: 9px 18px 0px 0px rgba(0, 0, 0, 0.5); /* Dialogs and other floating panels: a solid shadow offset by exactly one column and one row. */
+  --shadow-glow: 0px 0px 12px 0px rgba(247, 128, 226, 0.45); /* The focused Button and a focused selector: a faint phosphor glow in the highlight colour. Never on panels. */
+}
+[data-theme="light"] {
+  --bg: #fffdf5;
+  --bg-raised: #eeeeee;
+  --bg-control: #d0d0d0;
+  --bg-bar: #d9dccf;
+  --fg: #262626;
+  --fg-bar: #343433;
+  --fg-muted: #6c6c6c;
+  --fg-faint: #a8a8a8;
+  --border: #bcbcbc;
+  --accent: #5a56e0;
+  --highlight: #af00af;
+  --on-highlight: #fffdf5;
+  --highlight-dim: #9c35e1;
+  --success: #007a55;
+  --warning: #875f00;
+  --error: #d7005f;
+  --info: #007a7a;
+  --selection-bg: #5f00ff;
+  --selection-fg: #ffffaf;
+  --badge-bg: #5f5fd7;
+  --badge-fg: #ffffd7;
+  --scrim: rgba(38, 38, 38, 0.28);
+  --progress-from: #5a56e0;
+  --progress-to: #ee6ff8;
+  --chart-1: #af00af;
+  --chart-2: #007a7a;
+  --chart-3: #875f00;
+  --chart-4: #5a56e0;
+  --chart-5: #007a55;
+  --chart-6: #d7005f;
+  --ansi-black: #282a2e;
+  --ansi-red: #d74e6f;
+  --ansi-green: #31bb71;
+  --ansi-yellow: #d3e561;
+  --ansi-blue: #8056ff;
+  --ansi-magenta: #ed61d7;
+  --ansi-cyan: #04d7d7;
+  --ansi-white: #bfbfbf;
+  --ansi-bright-black: #4d4d4d;
+  --ansi-bright-red: #fe5f86;
+  --ansi-bright-green: #00d787;
+  --ansi-bright-yellow: #ebff71;
+  --ansi-bright-blue: #9b79ff;
+  --ansi-bright-magenta: #ff7aea;
+  --ansi-bright-cyan: #00fefe;
+  --ansi-bright-white: #e6e6e6;
+  --shadow-overlay: 9px 18px 0px 0px rgba(38, 38, 38, 0.16);
+  --shadow-glow: 0px 0px 10px 0px rgba(175, 0, 175, 0.25);
+}
+[data-theme="phosphor"] {
+  --bg: #0a110b;
+  --bg-raised: #132a17;
+  --bg-control: #1d3d22;
+  --bg-bar: #183320;
+  --fg: #4dff7a;
+  --fg-bar: #9dffb4;
+  --fg-muted: #2fb552;
+  --fg-faint: #1f6b30;
+  --border: #24703a;
+  --accent: #a6ffbd;
+  --highlight: #e0ffe8;
+  --on-highlight: #0a110b;
+  --highlight-dim: #7de89a;
+  --success: #4dff7a;
+  --warning: #c8ff8a;
+  --error: #f2fff5;
+  --info: #7dffd0;
+  --selection-bg: #2a8f45;
+  --selection-fg: #031006;
+  --badge-bg: #4dff7a;
+  --badge-fg: #031006;
+  --scrim: rgba(0, 0, 0, 0.6);
+  --progress-from: #1f9940;
+  --progress-to: #a6ffbd;
+  --chart-1: #4dff7a;
+  --chart-2: #a6ffbd;
+  --chart-3: #2fb552;
+  --chart-4: #e0ffe8;
+  --chart-5: #7dffd0;
+  --chart-6: #c8ff8a;
+  --ansi-black: #132a17;
+  --ansi-red: #8cffa8;
+  --ansi-green: #4dff7a;
+  --ansi-yellow: #c8ff8a;
+  --ansi-blue: #2fb552;
+  --ansi-magenta: #a6ffbd;
+  --ansi-cyan: #7dffd0;
+  --ansi-white: #b8ffc9;
+  --ansi-bright-black: #24703a;
+  --ansi-bright-red: #b6ffc8;
+  --ansi-bright-green: #7dff9e;
+  --ansi-bright-yellow: #e0ff9e;
+  --ansi-bright-blue: #5cd97c;
+  --ansi-bright-magenta: #d0ffdc;
+  --ansi-bright-cyan: #b0ffe6;
+  --ansi-bright-white: #f2fff5;
+  --shadow-overlay: 9px 18px 0px 0px rgba(0, 0, 0, 0.6);
+  --shadow-glow: 0px 0px 12px 0px rgba(77, 255, 122, 0.5);
+}
+:root {
+  --col-1: 9px; /* One column: the gap inside a Badge, a Box's horizontal padding. */
+  --col-2: 18px; /* Two columns: the indent of list items, Button padding. */
+  --col-3: 27px; /* Three columns: the indent past a tree branch. */
+  --col-4: 36px; /* Four columns: the gap between side-by-side panes. */
+  --row-1: 18px; /* One row: the gap between fields, a Box's vertical padding. */
+  --row-2: 36px; /* Two rows: the gap between sections. */
+  --row-3: 54px; /* Three rows: the gap above a footer. */
+  --radius-none: 0px; /* Everything. Fills, buttons, badges and bars are square, as character cells are. */
+  --radius-round: 4.5px; /* Only the corners of a rounded Box border and the tops of Tabs. Half a column, measured from the ╭ arc. */
+  --radius-overlay: 9px; /* Floating panels only (Dialog): the frame, its fill and its shadow are rounded together, one column in radius. */
+  --duration-instant: 80ms; /* Colour changes on press and hover. */
+  --duration-fast: 140ms; /* Selectors and highlight bars gliding between rows. */
+  --duration-base: 220ms; /* Tab gap sliding, focus rail growing, Dialog entering, Button wipe. */
+  --duration-slow: 420ms; /* Box frames drawing in, Progress catching up to a new value. */
+  --duration-blink: 1060ms; /* One full cursor blink cycle. */
+  --duration-type: 28ms; /* Time per character for Typewriter. */
+  --ease-glide: cubic-bezier(0.2, 0.8, 0.2, 1); /* Default: anything moving between cells. */
+  --ease-snap: cubic-bezier(0.34, 1.36, 0.64, 1); /* Selectors and highlight bars: a small overshoot so the landing reads. Not for anything that must meet another line, like the tab gap. */
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1); /* Frames drawing in, indeterminate Progress, cursor blink. */
+  --ease-terminal: steps(1, end); /* A hard, real-terminal change with no in-between. Use when a component should feel like a raw TTY. */
+  --stroke-light: 1.5px; /* ─ │ ╭ : normal and rounded borders, table rules, tree branches. */
+  --stroke-heavy: 3px; /* ━ ┃ : thick borders and the focus rail. */
+  --stroke-double: 4.5px; /* ═ ║ : double borders, two 1.5px lines with a 1.5px gap. */
+  --stroke-center-x: 4.5px; /* Where a vertical stroke's centre sits from the left of its cell. */
+  --stroke-center-y: 9px; /* Where a horizontal stroke's centre sits from the top of its row: the middle of the cell. */
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --text-body: 400 15px/18px var(--font-mono); /* Almost every piece of text: a cell is 9 x 18 px. Other sizes are whole-cell scales of it. */
+  --text-bold: 700 15px/18px var(--font-mono); /* Titles and headings. Hierarchy comes first from weight and colour; size is for one headline per screen. */
+  --text-italic: italic 400 15px/18px var(--font-mono); /* Emphasis inside a sentence, rarely. */
+  --text-bold-italic: italic 700 15px/18px var(--font-mono); /* Display words in a banner or a cover, once per screen. */
+  --text-scale-4: 700 60px/72px var(--font-mono); /* The one number a screen is about. Each character fills 4 x 4 cells (kitty text sizing, s=4). */
+  --text-scale-3: 700 45px/54px var(--font-mono); /* A hero title or an EmptyState mark. Each character fills 3 x 3 cells. */
+  --text-scale-2: 700 30px/36px var(--font-mono); /* A page or sheet title. Each character fills 2 x 2 cells. */
+  --text-fine: 400 12px/18px var(--font-mono); /* Units, timestamps, captions, axis labels. A 4/5 scale inside one row; the run rounds up to whole columns. fg or fg-muted only. */
+}
+.body {
+  font-family: var(--font-mono);
+  font-size: 15px;
+  line-height: 18px;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.bold {
+  font-family: var(--font-mono);
+  font-size: 15px;
+  line-height: 18px;
+  font-weight: 700;
+  letter-spacing: 0;
+}
+.italic {
+  font-family: var(--font-mono);
+  font-size: 15px;
+  line-height: 18px;
+  font-weight: 400;
+  letter-spacing: 0;
+  font-style: italic;
+}
+.bold-italic {
+  font-family: var(--font-mono);
+  font-size: 15px;
+  line-height: 18px;
+  font-weight: 700;
+  letter-spacing: 0;
+  font-style: italic;
+}
+.scale-4 {
+  font-family: var(--font-mono);
+  font-size: 60px;
+  line-height: 72px;
+  font-weight: 700;
+  letter-spacing: 0;
+}
+.scale-3 {
+  font-family: var(--font-mono);
+  font-size: 45px;
+  line-height: 54px;
+  font-weight: 700;
+  letter-spacing: 0;
+}
+.scale-2 {
+  font-family: var(--font-mono);
+  font-size: 30px;
+  line-height: 36px;
+  font-weight: 700;
+  letter-spacing: 0;
+}
+.fine {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("fonts/JetBrainsMono-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("fonts/JetBrainsMono-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("fonts/JetBrainsMono-Italic.woff2") format("woff2");
+  font-weight: 400;
+  font-style: italic;
+  font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("fonts/JetBrainsMono-BoldItalic.woff2") format("woff2");
+  font-weight: 700;
+  font-style: italic;
+  font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("fonts/TUIBraille.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+2800-28FF;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("fonts/TUIBraille.woff2") format("woff2");
+  font-weight: 400;
+  font-style: italic;
+  font-display: swap;
+  unicode-range: U+2800-28FF;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("fonts/TUIBraille.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+2800-28FF;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("fonts/TUIBraille.woff2") format("woff2");
+  font-weight: 700;
+  font-style: italic;
+  font-display: swap;
+  unicode-range: U+2800-28FF;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("fonts/TUISymbols.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+E000-F8FF;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("fonts/TUISymbols.woff2") format("woff2");
+  font-weight: 400;
+  font-style: italic;
+  font-display: swap;
+  unicode-range: U+E000-F8FF;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("fonts/TUISymbols.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+E000-F8FF;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("fonts/TUISymbols.woff2") format("woff2");
+  font-weight: 700;
+  font-style: italic;
+  font-display: swap;
+  unicode-range: U+E000-F8FF;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("fonts/TUISymbols-MD.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+F0000-F1AFF;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("fonts/TUISymbols-MD.woff2") format("woff2");
+  font-weight: 400;
+  font-style: italic;
+  font-display: swap;
+  unicode-range: U+F0000-F1AFF;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("fonts/TUISymbols-MD.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+F0000-F1AFF;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("fonts/TUISymbols-MD.woff2") format("woff2");
+  font-weight: 700;
+  font-style: italic;
+  font-display: swap;
+  unicode-range: U+F0000-F1AFF;
+}

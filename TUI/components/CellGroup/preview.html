@@ -1,0 +1,25 @@
+<!-- @dsCard group="Mobile" height=430 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>CellGroup — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+  function Demo() {
+    var push = React.useState(true), digest = React.useState(false);
+    return h(T.MobileScreen, { cols: 40, rows: 23 },
+      h(T.CellGroup, { title: 'Notifications', footer: 'Quiet hours apply to both.' },
+        h(T.Cell, { title: 'Push', toggle: push[0], onToggle: push[1] }),
+        h(T.Cell, { title: 'Daily digest', toggle: digest[0], onToggle: digest[1] })
+      ),
+      h(T.CellGroup, { title: 'Account' },
+        h(T.Cell, { title: 'Email', value: 'you@example.dev', onClick: function () {} }),
+        h(T.Cell, { title: 'Sign out', tone: 'error', chevron: false, onClick: function () {} })
+      )
+    );
+  }
+  ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

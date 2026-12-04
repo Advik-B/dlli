@@ -1,0 +1,34 @@
+<!-- @dsCard group="Motion" height=330 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Motion — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+  var rows = [
+    { name: 'print', text: 'print     a row arrives from below' },
+    { name: 'drop', text: 'drop      a notice arrives from above' },
+    { name: 'type', text: 'type      a label types in, a column at a time', cols: 46 },
+    { name: 'flash', text: 'flash     where a change landed' },
+    { name: 'shake', text: 'shake     * wrong password' },
+    { name: 'bell', text: 'bell      3 new' }
+  ];
+  function Demo() {
+    var n = React.useState(0);
+    return h(T.Screen, { cols: 56 },
+      h(T.Text, { block: true, bold: true, tone: 'accent' }, 'Catalog'),
+      h(T.Text, { block: true, tone: 'muted' }, 'Each class plays once when it mounts.'),
+      h('div', { style: { height: 18 } }),
+      rows.map(function (r, i) {
+        return h(T.Motion, { key: r.name, name: r.name, index: r.name === 'print' || r.name === 'drop' ? i : undefined, cols: r.cols, replay: n[0] },
+          h(T.Text, { block: true, tone: r.name === 'shake' ? 'error' : undefined }, r.text));
+      }),
+      h('div', { style: { height: 18 } }),
+      h(T.Button, { onClick: function () { n[1](n[0] + 1); } }, 'Replay')
+    );
+  }
+  ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

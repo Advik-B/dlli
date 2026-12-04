@@ -1,0 +1,48 @@
+<!-- @dsCard group="Windows" height=460 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>DockArea — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+  var still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // Cycles a demo until the person touches the preview; then returns null and the components take over.
+  function useCycle(n, ms) {
+    var s = React.useState(0);
+    var stopped = React.useState(false);
+    React.useEffect(function () {
+      if (still || stopped[0]) return undefined;
+      var id = setInterval(function () { s[1](function (i) { return (i + 1) % n; }); }, ms);
+      function stop() { stopped[1](true); }
+      document.addEventListener('pointerdown', stop, true);
+      document.addEventListener('keydown', stop, true);
+      return function () {
+        clearInterval(id);
+        document.removeEventListener('pointerdown', stop, true);
+        document.removeEventListener('keydown', stop, true);
+      };
+    }, [n, ms, stopped[0]]);
+    return still || stopped[0] ? null : s[0];
+  }
+  function lines(n, fn) { var out = []; for (var k = 0; k < n; k++) out.push(h(T.Text, { key: k, block: true }, fn(k))); return out; }
+  var panels = [
+    { id: 'files', title: 'Explorer', closable: false, content: h(T.TreeView, { expandDepth: 2, root: { label: 'tui', children: [{ label: 'cmd', children: ['layout.go'] }, 'main.go', 'deploy.yaml', 'README.md'] } }) },
+    { id: 'outline', title: 'Outline', content: lines(4, function (k) { return ['func main()', 'func render()', 'type Model', 'var styles'][k]; }) },
+    { id: 'editor', title: 'main.go', closable: false, content: lines(9, function (k) { return [h(T.Text, { key: 'n', tone: 'faint' }, (k + 1 < 10 ? ' ' : '') + (k + 1) + '  '), ['package main', '', 'import "fmt"', '', 'func main() {', '\tfmt.Println("hello")', '}', '', ''][k]]; }) },
+    { id: 'term', title: 'Terminal', content: [h(T.Text, { key: 1, block: true }, h(T.Text, { tone: 'highlight' }, '> '), 'go run .'), h(T.Text, { key: 2, block: true }, 'hello'), h(T.Text, { key: 3, block: true }, h(T.Text, { tone: 'highlight' }, '> '), h(T.Typewriter, { text: 'go test ./...', delay: 600 }))] },
+    { id: 'problems', title: 'Problems', content: h(T.Text, { block: true, tone: 'success' }, '✓ No problems') },
+    { id: 'props', title: 'Properties', content: [h(T.Checkbox, { key: 1, label: 'Format on save', defaultChecked: true }), h('div', { key: 2 }, h(T.Switch, { label: 'Vim mode' }))] }
+  ];
+  ReactDOM.createRoot(document.getElementById('root')).render(
+    h('div', { className: 'tui-screen', style: { padding: 9 } },
+      h(T.DockArea, { cols: 92, rows: 24, panels: panels, defaultLayout: {
+        left: { panels: ['files', 'outline'], size: 30 },
+        center: { panels: ['editor'] },
+        right: { panels: ['props'], size: 24 },
+        bottom: { panels: ['term', 'problems'], size: 7 }
+      } }))
+  );
+</script>
+</body>
+</html>

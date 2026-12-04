@@ -1,0 +1,47 @@
+<!-- @dsCard group="Code" height=640 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Markdown — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+
+  var doc = [
+    '# Release 2.4',
+    '',
+    'Faster startup, a **new theme** and fewer surprises. See [the changelog](https://example.com/changelog) for all of it.',
+    '',
+    '## What changed',
+    '',
+    '- `tui deploy` waits for health checks',
+    '- Logs keep their colours in Light',
+    '  - and in *Phosphor*',
+    '- [x] Braille charts',
+    '- [ ] Sixel images',
+    '',
+    '> Upgrade the CLI before the server: the old CLI cannot read new configs.',
+    '',
+    '### Config',
+    '',
+    '```toml',
+    '[deploy]',
+    'wait = true    # new in 2.4',
+    'timeout = 120',
+    '```',
+    '',
+    '| Command | Before | After |',
+    '| --- | ---: | ---: |',
+    '| `tui up` | 2.1s | 0.6s |',
+    '| `tui logs` | 1.4s | 0.3s |',
+    '',
+    '---',
+    '',
+    '1. Update the CLI',
+    '2. Run `tui migrate`',
+    '3. Restart the server'
+  ].join('\n');
+  ReactDOM.createRoot(document.getElementById('root')).render(h(T.Screen, null, h(T.Markdown, { source: doc, cols: 70 })));
+</script>
+</body>
+</html>

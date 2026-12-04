@@ -1,0 +1,53 @@
+<!-- @dsCard group="Dialogs" height=470 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>FileDialog — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+  var still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // Cycles a demo until the person touches the preview; then returns null and the components take over.
+  function useCycle(n, ms) {
+    var s = React.useState(0);
+    var stopped = React.useState(false);
+    React.useEffect(function () {
+      if (still || stopped[0]) return undefined;
+      var id = setInterval(function () { s[1](function (i) { return (i + 1) % n; }); }, ms);
+      function stop() { stopped[1](true); }
+      document.addEventListener('pointerdown', stop, true);
+      document.addEventListener('keydown', stop, true);
+      return function () {
+        clearInterval(id);
+        document.removeEventListener('pointerdown', stop, true);
+        document.removeEventListener('keydown', stop, true);
+      };
+    }, [n, ms, stopped[0]]);
+    return still || stopped[0] ? null : s[0];
+  }
+  var day = '2026-12-03';
+  function f(size, modified) { return { __file: true, size: size, modified: modified || day }; }
+  var fs = T.createMemoryFS({ home: { advik: {
+    projects: {
+      tui: { 'main.go': f(2140), 'deploy.yaml': f(612), 'README.md': f(4810), 'go.mod': f(220, '2026-11-28'), cmd: { 'layout.go': f(9120) }, assets: { 'cover.svg': f(18432), 'logo.png': f(53211, '2026-11-02') } },
+      thorn: { 'Cargo.toml': f(410, '2026-10-10'), src: { 'main.rs': f(3011, '2026-10-10') } },
+      'notes.md': f(988, '2026-11-30')
+    },
+    Documents: { 'cv.pdf': f(182044, '2026-11-18'), 'letter.docx': f(24512, '2026-11-18') },
+    Downloads: { 'jbmono.zip': f(5622857), 'firacode.tgz': f(2621440) },
+    '.config': { 'tui.toml': f(120) }
+  } } });
+  var places = [
+    { label: 'Home', path: '/home/advik' },
+    { label: 'Projects', path: '/home/advik/projects' },
+    { label: 'Documents', path: '/home/advik/Documents' },
+    { label: 'Downloads', path: '/home/advik/Downloads' }
+  ];
+  ReactDOM.createRoot(document.getElementById('root')).render(
+    h('div', { className: 'tui-screen', style: { position: 'relative', width: 720, height: 470 } },
+      h(T.FileDialog, { inline: true, fs: fs, home: '/home/advik', defaultPath: '/home/advik/projects/tui', places: places, rows: 9,
+        filters: [{ label: 'All files', patterns: ['*'] }, { label: 'Go', patterns: ['*.go', 'go.mod'] }, { label: 'Docs', patterns: ['*.md', '*.pdf', '*.docx'] }] }))
+  );
+</script>
+</body>
+</html>

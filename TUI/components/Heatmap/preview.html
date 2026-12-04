@@ -1,0 +1,28 @@
+<!-- @dsCard group="Data" height=240 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Heatmap — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+
+  var days = ['Mon', 'Wed', 'Fri'];
+  var data = [];
+  var seed = 7;
+  function rnd() { seed = (seed * 9301 + 49297) % 233280; return seed / 233280; }
+  for (var r = 0; r < 3; r++) {
+    var row = [];
+    for (var c = 0; c < 26; c++) row.push(rnd() < 0.18 ? 0 : Math.round(rnd() * rnd() * 14));
+    data.push(row);
+  }
+  var weeks = [];
+  for (var w = 0; w < 26; w++) weeks.push(w % 4 === 0 ? ['Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][w / 4] : '');
+  ReactDOM.createRoot(document.getElementById('root')).render(
+    h(T.Screen, null,
+      h(T.Text, { bold: true, tone: 'accent', block: true }, 'Commits'),
+      h('div', { style: { height: 18 } }),
+      h(T.Heatmap, { data: data, rowLabels: days, colLabels: weeks, colStep: 4, unit: ' commits', label: 'Commits per day, last 26 weeks' })));
+</script>
+</body>
+</html>

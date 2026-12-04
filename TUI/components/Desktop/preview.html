@@ -1,0 +1,64 @@
+<!-- @dsCard group="Windows" height=340 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Desktop — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+  var still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // Cycles a demo until the person touches the preview; then returns null and the components take over.
+  function useCycle(n, ms) {
+    var s = React.useState(0);
+    var stopped = React.useState(false);
+    React.useEffect(function () {
+      if (still || stopped[0]) return undefined;
+      var id = setInterval(function () { s[1](function (i) { return (i + 1) % n; }); }, ms);
+      function stop() { stopped[1](true); }
+      document.addEventListener('pointerdown', stop, true);
+      document.addEventListener('keydown', stop, true);
+      return function () {
+        clearInterval(id);
+        document.removeEventListener('pointerdown', stop, true);
+        document.removeEventListener('keydown', stop, true);
+      };
+    }, [n, ms, stopped[0]]);
+    return still || stopped[0] ? null : s[0];
+  }
+  var order = ['layers', 'palette', 'notes'];
+  var swatches = [
+    ['ansi-red', 'ansi-green', 'ansi-yellow', 'ansi-blue', 'ansi-magenta', 'ansi-cyan'],
+    ['ansi-bright-red', 'ansi-bright-green', 'ansi-bright-yellow', 'ansi-bright-blue', 'ansi-bright-magenta', 'ansi-bright-cyan']
+  ];
+  function Demo() {
+    var i = useCycle(order.length, 1600);
+    function front(id) { return i == null ? undefined : order[i] === id; }
+    return h('div', { className: 'tui-screen', style: { padding: 9 } },
+      h(T.Desktop, { cols: 72, rows: 16, defaultFocus: 'layers' },
+        h(T.Window, { id: 'layers', title: 'Layers', x: 2, y: 1, cols: 26, rows: 7, focused: front('layers') },
+          h('div', null, h(T.Checkbox, { label: 'Grid', defaultChecked: true })),
+          h('div', null, h(T.Checkbox, { label: 'Guides' })),
+          h('div', null, h(T.Checkbox, { label: 'Shadows', defaultChecked: true }))
+        ),
+        h(T.Window, { id: 'palette', title: 'Palette', x: 22, y: 4, cols: 26, rows: 7, focused: front('palette') },
+          swatches.map(function (row, r) {
+            return h(T.Text, { key: r, block: true }, row.map(function (c) { return h(T.Text, { key: c, color: c }, '██ '); }));
+          }),
+          h('div', { style: { height: 18 } }),
+          h(T.Text, { block: true, tone: 'muted' }, 'ansi 1–6, normal and bright')
+        ),
+        h(T.Window, { id: 'notes', title: 'Notes', x: 42, y: 7, cols: 28, rows: 8, closable: true, focused: front('notes') },
+          h(T.Text, { block: true }, 'Windows overlap freely.'),
+          h(T.Text, { block: true }, 'The one in front has an'),
+          h(T.Text, { block: true }, h(T.Text, { tone: 'accent' }, 'accent'), ' frame.'),
+          h(T.Text, { block: true, tone: 'muted' }, 'Drag a title bar; it'),
+          h(T.Text, { block: true, tone: 'muted' }, 'settles on the grid.')
+        )
+      ),
+      h(T.StatusBar, { cols: 72, mode: 'DESKTOP', text: ' click raises • drag moves • ⇧ arrows resize', items: [{ label: '3 windows', tone: 'selection' }] })
+    );
+  }
+  ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

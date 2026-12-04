@@ -1,0 +1,2827 @@
+/* TUI component styles. Text sits on 9 x 18 px cells; motion moves between them. */
+
+.tui-screen,
+.tui-dialog,
+.tui-desktop {
+  font-family: var(--font-mono);
+  font-size: 15px;
+  line-height: 18px;
+  font-weight: 400;
+  font-variant-ligatures: none;
+  font-kerning: none;
+  font-synthesis: none;
+  letter-spacing: 0;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: geometricPrecision;
+  color: var(--fg);
+}
+
+.tui-dialog *,
+.tui-dialog *::before,
+.tui-dialog *::after,
+.tui-desktop *,
+.tui-desktop *::before,
+.tui-desktop *::after { box-sizing: border-box; }
+
+.tui-screen {
+  box-sizing: border-box;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 15px;
+  line-height: 18px;
+  font-weight: 400;
+  font-variant-ligatures: none;
+  font-kerning: none;
+  font-synthesis: none;
+  letter-spacing: 0;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: geometricPrecision;
+  tab-size: 4;
+}
+
+.tui-screen *,
+.tui-screen *::before,
+.tui-screen *::after {
+  box-sizing: border-box;
+}
+
+.tui-screen :where(p, h1, h2, h3, h4, h5, h6, ul, ol, figure, pre) {
+  margin: 0;
+  padding: 0;
+  font: inherit;
+}
+
+.tui-screen :focus { outline: none; }
+.tui-options:focus-visible .tui-selector { text-shadow: var(--shadow-glow); }
+.tui-list:focus-visible .tui-list__rail { left: 12px; width: 3px; background: var(--highlight); }
+.tui-table:focus-visible .tui-table__selection { box-shadow: var(--shadow-glow); }
+
+.tui-line {
+  display: block;
+  min-height: 18px;
+  white-space: pre;
+}
+
+.tui-row {
+  display: flex;
+  align-items: flex-start;
+}
+
+.tui-col {
+  display: flex;
+  flex-direction: column;
+}
+
+.tui-gap-col-1 { gap: 0 9px; }
+.tui-gap-col-2 { gap: 0 18px; }
+.tui-gap-col-4 { gap: 0 36px; }
+.tui-gap-row-1 { gap: 18px 0; }
+.tui-gap-row-2 { gap: 36px 0; }
+
+/* Keyframes */
+@keyframes tui-blink {
+  0%, 46% { opacity: 1; }
+  54%, 100% { opacity: 0.12; }
+}
+
+@keyframes tui-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes tui-slide-in {
+  from { opacity: 0; transform: translateX(-9px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes tui-draw {
+  from { clip-path: inset(0 100% 100% 0); }
+  to { clip-path: inset(0 0 0 0); }
+}
+
+@keyframes tui-pop {
+  from { opacity: 0; transform: translateY(6px) scale(0.96); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes tui-sweep {
+  from { left: -30%; }
+  to { left: 100%; }
+}
+
+/* Text tones */
+.tui-t-fg { color: var(--fg); }
+.tui-t-muted { color: var(--fg-muted); }
+.tui-t-faint { color: var(--fg-faint); }
+.tui-t-accent { color: var(--accent); }
+.tui-t-highlight { color: var(--highlight); }
+.tui-t-highlight-dim { color: var(--highlight-dim); }
+.tui-t-success { color: var(--success); }
+.tui-t-warning { color: var(--warning); }
+.tui-t-error { color: var(--error); }
+.tui-t-info { color: var(--info); }
+.tui-t-border { color: var(--border); }
+.tui-bold { font-weight: 700; }
+.tui-italic { font-style: italic; }
+.tui-underline { text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1.5px; }
+
+/* Block cursor: one cell, filled, with a soft blink and a faint glow. */
+.tui-cursor {
+  display: inline-block;
+  width: 9px;
+  height: 18px;
+  vertical-align: top;
+  background: var(--tui-cursor, var(--success));
+  color: var(--bg);
+}
+
+.tui-cursor--blink { animation: tui-blink var(--duration-blink) var(--ease-in-out) infinite; }
+
+.tui-typewriter--scramble { color: var(--fg-muted); }
+
+/* Box: a Lip Gloss border drawn on the cell grid. The frame occupies the outer ring of cells. */
+.tui-box {
+  --tui-frame: var(--border);
+  --tui-box-bg: var(--bg);
+  position: relative;
+  display: inline-block;
+  vertical-align: top;
+  padding: calc(18px + var(--tui-pad-y, 0) * 18px) calc(9px + var(--tui-pad-x, 1) * 9px);
+  background: var(--tui-box-fill, transparent);
+}
+
+.tui-box--block-display { display: block; }
+/* A floating panel: the fill and the shadow follow the rounded frame instead of filling whole cells. */
+.tui-box--elevated { isolation: isolate; background: transparent; }
+.tui-box.tui-box--elevated::before {
+  z-index: -1;
+  background: var(--tui-box-fill, var(--bg));
+  border-radius: var(--radius-overlay);
+  box-shadow: var(--shadow-overlay);
+}
+
+.tui-box::before {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  border-color: var(--tui-frame);
+  border-style: solid;
+  transition: border-color var(--duration-base) var(--ease-glide);
+}
+
+.tui-box--normal::before,
+.tui-box--rounded::before {
+  inset: 8.25px 3.75px;
+  border-width: 1.5px;
+}
+
+.tui-box--rounded::before { border-radius: var(--radius-round); }
+
+.tui-box--thick::before {
+  inset: 7.5px 3px;
+  border-width: 3px;
+}
+
+.tui-box--double::before {
+  inset: 6.75px 2.25px;
+  border-width: 4.5px;
+  border-style: double;
+}
+
+.tui-box--block::before {
+  inset: 0;
+  border-width: 18px 9px;
+}
+
+.tui-box--outer-half::before {
+  inset: 0;
+  border-width: 9px 4.5px;
+}
+
+.tui-box--inner-half::before {
+  inset: 9px 4.5px;
+  border-width: 9px 4.5px;
+}
+
+.tui-box--hidden::before { border-width: 0; }
+
+.tui-box--no-top::before { border-top-width: 0; top: 0; border-top-left-radius: 0; border-top-right-radius: 0; }
+.tui-box--no-bottom::before { border-bottom-width: 0; bottom: 0; border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.tui-box--no-left::before { border-left-width: 0; left: 0; border-top-left-radius: 0; border-bottom-left-radius: 0; }
+.tui-box--no-right::before { border-right-width: 0; right: 0; border-top-right-radius: 0; border-bottom-right-radius: 0; }
+
+.tui-box__title,
+.tui-box__subtitle {
+  position: absolute;
+  z-index: 1;
+  height: 18px;
+  padding: 0 9px;
+  white-space: pre;
+  background: var(--tui-box-bg);
+}
+
+.tui-box__title { top: 0; left: 18px; background: linear-gradient(transparent 8px, var(--tui-box-bg) 8px); }
+.tui-box__subtitle { bottom: 0; right: 18px; background: linear-gradient(var(--tui-box-bg) 10px, transparent 10px); }
+
+.tui-box--reveal::before { animation: tui-draw var(--duration-slow) var(--ease-in-out) var(--tui-reveal-delay, 0ms) both; }
+.tui-box--reveal > * { animation: tui-fade-in var(--duration-base) var(--ease-glide) calc(var(--tui-reveal-delay, 0ms) + var(--duration-slow) * 0.6) both; }
+
+/* Dialog: a floating Box over a scrim. */
+.tui-dialog {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  background: var(--scrim);
+  animation: tui-fade-in var(--duration-base) var(--ease-glide) both;
+}
+
+.tui-dialog--inline { position: absolute; }
+.tui-dialog__panel { animation: tui-pop var(--duration-base) var(--ease-snap) both; }
+.tui-dialog--closing { animation: tui-fade-in var(--duration-base) var(--ease-glide) reverse both; }
+.tui-dialog--closing .tui-dialog__panel { animation: tui-pop var(--duration-base) var(--ease-glide) reverse both; }
+.tui-dialog__actions { display: flex; margin-top: 18px; }
+
+/* Badge: a filled label, one row tall, one column of padding each side. */
+.tui-badge {
+  display: inline-block;
+  height: 18px;
+  padding: 0 9px;
+  white-space: pre;
+  vertical-align: top;
+  background: var(--badge-bg);
+  color: var(--badge-fg);
+}
+
+.tui-badge--highlight { background: var(--highlight); color: var(--on-highlight); }
+.tui-badge--selection { background: var(--selection-bg); color: var(--selection-fg); }
+.tui-badge--muted { background: var(--bg-control); color: var(--fg); }
+
+/* Button: Huh's button. The highlight wipes in from the left on hover and focus. */
+.tui-button {
+  display: inline-block;
+  height: 18px;
+  margin: 0 9px 0 0;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 0;
+  font: inherit;
+  white-space: pre;
+  vertical-align: top;
+  cursor: pointer;
+  color: var(--fg);
+  background-color: var(--bg-control);
+  background-image: linear-gradient(var(--highlight), var(--highlight));
+  background-repeat: no-repeat;
+  background-position: left center;
+  background-size: 0% 100%;
+  transition:
+    background-size var(--duration-base) var(--ease-glide),
+    color var(--duration-instant) linear,
+    box-shadow var(--duration-base) var(--ease-glide);
+}
+
+.tui-button:hover,
+.tui-button:focus-visible,
+.tui-button--focused {
+  outline: none;
+  background-size: 100% 100%;
+  color: var(--on-highlight);
+}
+
+.tui-button:focus-visible,
+.tui-button--focused { box-shadow: var(--shadow-glow); }
+.tui-button:active { transition-duration: var(--duration-instant); background-image: linear-gradient(var(--highlight-dim), var(--highlight-dim)); }
+.tui-button:disabled { cursor: default; color: var(--fg-faint); background-size: 0% 100%; box-shadow: none; }
+
+/* Field: Huh's field. A heavy rail grows down the first column when the field takes focus. */
+.tui-field {
+  position: relative;
+  padding-left: 18px;
+}
+
+.tui-field::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 3px;
+  background: var(--accent);
+  transform: scaleY(0);
+  transform-origin: top;
+  transition: transform var(--duration-base) var(--ease-glide);
+}
+
+.tui-field--focused::before,
+.tui-field:focus-within::before { transform: scaleY(1); }
+
+.tui-field__title { display: block; height: 18px; font-weight: 700; color: var(--accent); white-space: pre; }
+.tui-field__description { display: block; color: var(--fg-muted); white-space: pre-wrap; }
+.tui-field__error { color: var(--error); }
+.tui-field__message { animation: tui-slide-in var(--duration-base) var(--ease-glide) both; }
+
+/* TextInput: a prompt, then the value on the grid. */
+.tui-input {
+  display: flex;
+  height: 18px;
+  white-space: pre;
+}
+
+.tui-input__prompt { color: var(--highlight); flex: none; }
+
+.tui-input__field {
+  flex: none;
+  width: calc(var(--tui-cols, 20) * 9px);
+  height: 18px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  font: inherit;
+  color: var(--fg);
+  background: transparent;
+  caret-color: var(--success);
+  caret-shape: block;
+}
+
+.tui-input__field::placeholder { color: var(--fg-faint); opacity: 1; }
+.tui-input__placeholder { color: var(--fg-faint); }
+
+/* TextArea: Bubbles textarea. A rail, a line-number gutter, and a cursor line that glides. */
+.tui-textarea {
+  position: relative;
+  isolation: isolate;
+  display: inline-block;
+  padding-left: 18px;
+  width: calc((var(--tui-cols, 40) + 2) * 9px);
+}
+
+.tui-textarea::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3.75px;
+  width: 1.5px;
+  background: var(--fg-faint);
+  transition: all var(--duration-base) var(--ease-glide);
+}
+
+.tui-textarea--focused::before { left: 3px; width: 3px; background: var(--accent); }
+
+.tui-textarea__cursorbar {
+  position: absolute;
+  z-index: -1;
+  top: 0;
+  left: 18px;
+  right: 0;
+  height: 18px;
+  background: var(--bg-raised);
+  transition: transform var(--duration-fast) var(--ease-snap), opacity var(--duration-base) linear;
+}
+
+.tui-textarea__line { display: flex; height: 18px; white-space: pre; }
+.tui-textarea__gutter { flex: none; width: 36px; padding-right: 9px; text-align: right; color: var(--fg-faint); transition: color var(--duration-fast) linear; }
+.tui-textarea__line--cursor .tui-textarea__gutter { color: var(--fg-muted); }
+
+/* Select and MultiSelect: Huh's option lists. One "> " selector glides between rows. */
+.tui-options { position: relative; display: block; }
+.tui-option { display: block; height: 18px; white-space: pre; color: var(--fg); cursor: pointer; }
+.tui-option__label { transition: color var(--duration-fast) linear; }
+
+.tui-selector {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 18px;
+  color: var(--highlight);
+  pointer-events: none;
+  transition: transform var(--duration-fast) var(--ease-snap), opacity var(--duration-fast) linear;
+}
+
+.tui-options--single .tui-option--cursor .tui-option__label { color: var(--success); }
+.tui-option--selected .tui-option__label { color: var(--success); }
+
+.tui-option__mark { position: relative; display: inline-block; width: 9px; height: 18px; vertical-align: top; }
+.tui-option__check,
+.tui-option__bullet {
+  position: absolute;
+  inset: 0;
+  text-align: center;
+  transition: opacity var(--duration-fast) linear, transform var(--duration-base) var(--ease-snap);
+}
+.tui-option__check { color: var(--success); opacity: 0; transform: scale(0.4); }
+.tui-option__bullet { color: var(--fg-muted); }
+.tui-option__mark--on .tui-option__check { opacity: 1; transform: none; }
+.tui-option__mark--on .tui-option__bullet { opacity: 0; transform: scale(0.4); }
+
+/* List: Bubbles list with the default delegate. The selection rail glides between items. */
+.tui-list { display: block; }
+.tui-list__titlebar { height: 18px; padding-left: 18px; margin-bottom: 18px; }
+.tui-list__status { height: 18px; padding-left: 18px; margin-bottom: 18px; color: var(--fg-muted); }
+.tui-list__items { position: relative; }
+
+.tui-list__rail {
+  position: absolute;
+  top: 0;
+  left: 12.75px;
+  width: 1.5px;
+  background: var(--highlight-dim);
+  transition: transform var(--duration-fast) var(--ease-snap);
+}
+
+.tui-list__item {
+  position: relative;
+  padding-left: 18px;
+  margin-bottom: 18px;
+  cursor: pointer;
+  animation: tui-slide-in var(--duration-base) var(--ease-glide) calc(var(--tui-stagger, 0) * 40ms) both;
+}
+
+.tui-list__item-title { display: block; height: 18px; white-space: pre; color: var(--fg); transition: color var(--duration-fast) linear; }
+.tui-list__item-desc { display: block; height: 18px; white-space: pre; color: var(--fg-muted); transition: color var(--duration-fast) linear; }
+.tui-list__item:hover .tui-list__item-title { color: var(--highlight); }
+.tui-list__item--selected .tui-list__item-title { color: var(--highlight); }
+.tui-list__item--selected .tui-list__item-desc { color: var(--highlight-dim); }
+.tui-list__footer { padding-left: 18px; }
+
+/* Table: Bubbles table (plain) and Lip Gloss table (grid). Columns are sized in cells by the component. */
+.tui-table { position: relative; isolation: isolate; display: inline-grid; color: var(--fg); }
+.tui-table--grid { padding: 18px 9px; column-gap: 9px; --tui-frame: var(--accent); }
+.tui-table__cell { height: 18px; padding: 0 9px; white-space: pre; overflow: hidden; text-align: left; transition: color var(--duration-fast) linear; }
+.tui-table__cell--right { text-align: right; }
+.tui-table__cell--center { text-align: center; }
+.tui-table__cell--selectable { cursor: pointer; }
+.tui-table__head { color: var(--fg); }
+.tui-table--grid .tui-table__head { color: var(--accent); font-weight: 700; text-align: center; }
+.tui-table--grid .tui-table__cell--odd { color: var(--fg-muted); }
+.tui-table__row--selected { color: var(--selection-fg); }
+.tui-table__spacer { height: 18px; grid-column: 1 / -1; }
+.tui-table__rule { position: absolute; pointer-events: none; background: var(--tui-frame, var(--border)); }
+
+.tui-table__selection {
+  position: absolute;
+  z-index: -1;
+  top: 0;
+  left: 0;
+  height: 18px;
+  background: var(--selection-bg);
+  pointer-events: none;
+  transition: transform var(--duration-fast) var(--ease-snap);
+}
+
+/* Tree: Lip Gloss tree. Branches are box-drawing text, so they match the terminal exactly. */
+.tui-tree { display: block; }
+.tui-tree__line { display: block; height: 18px; white-space: pre; }
+.tui-tree--reveal .tui-tree__line { animation: tui-slide-in var(--duration-base) var(--ease-glide) calc(var(--tui-stagger, 0) * 45ms) both; }
+.tui-tree__branch { color: var(--fg-faint); }
+.tui-tree__root { color: var(--fg); font-weight: 700; }
+
+/* Tabs: the Lip Gloss layout example, drawn as one SVG. The opening in the baseline slides to the active tab. */
+.tui-tabs {
+  position: relative;
+  display: flex;
+  height: 54px;
+  padding-left: 18px;
+  width: calc(var(--tui-cols, 60) * 9px);
+}
+
+.tui-tabs__lines {
+  position: absolute;
+  top: 0;
+  left: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.tui-tabs__outline,
+.tui-tabs__base,
+.tui-tabs__floor {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.5px;
+  stroke-linecap: square;
+  stroke-linejoin: miter;
+}
+
+.tui-tabs__floor {
+  transform-box: fill-box;
+  transition: transform var(--duration-base) var(--ease-glide);
+}
+
+/* Each half is pinned to its tab side, so the line opens and closes without ever leaving the frame. */
+.tui-tabs__floor--left { transform-origin: left center; }
+.tui-tabs__floor--right { transform-origin: right center; }
+
+.tui-tabs__floor--open { transform: scaleX(0); }
+
+.tui-tab {
+  position: relative;
+  z-index: 1;
+  height: 54px;
+  padding: 18px 18px 0;
+  border: 0;
+  font: inherit;
+  white-space: pre;
+  color: var(--fg-muted);
+  background: transparent;
+  cursor: pointer;
+  transition: color var(--duration-base) linear;
+}
+
+.tui-tab:hover,
+.tui-tab--active { color: var(--fg); }
+.tui-tab:focus-visible { color: var(--highlight); }
+
+/* Spinner, Progress, Paginator, Help */
+.tui-spinner { display: inline-block; white-space: pre; color: var(--highlight); }
+
+.tui-progress {
+  display: inline-flex;
+  height: 18px;
+  white-space: pre;
+}
+
+.tui-progress__track {
+  position: relative;
+  width: calc(var(--tui-cols, 40) * 9px);
+  height: 18px;
+  overflow: hidden;
+  color: var(--fg-faint);
+}
+
+.tui-progress__empty { position: absolute; top: 0; left: 0; }
+
+.tui-progress__fill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  background: linear-gradient(90deg, var(--progress-from), var(--progress-to));
+  background-size: calc(var(--tui-cols, 40) * 9px) 100%;
+  background-repeat: no-repeat;
+  transition: width var(--duration-slow) var(--ease-glide);
+}
+
+.tui-progress--indeterminate .tui-progress__fill {
+  width: 30%;
+  background-size: 100% 100%;
+  animation: tui-sweep 1.4s var(--ease-in-out) infinite;
+}
+
+.tui-progress__percent { margin-left: 9px; color: var(--fg); font-variant-numeric: tabular-nums; }
+
+.tui-paginator { display: inline-block; white-space: pre; }
+.tui-paginator__dot { color: var(--fg-faint); transition: color var(--duration-base) linear; }
+.tui-paginator__dot--active { color: var(--fg); }
+
+.tui-help { display: block; height: 18px; white-space: pre; overflow: hidden; }
+.tui-help__key { color: var(--fg); }
+.tui-help__desc { color: var(--fg-muted); }
+.tui-help__sep { color: var(--fg-faint); }
+.tui-help__bindings { display: inline-block; animation: tui-slide-in var(--duration-base) var(--ease-glide) both; }
+
+.tui-help__toggle {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font: inherit;
+  white-space: pre;
+  background: none;
+  cursor: pointer;
+}
+
+.tui-help__toggle:hover .tui-help__key,
+.tui-help__toggle:focus-visible .tui-help__key { color: var(--highlight); outline: none; }
+
+.tui-help__hint {
+  color: var(--fg-faint);
+  animation: tui-fade-in var(--duration-base) var(--ease-glide) both;
+  transition: color var(--duration-fast) linear;
+}
+
+.tui-help__hint:hover,
+.tui-help__hint:focus-visible { color: var(--fg-muted); outline: none; }
+
+/* StatusBar: the Lip Gloss layout example's bottom bar. A new mode pops in. */
+.tui-statusbar {
+  display: flex;
+  height: 18px;
+  white-space: pre;
+  background: var(--bg-bar);
+  color: var(--fg-bar);
+}
+
+.tui-statusbar__mode { padding: 0 9px; margin-right: 9px; background: var(--highlight); color: var(--on-highlight); animation: tui-pop var(--duration-base) var(--ease-snap) both; }
+.tui-statusbar__text { flex: 1; overflow: hidden; }
+.tui-statusbar__item { padding: 0 9px; background: var(--selection-bg); color: var(--selection-fg); }
+.tui-statusbar__item--badge { background: var(--badge-bg); color: var(--badge-fg); }
+.tui-statusbar__item--accent { background: var(--accent); color: var(--on-highlight); }
+
+/* Desktop and Window: ImGui-style subwindows. They move freely while dragged and settle on the grid. */
+.tui-desktop {
+  position: relative;
+  overflow: hidden;
+  background-color: var(--bg);
+}
+
+.tui-desktop--dots {
+  background-image: radial-gradient(circle at 4.5px 9px, var(--border) 0.75px, transparent 1.25px);
+  background-size: 18px 36px;
+}
+
+.tui-window {
+  position: absolute;
+  isolation: isolate;
+  min-width: 144px;
+  transition:
+    left var(--duration-fast) var(--ease-snap),
+    top var(--duration-fast) var(--ease-snap),
+    width var(--duration-fast) var(--ease-snap),
+    height var(--duration-base) var(--ease-glide);
+  animation: tui-pop var(--duration-base) var(--ease-snap) both;
+}
+
+.tui-window--dragging { transition: height var(--duration-base) var(--ease-glide); }
+.tui-window--closing { animation: tui-pop 160ms var(--ease-glide) reverse both; pointer-events: none; }
+
+.tui-window::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 8.25px 3.75px;
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius-overlay);
+  background: var(--bg);
+  box-shadow: var(--shadow-overlay);
+  transition: border-color var(--duration-base) linear;
+}
+
+.tui-window--focused::before { border-color: var(--accent); }
+.tui-window--dragging::before { border-color: var(--highlight); }
+
+.tui-window__titlebar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 18px;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.tui-window--dragging .tui-window__titlebar { cursor: grabbing; }
+.tui-window__titlebar:focus-visible .tui-window__title { color: var(--highlight); }
+
+.tui-window__title,
+.tui-window__close {
+  position: absolute;
+  top: 0;
+  height: 18px;
+  padding: 0 9px;
+  white-space: pre;
+  background: linear-gradient(transparent 8px, var(--bg) 8px);
+  color: var(--fg-muted);
+  transition: color var(--duration-base) linear;
+}
+
+.tui-window__title { left: 18px; max-width: calc(100% - 72px); overflow: hidden; }
+.tui-window--focused .tui-window__title { color: var(--fg); font-weight: 700; }
+
+.tui-window__toggle,
+.tui-window__close {
+  margin: 0;
+  border: 0;
+  font: inherit;
+  cursor: pointer;
+}
+
+.tui-window__toggle {
+  display: inline-block;
+  width: 9px;
+  padding: 0;
+  background: none;
+  color: var(--accent);
+  transition: transform var(--duration-base) var(--ease-snap);
+}
+
+.tui-window--collapsed .tui-window__toggle { transform: rotate(-90deg); }
+.tui-window__close { right: 18px; }
+.tui-window__close:hover,
+.tui-window__close:focus-visible { color: var(--error); outline: none; }
+
+.tui-window__body {
+  position: absolute;
+  top: 18px;
+  bottom: 18px;
+  left: 9px;
+  right: 9px;
+  padding: 0 9px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scroll-snap-type: y mandatory;
+  scroll-padding: 0;
+  scrollbar-width: none;
+  transition: opacity var(--duration-fast) linear;
+}
+
+/* Scrolling stops on whole rows, the way a terminal scrolls by lines. */
+.tui-window__body > *,
+.tui-window__body > * > .tui-line { scroll-snap-align: start; }
+
+.tui-window__body::-webkit-scrollbar { display: none; }
+.tui-window--collapsed .tui-window__body { opacity: 0; pointer-events: none; }
+
+.tui-window__thumb {
+  position: absolute;
+  right: 3px;
+  width: 3px;
+  background: var(--fg-faint);
+  transition: background var(--duration-base) linear;
+}
+
+.tui-window--focused .tui-window__thumb { background: var(--accent); }
+
+/* The resize grip is the frame's own bottom-right corner, redrawn as a heavy stroke on the same centre line. */
+.tui-window__grip {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 27px;
+  height: 27px;
+  cursor: nwse-resize;
+  touch-action: none;
+}
+
+.tui-window__grip::before {
+  content: "";
+  position: absolute;
+  right: 3px;
+  bottom: 7.5px;
+  width: 18px;
+  height: 18px;
+  border-right: 3px solid var(--fg-faint);
+  border-bottom: 3px solid var(--fg-faint);
+  border-bottom-right-radius: calc(var(--radius-overlay) + 0.75px);
+  transition: border-color var(--duration-fast) linear;
+}
+
+.tui-window--focused .tui-window__grip::before { border-color: var(--accent); }
+.tui-window__grip:hover::before,
+.tui-window--dragging .tui-window__grip::before { border-color: var(--highlight); }
+
+/* Qt-style widgets */
+
+.tui-mnemonic { text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1.5px; }
+
+/* Checkbox, RadioGroup, Switch: one row, a mark in brackets or a track, then the label. */
+.tui-check,
+.tui-radio,
+.tui-switch {
+  display: inline-flex;
+  height: 18px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font: inherit;
+  white-space: pre;
+  color: var(--fg);
+  background: none;
+  cursor: pointer;
+}
+
+.tui-check:disabled,
+.tui-radio:disabled,
+.tui-switch:disabled { color: var(--fg-faint); cursor: default; }
+
+.tui-check__box,
+.tui-radio__box { color: var(--fg-muted); transition: color var(--duration-fast) linear; }
+.tui-check:hover .tui-check__box,
+.tui-radio:hover .tui-radio__box { color: var(--fg); }
+.tui-check:focus-visible .tui-check__box,
+.tui-radio:focus-visible .tui-radio__box { color: var(--highlight); text-shadow: var(--shadow-glow); }
+.tui-check:focus-visible .tui-check__label,
+.tui-radio:focus-visible .tui-radio__label,
+.tui-switch:focus-visible .tui-switch__label { color: var(--highlight); }
+
+.tui-check__mark,
+.tui-radio__dot { position: relative; display: inline-block; width: 9px; height: 18px; vertical-align: top; }
+.tui-check__tick,
+.tui-check__dash {
+  position: absolute;
+  inset: 0;
+  text-align: center;
+  opacity: 0;
+  transform: scale(0.4);
+  transition: opacity var(--duration-fast) linear, transform var(--duration-base) var(--ease-snap);
+}
+.tui-check__tick { color: var(--success); }
+.tui-check__dash { color: var(--fg); }
+.tui-check--on .tui-check__tick,
+.tui-check--mixed .tui-check__dash { opacity: 1; transform: none; }
+
+.tui-radios { display: flex; flex-direction: column; }
+.tui-radios--horizontal { flex-direction: row; gap: 0 18px; }
+.tui-radio__dot {
+  color: var(--success);
+  text-align: center;
+  opacity: 0;
+  transform: scale(0.3);
+  transition: opacity var(--duration-fast) linear, transform var(--duration-base) var(--ease-snap);
+}
+.tui-radio--on .tui-radio__dot { opacity: 1; transform: none; }
+
+.tui-switch__track { position: relative; display: inline-block; width: 36px; height: 18px; vertical-align: top; }
+.tui-switch__track::before {
+  content: "";
+  position: absolute;
+  left: 4.5px;
+  right: 4.5px;
+  top: 7.5px;
+  height: 3px;
+  background: var(--fg-faint);
+  transition: background var(--duration-base) linear;
+}
+.tui-switch__knob {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 9px;
+  height: 18px;
+  background: var(--fg-muted);
+  transition: transform var(--duration-base) var(--ease-snap), background var(--duration-base) linear;
+}
+.tui-switch--on .tui-switch__track::before { background: var(--success); }
+.tui-switch--on .tui-switch__knob { transform: translateX(27px); background: var(--success); }
+.tui-switch:focus-visible .tui-switch__knob { box-shadow: var(--shadow-glow); }
+
+/* Floating panels for ComboBox, DateEdit and menus: the Window frame, smaller. */
+.tui-popup {
+  position: relative;
+  z-index: 50;
+  isolation: isolate;
+  padding: 18px 9px;
+  outline: none;
+  color: var(--fg);
+  animation: tui-pop var(--duration-fast) var(--ease-snap) both;
+}
+
+.tui-popup::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 8.25px 3.75px;
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius-overlay);
+  background: var(--bg);
+  box-shadow: var(--shadow-overlay);
+}
+
+.tui-popup:focus-within::before { border-color: var(--accent); }
+/* The frame and padding let the pointer through to what they overlap (the menu bar, the combo's own button); only rows and controls take it. */
+.tui-popup { pointer-events: none; }
+.tui-popup > *,
+.tui-popup__rows { pointer-events: auto; }
+.tui-popup__rows { position: relative; }
+
+.tui-popup__bar {
+  position: absolute;
+  z-index: -1;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 18px;
+  background: var(--selection-bg);
+  transition: transform var(--duration-fast) var(--ease-snap), opacity var(--duration-fast) linear;
+}
+
+.tui-popup__item {
+  display: flex;
+  height: 18px;
+  padding: 0 9px;
+  white-space: pre;
+  cursor: pointer;
+  transition: color var(--duration-fast) linear;
+}
+
+.tui-popup__label { flex: 1; overflow: hidden; }
+.tui-popup__hint { color: var(--fg-muted); padding-left: 18px; transition: color var(--duration-fast) linear; }
+.tui-popup__check { color: var(--success); }
+.tui-popup__arrow { color: var(--fg-muted); }
+.tui-popup__item--cursor { color: var(--selection-fg); }
+.tui-popup__item--cursor .tui-popup__hint,
+.tui-popup__item--cursor .tui-popup__arrow,
+.tui-popup__item--cursor .tui-popup__check { color: var(--selection-fg); }
+.tui-popup__item--selected .tui-popup__label::before { content: ""; }
+.tui-popup__item--disabled { color: var(--fg-faint); cursor: default; }
+.tui-popup__item--disabled .tui-popup__hint { color: var(--fg-faint); }
+
+.tui-popup__sep { position: relative; height: 18px; }
+.tui-popup__sep::before {
+  content: "";
+  position: absolute;
+  left: -5.25px;
+  right: -5.25px;
+  top: 8.25px;
+  height: 1.5px;
+  background: var(--border);
+}
+
+/* ComboBox and DateEdit */
+.tui-combo { position: relative; display: inline-block; vertical-align: top; }
+
+.tui-combo__button {
+  display: flex;
+  width: calc(var(--tui-cols, 20) * 9px);
+  height: 18px;
+  margin: 0;
+  padding: 0 9px;
+  border: 0;
+  font: inherit;
+  white-space: pre;
+  text-align: left;
+  color: var(--fg);
+  background: var(--bg-control);
+  cursor: pointer;
+  transition: box-shadow var(--duration-base) var(--ease-glide);
+}
+
+.tui-combo__value { flex: 1; overflow: hidden; }
+.tui-combo__placeholder { color: var(--fg-muted); }
+.tui-combo__arrow { color: var(--accent); transition: transform var(--duration-base) var(--ease-snap); }
+.tui-combo--open .tui-combo__arrow { transform: rotate(180deg); }
+.tui-combo__button:focus-visible,
+.tui-combo--open .tui-combo__button { outline: none; box-shadow: inset 3px 0 0 var(--accent); }
+.tui-combo__button:disabled { color: var(--fg-faint); cursor: default; }
+
+.tui-combo__popup {
+  position: absolute;
+  top: 9px;
+  left: -9px;
+  min-width: calc(var(--tui-cols, 20) * 9px + 18px);
+}
+
+.tui-dateedit__popup { width: auto; }
+
+/* SpinBox: − value + with the digits rolling in the direction of the change. */
+.tui-spin { display: inline-flex; height: 18px; white-space: pre; vertical-align: top; outline: none; }
+.tui-spin__btn {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font: inherit;
+  color: var(--accent);
+  background: none;
+  cursor: pointer;
+}
+.tui-spin__btn:hover { color: var(--highlight); }
+.tui-spin__btn:disabled { color: var(--fg-faint); cursor: default; }
+.tui-spin__value { display: inline-block; height: 18px; padding: 0 9px; overflow: hidden; background: var(--bg-control); transition: box-shadow var(--duration-base) var(--ease-glide); }
+.tui-spin:focus-visible .tui-spin__value { box-shadow: inset 3px 0 0 var(--accent); }
+.tui-spin__digits { display: inline-block; font-variant-numeric: tabular-nums; }
+.tui-spin__digits--up { animation: tui-roll-up var(--duration-fast) var(--ease-glide) both; }
+.tui-spin__digits--down { animation: tui-roll-down var(--duration-fast) var(--ease-glide) both; }
+
+@keyframes tui-roll-up {
+  from { opacity: 0; transform: translateY(9px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes tui-roll-down {
+  from { opacity: 0; transform: translateY(-9px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* Slider: a light track, a heavy fill to the knob, and a one-cell knob. */
+.tui-slider { display: inline-flex; height: 18px; white-space: pre; vertical-align: top; }
+.tui-slider__track { position: relative; display: inline-block; height: 18px; cursor: pointer; touch-action: none; outline: none; }
+.tui-slider__track::before {
+  content: "";
+  position: absolute;
+  left: 4.5px;
+  right: 4.5px;
+  top: 8.25px;
+  height: 1.5px;
+  background: var(--fg-faint);
+}
+.tui-slider__fill {
+  position: absolute;
+  left: 4.5px;
+  top: 7.5px;
+  height: 3px;
+  max-width: calc(100% - 9px);
+  background: var(--accent);
+  transition: width var(--duration-fast) var(--ease-glide);
+}
+.tui-slider__knob {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 9px;
+  height: 18px;
+  background: var(--fg);
+  transition: transform var(--duration-fast) var(--ease-glide), background var(--duration-fast) linear;
+}
+.tui-slider--dragging .tui-slider__fill,
+.tui-slider--dragging .tui-slider__knob { transition: background var(--duration-fast) linear; }
+.tui-slider__track:hover .tui-slider__knob,
+.tui-slider--dragging .tui-slider__knob { background: var(--highlight); }
+.tui-slider__track:focus-visible .tui-slider__knob { background: var(--highlight); box-shadow: var(--shadow-glow); }
+.tui-slider__value { color: var(--fg-muted); font-variant-numeric: tabular-nums; }
+
+/* MenuBar, Menu, ContextMenu */
+.tui-menubar { display: flex; height: 18px; white-space: pre; background: var(--bg-bar); color: var(--fg-bar); }
+.tui-menubar__slot { position: relative; }
+.tui-menubar__item {
+  height: 18px;
+  margin: 0;
+  padding: 0 9px;
+  border: 0;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+  transition: background var(--duration-instant) linear, color var(--duration-instant) linear;
+}
+.tui-menubar__item:hover { background: var(--bg-raised); color: var(--fg); }
+.tui-menubar__item:focus-visible,
+.tui-menubar__item--open { outline: none; background: var(--highlight); color: var(--on-highlight); }
+.tui-menubar__right { margin-left: auto; padding: 0 9px; }
+.tui-menubar__menu { position: absolute; top: 9px; left: -9px; }
+.tui-menu { display: block; }
+
+.tui-context { position: relative; }
+.tui-context__layer { position: absolute; z-index: 60; transform: translate(-9px, -9px); }
+
+/* Toolbar: glyph buttons with optional labels; checked tools sit on a control fill. */
+.tui-toolbar { display: flex; height: 18px; white-space: pre; }
+.tui-tool {
+  height: 18px;
+  margin: 0;
+  padding: 0 9px;
+  border: 0;
+  font: inherit;
+  color: var(--fg);
+  background: transparent;
+  cursor: pointer;
+  transition: background var(--duration-instant) linear, color var(--duration-instant) linear;
+}
+.tui-tool__icon { color: var(--accent); transition: color var(--duration-instant) linear; }
+.tui-tool--success .tui-tool__icon { color: var(--success); }
+.tui-tool--error .tui-tool__icon { color: var(--error); }
+.tui-tool:hover { background: var(--bg-raised); }
+.tui-tool--checked { background: var(--bg-control); }
+.tui-tool:focus-visible { outline: none; background: var(--highlight); color: var(--on-highlight); }
+.tui-tool:focus-visible .tui-tool__icon { color: var(--on-highlight); }
+.tui-tool:disabled { color: var(--fg-faint); cursor: default; background: transparent; }
+.tui-tool:disabled .tui-tool__icon { color: var(--fg-faint); }
+.tui-toolbar__sep { position: relative; width: 9px; height: 18px; }
+.tui-toolbar__sep::before { content: ""; position: absolute; left: 3.75px; top: 0; bottom: 0; width: 1.5px; background: var(--border); }
+
+/* Splitter: two panes and a one-cell handle drawn as a box line. */
+.tui-split { display: flex; overflow: hidden; overflow: clip; overflow-clip-margin: 6px; }
+.tui-split--vertical { flex-direction: column; }
+.tui-split__pane { position: relative; overflow: hidden; overflow: clip; overflow-clip-margin: 6px; transition: width var(--duration-fast) var(--ease-snap), height var(--duration-fast) var(--ease-snap); }
+.tui-split--dragging > .tui-split__pane { transition: none; }
+.tui-split__pane--first { flex: none; }
+.tui-split__pane--second { flex: 1; min-width: 0; min-height: 0; }
+.tui-split__handle { position: relative; flex: none; outline: none; touch-action: none; }
+.tui-split--horizontal > .tui-split__handle { width: 9px; cursor: col-resize; }
+.tui-split--vertical > .tui-split__handle { height: 18px; cursor: row-resize; }
+.tui-split__handle::before { content: ""; position: absolute; background: var(--border); transition: background var(--duration-fast) linear, width var(--duration-fast) var(--ease-glide), height var(--duration-fast) var(--ease-glide), left var(--duration-fast) var(--ease-glide), top var(--duration-fast) var(--ease-glide); }
+.tui-split--horizontal > .tui-split__handle::before { top: 0; bottom: 0; left: 3.75px; width: 1.5px; }
+.tui-split--vertical > .tui-split__handle::before { left: 0; right: 0; top: 8.25px; height: 1.5px; }
+.tui-split__handle:hover::before,
+.tui-split__handle:focus-visible::before,
+.tui-split--dragging > .tui-split__handle::before { background: var(--accent); }
+.tui-split--horizontal > .tui-split__handle:hover::before,
+.tui-split--horizontal > .tui-split__handle:focus-visible::before,
+.tui-split--horizontal.tui-split--dragging > .tui-split__handle::before { left: 3px; width: 3px; }
+.tui-split--vertical > .tui-split__handle:hover::before,
+.tui-split--vertical > .tui-split__handle:focus-visible::before,
+.tui-split--vertical.tui-split--dragging > .tui-split__handle::before { top: 7.5px; height: 3px; }
+
+/* A nested splitter's line reaches into the parent's divider so the two form a junction. */
+.tui-split--horizontal > .tui-split__pane--second > .tui-split--vertical > .tui-split__handle::before { left: -5.25px; }
+.tui-split--horizontal > .tui-split__pane--first > .tui-split--vertical > .tui-split__handle::before { right: -5.25px; }
+.tui-split--vertical > .tui-split__pane--second > .tui-split--horizontal > .tui-split__handle::before { top: -9.75px; }
+.tui-split--vertical > .tui-split__pane--first > .tui-split--horizontal > .tui-split__handle::before { bottom: -9.75px; }
+
+/* ScrollArea: native scrollbar hidden; a heavy thumb rides a light track in the last column. */
+.tui-scroll { position: relative; }
+.tui-scroll__view {
+  position: absolute;
+  inset: 0 18px 0 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scroll-snap-type: y mandatory;
+  scrollbar-width: none;
+  outline: none;
+}
+.tui-scroll__view::-webkit-scrollbar { display: none; }
+.tui-scroll__view > *,
+.tui-scroll__view > * > .tui-line { scroll-snap-align: start; }
+.tui-scroll__track { position: absolute; top: 0; bottom: 0; right: 0; width: 9px; cursor: pointer; }
+.tui-scroll__track::before { content: ""; position: absolute; top: 0; bottom: 0; left: 3.75px; width: 1.5px; background: var(--border); }
+.tui-scroll__thumb {
+  position: absolute;
+  left: 3px;
+  width: 3px;
+  background: var(--fg-muted);
+  cursor: grab;
+  transition: background var(--duration-fast) linear;
+}
+.tui-scroll:focus-within .tui-scroll__thumb,
+.tui-scroll__thumb:hover { background: var(--accent); }
+.tui-scroll--dragging .tui-scroll__thumb { background: var(--highlight); cursor: grabbing; }
+
+/* Tooltip: a filled run one row below its target. */
+.tui-tipwrap { position: relative; display: inline-block; }
+.tui-tip {
+  position: absolute;
+  z-index: 70;
+  top: 100%;
+  left: 0;
+  height: 18px;
+  padding: 0 9px;
+  white-space: pre;
+  pointer-events: none;
+  color: var(--fg);
+  background: var(--bg-raised);
+  box-shadow: inset 3px 0 0 var(--accent);
+  animation: tui-tip-in var(--duration-fast) var(--ease-glide) both;
+}
+.tui-tip--top { top: auto; bottom: 100%; }
+
+@keyframes tui-tip-in {
+  from { opacity: 0; transform: translateY(-3px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* TreeView: the Lip Gloss tree with toggles and a selection bar that glides. */
+.tui-treeview { position: relative; isolation: isolate; display: block; outline: none; }
+.tui-treeview__bar {
+  position: absolute;
+  z-index: -1;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 18px;
+  background: var(--bg-raised);
+  transition: transform var(--duration-fast) var(--ease-snap), background var(--duration-base) linear;
+}
+.tui-treeview:focus-visible .tui-treeview__bar { background: var(--selection-bg); }
+.tui-treeview__row { height: 18px; white-space: pre; cursor: pointer; animation: tui-slide-in var(--duration-base) var(--ease-glide) both; }
+.tui-treeview__toggle { display: inline-block; width: 9px; color: var(--accent); transition: transform var(--duration-base) var(--ease-snap); }
+.tui-treeview__toggle--open { transform: rotate(90deg); }
+.tui-treeview__label { transition: color var(--duration-fast) linear; }
+.tui-treeview:focus-visible .tui-treeview__row--selected .tui-treeview__label,
+.tui-treeview:focus-visible .tui-treeview__row--selected .tui-treeview__toggle { color: var(--selection-fg); }
+
+/* Calendar: cal(1) on the grid. Day cells are three columns; the cursor block glides between them. */
+.tui-cal { display: inline-block; width: 198px; padding: 0 9px; white-space: pre; vertical-align: top; }
+.tui-cal__head { display: flex; height: 18px; }
+.tui-cal__nav { width: 9px; height: 18px; margin: 0; padding: 0; border: 0; font: inherit; color: var(--accent); background: none; cursor: pointer; }
+.tui-cal__nav:hover { color: var(--highlight); }
+.tui-cal__title { font-weight: 700; animation: tui-fade-in var(--duration-base) var(--ease-glide) both; }
+.tui-cal__weekdays { height: 18px; color: var(--fg-muted); }
+.tui-cal__grid { position: relative; isolation: isolate; height: 108px; outline: none; }
+.tui-cal__days { position: absolute; inset: 0; }
+.tui-cal__days--next { animation: tui-cal-next var(--duration-base) var(--ease-glide) both; }
+.tui-cal__days--prev { animation: tui-cal-prev var(--duration-base) var(--ease-glide) both; }
+.tui-cal__day { position: absolute; width: 18px; height: 18px; cursor: pointer; transition: color var(--duration-fast) linear; }
+.tui-cal__day--today { color: var(--accent); font-weight: 700; text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1.5px; }
+.tui-cal__day--selected { color: var(--success); }
+.tui-cal__day--cursor { color: var(--selection-fg); }
+.tui-cal__cursor {
+  position: absolute;
+  z-index: -1;
+  top: 0;
+  left: 0;
+  width: 27px;
+  height: 18px;
+  background: var(--bg-raised);
+  transition: transform var(--duration-fast) var(--ease-snap), background var(--duration-base) linear;
+}
+.tui-cal__grid:focus-visible .tui-cal__cursor,
+.tui-cal__grid:focus .tui-cal__cursor { background: var(--selection-bg); }
+.tui-cal__grid:not(:focus) .tui-cal__day--cursor { color: inherit; }
+.tui-cal__grid:not(:focus) .tui-cal__day--cursor.tui-cal__day--selected { color: var(--success); }
+
+@keyframes tui-cal-next {
+  from { opacity: 0; transform: translateX(18px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes tui-cal-prev {
+  from { opacity: 0; transform: translateX(-18px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* Rule: a box-drawing line across one row (or down one column), optionally titled. */
+.tui-rule { position: relative; }
+.tui-rule--horizontal { height: 18px; }
+.tui-rule--vertical { display: inline-block; width: 9px; vertical-align: top; }
+.tui-rule::before { content: ""; position: absolute; border: 0 solid var(--tui-rule); }
+.tui-rule--horizontal::before { left: 0; right: 0; top: 8.25px; border-top-width: 1.5px; }
+.tui-rule--horizontal.tui-rule--heavy::before { top: 7.5px; border-top-width: 3px; }
+.tui-rule--horizontal.tui-rule--double::before { top: 6.75px; height: 4.5px; border-top-width: 1.5px; border-bottom-width: 1.5px; }
+.tui-rule--horizontal.tui-rule--dashed::before { border-top-style: dashed; }
+.tui-rule--vertical::before { top: 0; bottom: 0; left: 3.75px; border-left-width: 1.5px; }
+.tui-rule--vertical.tui-rule--heavy::before { left: 3px; border-left-width: 3px; }
+.tui-rule--vertical.tui-rule--double::before { left: 2.25px; width: 4.5px; border-left-width: 1.5px; border-right-width: 1.5px; }
+.tui-rule--vertical.tui-rule--dashed::before { border-left-style: dashed; }
+.tui-rule__title { position: absolute; left: 18px; top: 0; height: 18px; padding: 0 9px; white-space: pre; color: var(--fg-muted); background: var(--bg); }
+.tui-rule__title--center { left: 50%; transform: translateX(-50%); }
+
+/* TabView: Tabs with a panel that slides in when the tab changes. */
+.tui-tabview__panel { padding: 18px 18px 0; animation: tui-slide-in var(--duration-base) var(--ease-glide) both; }
+
+/* ColorPicker: a saturation and brightness field, a hue strip, a preview block, hex and RGB, and swatches. */
+.tui-color { display: inline-block; }
+.tui-color__field {
+  position: relative;
+  cursor: crosshair;
+  outline: none;
+  touch-action: none;
+  border-radius: var(--radius-round);
+}
+.tui-color__cursor {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 9px;
+  height: 18px;
+  border: 1.5px solid #ffffff;
+  pointer-events: none;
+  transition: transform var(--duration-instant) linear;
+}
+.tui-color__field:focus-visible .tui-color__cursor { box-shadow: var(--shadow-glow); }
+.tui-color__hue {
+  position: relative;
+  height: 18px;
+  margin-top: 18px;
+  cursor: pointer;
+  outline: none;
+  touch-action: none;
+}
+.tui-color__hue::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 6px;
+  height: 6px;
+  border-radius: 3px;
+  background: linear-gradient(90deg, #ff0000, #ffff00 17%, #00ff00 33%, #00ffff 50%, #0000ff 67%, #ff00ff 83%, #ff0000);
+}
+.tui-color__hue-knob {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 9px;
+  height: 18px;
+  background: var(--fg);
+  transition: transform var(--duration-instant) linear, background var(--duration-fast) linear;
+}
+.tui-color__hue:hover .tui-color__hue-knob,
+.tui-color__hue:focus-visible .tui-color__hue-knob { background: var(--highlight); box-shadow: var(--shadow-glow); }
+.tui-color__side { min-width: 162px; }
+.tui-color__preview { display: flex; width: 162px; height: 54px; }
+.tui-color__preview span { flex: 1; transition: background var(--duration-fast) linear; }
+.tui-color__preview-labels { display: flex; width: 162px; height: 18px; }
+.tui-color__preview-labels span { flex: 1; text-align: center; }
+.tui-color__swatches { display: grid; grid-template-columns: repeat(8, 18px); gap: 0 9px; margin-top: 18px; }
+.tui-color__swatch {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  cursor: pointer;
+  transition: box-shadow var(--duration-fast) var(--ease-glide);
+}
+.tui-color__swatch:hover,
+.tui-color__swatch:focus-visible { outline: none; box-shadow: 0 0 0 1.5px var(--bg), 0 0 0 3px var(--fg); }
+.tui-color__swatch--on { box-shadow: 0 0 0 1.5px var(--bg), 0 0 0 3px var(--highlight); }
+
+/* FileDialog */
+.tui-files { white-space: pre; }
+.tui-files__bar { display: flex; height: 18px; }
+.tui-files__nav,
+.tui-files__crumb,
+.tui-files__head,
+.tui-files__place {
+  height: 18px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font: inherit;
+  white-space: pre;
+  text-align: left;
+  color: var(--fg);
+  background: none;
+  cursor: pointer;
+}
+.tui-files__nav { width: 18px; color: var(--accent); text-align: center; }
+.tui-files__nav:disabled { color: var(--fg-faint); cursor: default; }
+.tui-files__nav:hover:not(:disabled),
+.tui-files__crumb:hover { color: var(--highlight); }
+.tui-files__crumb { color: var(--fg-muted); transition: color var(--duration-fast) linear; }
+.tui-files__crumb--here { color: var(--fg); font-weight: 700; }
+.tui-files__places { display: flex; flex-direction: column; }
+.tui-files__place { color: var(--fg-muted); transition: color var(--duration-fast) linear; }
+.tui-files__place:hover { color: var(--fg); }
+.tui-files__place--on { color: var(--accent); }
+.tui-files__main { padding-left: 9px; }
+.tui-files__heads { display: flex; height: 18px; }
+.tui-files__head { color: var(--fg-muted); }
+.tui-files__head--on { color: var(--fg); }
+.tui-files__list { position: relative; isolation: isolate; overflow-y: auto; scrollbar-width: none; outline: none; scroll-snap-type: y mandatory; }
+.tui-files__list::-webkit-scrollbar { display: none; }
+.tui-files__bar-hl {
+  position: absolute;
+  z-index: -1;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 18px;
+  background: var(--bg-raised);
+  transition: transform var(--duration-fast) var(--ease-snap), background var(--duration-base) linear, opacity var(--duration-fast) linear;
+}
+.tui-files__list:focus .tui-files__bar-hl { background: var(--selection-bg); }
+.tui-files__rows { animation: tui-slide-in var(--duration-base) var(--ease-glide) both; }
+.tui-files__row { display: flex; height: 18px; cursor: pointer; scroll-snap-align: start; transition: color var(--duration-fast) linear; }
+.tui-files__row--dir { color: var(--accent); font-weight: 700; }
+.tui-files__row--chosen { color: var(--success); }
+.tui-files__list:focus .tui-files__row--cursor { color: var(--selection-fg); }
+.tui-files__mark { width: 9px; color: var(--success); }
+.tui-files__size,
+.tui-files__date { color: var(--fg-muted); font-weight: 400; }
+.tui-files__list:focus .tui-files__row--cursor .tui-files__size,
+.tui-files__list:focus .tui-files__row--cursor .tui-files__date { color: var(--selection-fg); }
+.tui-files__foot { margin-top: 18px; }
+.tui-files__loading { color: var(--fg-muted); }
+
+/* DockArea: regions on a grid, tabs in the top border, handles between, a drop target that glides. */
+.tui-dockhost { overflow: hidden; }
+.tui-dock {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  transition: grid-template-columns var(--duration-base) var(--ease-glide), grid-template-rows var(--duration-base) var(--ease-glide);
+}
+.tui-dock--resizing { transition: none; }
+.tui-dock__region { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
+.tui-dock__region::before {
+  content: "";
+  position: absolute;
+  inset: 8.25px 3.75px;
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius-round);
+  pointer-events: none;
+  transition: border-color var(--duration-base) linear;
+}
+.tui-dock__region:focus-within::before { border-color: var(--accent); }
+.tui-dock__region--empty::before { border-style: dashed; }
+.tui-dock__tabs { position: absolute; top: 0; left: 18px; right: 54px; z-index: 1; display: flex; height: 18px; overflow: hidden; }
+.tui-dock__tab {
+  flex: none;
+  height: 18px;
+  margin: 0 9px 0 0;
+  padding: 0 9px;
+  border: 0;
+  font: inherit;
+  white-space: pre;
+  color: var(--fg-muted);
+  background: linear-gradient(transparent 8px, var(--bg) 8px);
+  cursor: grab;
+  touch-action: none;
+  flex: 0 1 auto;
+  min-width: 36px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: color var(--duration-fast) linear;
+}
+.tui-dock__tab:hover { color: var(--fg); }
+.tui-dock__tab--on { color: var(--fg); font-weight: 700; }
+.tui-dock__tab:focus-visible { outline: none; color: var(--highlight); }
+.tui-dock__tab--dragging { color: var(--highlight); }
+.tui-dock__tools { position: absolute; top: 0; right: 18px; z-index: 1; display: flex; height: 18px; background: linear-gradient(transparent 8px, var(--bg) 8px); }
+.tui-dock__tool {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font: inherit;
+  color: var(--fg-muted);
+  background: none;
+  cursor: pointer;
+  transition: color var(--duration-fast) linear;
+}
+.tui-dock__tool:hover,
+.tui-dock__tool:focus-visible { outline: none; color: var(--highlight); }
+.tui-dock__tool--close:hover,
+.tui-dock__tool--close:focus-visible { color: var(--error); }
+.tui-dock__body {
+  position: absolute;
+  inset: 18px 9px;
+  padding: 0 9px;
+  overflow: auto;
+  scrollbar-width: none;
+  animation: tui-fade-in var(--duration-base) var(--ease-glide) both;
+}
+.tui-dock__body::-webkit-scrollbar { display: none; }
+.tui-dock__empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--fg-faint); }
+.tui-dock__handle { position: relative; touch-action: none; }
+.tui-dock__handle--v { cursor: col-resize; }
+.tui-dock__handle--h { cursor: row-resize; }
+.tui-dock__handle::before { content: ""; position: absolute; background: transparent; transition: background var(--duration-fast) linear; }
+.tui-dock__handle--v::before { top: 9px; bottom: 9px; left: 3px; width: 3px; }
+.tui-dock__handle--h::before { left: 9px; right: 9px; top: 7.5px; height: 3px; }
+.tui-dock__handle:hover::before,
+.tui-dock--resizing .tui-dock__handle::before { background: var(--accent); }
+
+.tui-dock__target {
+  position: absolute;
+  z-index: 200;
+  pointer-events: none;
+  border-radius: var(--radius-overlay);
+  box-shadow: inset 0 0 0 3px var(--highlight);
+  transition: left var(--duration-fast) var(--ease-glide), top var(--duration-fast) var(--ease-glide), width var(--duration-fast) var(--ease-glide), height var(--duration-fast) var(--ease-glide);
+  animation: tui-fade-in var(--duration-fast) linear both;
+}
+.tui-dock__target::before { content: ""; position: absolute; inset: 0; border-radius: inherit; background: var(--highlight); opacity: 0.12; }
+.tui-dock__target-label {
+  position: absolute;
+  top: 0;
+  left: 18px;
+  height: 18px;
+  padding: 0 9px;
+  white-space: pre;
+  color: var(--on-highlight);
+  background: var(--highlight);
+}
+
+.tui-dock__ghost {
+  position: absolute;
+  z-index: 210;
+  display: flex;
+  width: 216px;
+  height: 54px;
+  padding: 18px 18px;
+  pointer-events: none;
+  white-space: pre;
+  color: var(--fg);
+}
+.tui-dock__ghost::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 8.25px 3.75px;
+  border: 1.5px dashed var(--highlight);
+  border-radius: var(--radius-overlay);
+  background: var(--bg);
+  box-shadow: var(--shadow-overlay);
+}
+.tui-dock__ghost-title { flex: 1; font-weight: 700; }
+.tui-dock__ghost-hint { color: var(--highlight); }
+
+@media (prefers-reduced-motion: reduce) {
+  .tui-screen *,
+  .tui-screen *::before,
+  .tui-screen *::after,
+  .tui-dialog,
+  .tui-dialog *,
+  .tui-window,
+  .tui-window::before,
+  .tui-popup,
+  .tui-popup *,
+  .tui-tip {
+    animation-duration: 1ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+    transition-delay: 0ms !important;
+  }
+
+  .tui-cursor--blink { animation: none !important; }
+  .tui-progress--indeterminate .tui-progress__fill { animation: none !important; left: 35%; }
+}
+
+/* ------------------------------------------------------------------
+ * Mobile. The grid stays 9 x 18 and the type stays 15px. Touch rows are
+ * three rows tall (54px) with text on the middle row. Everything here is
+ * scoped to .tui-mobile or to the mobile components, so desktop screens
+ * are unchanged.
+ * ------------------------------------------------------------------ */
+
+.tui-mobile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  touch-action: manipulation;
+}
+
+.tui-mobile--device {
+  border-radius: var(--radius-overlay);
+  box-shadow: 0 0 0 1.5px var(--border), var(--shadow-overlay);
+}
+
+.tui-mobile__header { flex: none; padding-top: env(safe-area-inset-top); background: var(--bg); }
+.tui-mobile__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+.tui-mobile__footer { flex: none; padding-bottom: env(safe-area-inset-bottom); background: var(--bg); }
+
+/* Existing components inside a MobileScreen: touch sizes, no sticky hover, no iOS focus zoom. */
+.tui-mobile .tui-button { height: 54px; padding: 18px; }
+.tui-mobile .tui-input__field,
+.tui-mobile textarea { font-size: 16px; }
+.tui-mobile .tui-table { max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; }
+.tui-mobile .tui-box { max-width: 100%; }
+
+@media (hover: none) {
+  .tui-mobile .tui-button:hover:not(:focus-visible):not(.tui-button--focused) {
+    background-size: 0% 100%;
+    color: var(--fg);
+    box-shadow: none;
+  }
+}
+
+/* Shared reset for the tappable parts below. :where() keeps it below every component rule. */
+:where(.tui-appbar button, .tui-tabbar__item, .tui-cell, .tui-seg__item, .tui-sheet button, .tui-toast button) {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  font: inherit;
+  color: inherit;
+  text-align: inherit;
+  background: transparent;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+:where(.tui-appbar button, .tui-tabbar__item, .tui-cell, .tui-seg__item, .tui-sheet button, .tui-toast button):focus-visible { outline: none; }
+
+/* AppBar: three rows. Back, title and actions on the middle row; a light rule through the third. */
+.tui-appbar { position: relative; background: var(--bg); }
+.tui-appbar__row { position: relative; display: flex; height: 54px; }
+.tui-appbar__row::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 44.25px;
+  height: 1.5px;
+  background: var(--border);
+  pointer-events: none;
+}
+.tui-appbar__back {
+  flex: none;
+  height: 54px;
+  padding: 18px 9px 18px 18px;
+  white-space: pre;
+  color: var(--fg-muted);
+  transition: color var(--duration-instant) linear;
+}
+.tui-appbar__arrow { color: var(--highlight); }
+.tui-appbar__back[data-pressed],
+.tui-appbar__back:active:not(.tui-mobile *),
+.tui-appbar__back:focus-visible { color: var(--highlight); }
+.tui-appbar__back:focus-visible { text-shadow: var(--shadow-glow); }
+.tui-appbar__title {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 18px 18px;
+  overflow: hidden;
+  white-space: pre;
+  text-overflow: ellipsis;
+  font-weight: 700;
+  color: var(--accent);
+}
+.tui-appbar__back + .tui-appbar__title { padding-left: 9px; }
+.tui-appbar__actions { flex: none; display: flex; padding-right: 9px; }
+.tui-appbar__action {
+  min-width: 45px;
+  height: 54px;
+  padding: 18px 9px;
+  text-align: center;
+  white-space: pre;
+  color: var(--fg);
+  transition: color var(--duration-instant) linear;
+}
+.tui-appbar__action[data-pressed],
+.tui-appbar__action:active:not(.tui-mobile *),
+.tui-appbar__action:focus-visible { color: var(--highlight); }
+.tui-appbar__action:focus-visible { text-shadow: var(--shadow-glow); }
+.tui-appbar__extra { padding: 0 18px 18px; }
+
+/* TabBar: a light rule through the first row; the heavy highlight rail glides along it to the active tab. */
+.tui-tabbar {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(var(--tui-n, 4), minmax(0, 1fr));
+  background: var(--bg);
+}
+.tui-tabbar::before {
+  content: "";
+  position: absolute;
+  top: 8.25px;
+  left: 0;
+  right: 0;
+  height: 1.5px;
+  background: var(--border);
+  pointer-events: none;
+}
+.tui-tabbar__rail {
+  position: absolute;
+  top: 7.5px;
+  left: 0;
+  width: calc(100% / var(--tui-n, 4));
+  height: 3px;
+  padding: 0 18px;
+  background: linear-gradient(var(--highlight), var(--highlight)) content-box;
+  transform: translateX(calc(var(--tui-i, 0) * 100%));
+  transition: transform var(--duration-base) var(--ease-glide);
+  pointer-events: none;
+}
+.tui-tabbar__item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 0;
+  height: 54px;
+  padding: 18px 0 0;
+  text-align: center;
+  color: var(--fg-muted);
+  transition: color var(--duration-fast) linear;
+}
+.tui-tabbar__top { display: flex; height: 18px; white-space: pre; }
+.tui-tabbar__label { display: block; max-width: 100%; height: 18px; padding: 0; overflow: hidden; white-space: pre; text-overflow: ellipsis; }
+.tui-tabbar__badge { height: 18px; margin-left: 9px; padding: 0 9px; background: var(--highlight); color: var(--on-highlight); }
+.tui-tabbar__item--active { color: var(--highlight); }
+.tui-tabbar__item--active .tui-tabbar__label { font-weight: 700; }
+.tui-tabbar__item[data-pressed],
+.tui-tabbar__item:active:not(.tui-mobile *) { color: var(--highlight); }
+.tui-tabbar__item:focus-visible .tui-tabbar__label { text-shadow: var(--shadow-glow); color: var(--highlight); }
+
+/* Cell: a touch row. One line is three rows tall, two lines four; text stays on the grid. */
+.tui-cell {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 0 9px;
+  width: 100%;
+  min-height: 54px;
+  padding: 18px 9px;
+  text-align: left;
+  color: var(--fg);
+  text-decoration: none;
+  transition: background-color var(--duration-instant) linear;
+}
+.tui-cell + .tui-cell::before {
+  content: "";
+  position: absolute;
+  top: -0.75px;
+  left: 9px;
+  right: 0;
+  height: 1.5px;
+  background: var(--border);
+  pointer-events: none;
+}
+.tui-cell__icon { flex: none; width: 9px; height: 18px; white-space: pre; color: var(--accent); }
+.tui-cell__text { flex: 1 1 auto; min-width: 0; }
+.tui-cell__title,
+.tui-cell__desc { display: block; height: 18px; overflow: hidden; white-space: pre; text-overflow: ellipsis; }
+.tui-cell__title { transition: color var(--duration-fast) linear; }
+.tui-cell__desc { color: var(--fg-muted); }
+.tui-cell__value { flex: none; height: 18px; white-space: pre; color: var(--fg-muted); }
+.tui-cell__check { flex: none; width: 9px; height: 18px; color: var(--success); }
+.tui-cell__trailing { flex: none; height: 18px; white-space: pre; }
+.tui-cell__chevron { flex: none; width: 9px; height: 18px; color: var(--fg-faint); }
+
+.tui-cell__switch { position: relative; flex: none; display: inline-flex; height: 18px; white-space: pre; color: var(--fg-muted); }
+.tui-cell__switch-word { width: 36px; }
+.tui-cell__switch-track { color: var(--fg-faint); transition: color var(--duration-base) var(--ease-glide); }
+.tui-cell__switch-knob {
+  position: absolute;
+  top: 0;
+  left: 36px;
+  color: var(--fg-muted);
+  background: var(--bg);
+  transition: transform var(--duration-base) var(--ease-snap), color var(--duration-base) linear;
+}
+.tui-cell__switch--on { color: var(--success); }
+.tui-cell__switch--on .tui-cell__switch-track,
+.tui-cell__switch--on .tui-cell__switch-knob { color: var(--success); }
+.tui-cell__switch--on .tui-cell__switch-knob { transform: translateX(27px); }
+
+.tui-cell--tap { cursor: pointer; }
+.tui-cell--tap[data-pressed],
+.tui-cell--tap:active:not(.tui-mobile *) { background-color: var(--bg-raised); }
+.tui-cell--tap[data-pressed] .tui-cell__desc,
+.tui-cell--tap:active:not(.tui-mobile *) .tui-cell__desc { color: var(--fg); }
+@media (hover: hover) {
+  .tui-cell--tap:hover .tui-cell__title { color: var(--highlight); }
+}
+.tui-cell--tap:focus-visible { box-shadow: inset 3px 0 0 var(--highlight); }
+.tui-cell--tap:focus-visible .tui-cell__title { color: var(--highlight); }
+.tui-cell--selected .tui-cell__title { color: var(--highlight); }
+.tui-cell--two { min-height: 72px; }
+.tui-cell--error .tui-cell__title { color: var(--error); }
+.tui-cell--accent .tui-cell__title { color: var(--accent); }
+.tui-cell--highlight .tui-cell__title { color: var(--highlight); }
+.tui-cell:disabled { cursor: default; background: transparent; }
+.tui-cell:disabled .tui-cell__title,
+.tui-cell:disabled .tui-cell__desc { color: var(--fg-faint); }
+
+/* CellGroup: Cells inside a rounded Box with the title set into its top border. */
+.tui-cellgroup { display: block; }
+.tui-cellgroup + .tui-cellgroup { margin-top: 18px; }
+.tui-cellgroup__box { display: block; }
+.tui-cellgroup__footer { padding: 0 18px; color: var(--fg-muted); white-space: pre-wrap; }
+
+/* SegmentedControl: one row of segments on a control fill; the highlight thumb glides. Hit areas reach a row above and below. */
+.tui-seg {
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  height: 18px;
+  vertical-align: top;
+  background: var(--bg-control);
+}
+.tui-seg__thumb {
+  position: absolute;
+  z-index: -1;
+  top: 0;
+  left: 0;
+  width: var(--tui-seg);
+  height: 18px;
+  background: var(--highlight);
+  transform: translateX(calc(var(--tui-i, 0) * 100%));
+  transition: transform var(--duration-fast) var(--ease-snap), box-shadow var(--duration-base) var(--ease-glide);
+}
+.tui-seg__item {
+  flex: none;
+  width: var(--tui-seg);
+  height: 54px;
+  margin: -18px 0;
+  padding: 18px 0;
+  text-align: center;
+  white-space: pre;
+  color: var(--fg);
+  transition: color var(--duration-instant) linear;
+}
+.tui-seg__item--on { color: var(--on-highlight); }
+.tui-seg:has(.tui-seg__item:focus-visible) .tui-seg__thumb { box-shadow: var(--shadow-glow); }
+.tui-seg--block { display: flex; width: 100%; }
+.tui-seg--block .tui-seg__item { flex: 1 1 0; width: auto; min-width: 0; }
+.tui-seg--block .tui-seg__thumb { width: calc(100% / var(--tui-n, 2)); }
+
+/* Sheet: a floating panel that rises from the bottom edge. Drag the handle down, tap the scrim, or press Escape to close. */
+@keyframes tui-sheet-in {
+  from { transform: translateY(100%); }
+  to { transform: none; }
+}
+
+@keyframes tui-toast-in {
+  from { opacity: 0; transform: translateY(18px); }
+  to { opacity: 1; transform: none; }
+}
+
+.tui-sheet,
+.tui-toast {
+  font-family: var(--font-mono);
+  font-size: 15px;
+  line-height: 18px;
+  font-weight: 400;
+  font-variant-ligatures: none;
+  font-kerning: none;
+  font-synthesis: none;
+  letter-spacing: 0;
+  -webkit-font-smoothing: antialiased;
+  color: var(--fg);
+}
+
+.tui-sheet *,
+.tui-sheet *::before,
+.tui-sheet *::after,
+.tui-toast *,
+.tui-toast *::before,
+.tui-toast *::after { box-sizing: border-box; }
+
+.tui-sheet {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  background: var(--scrim);
+  box-sizing: border-box;
+  animation: tui-fade-in var(--duration-base) var(--ease-glide) both;
+}
+.tui-sheet--inline { position: absolute; }
+.tui-sheet__panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100% - 54px);
+  margin: 0 3.75px;
+  padding: 0 12.75px calc(18px + env(safe-area-inset-bottom));
+  border: 1.5px solid var(--accent);
+  border-bottom: 0;
+  border-radius: var(--radius-overlay) var(--radius-overlay) 0 0;
+  background: var(--bg);
+  outline: none;
+  animation: tui-sheet-in var(--duration-base) var(--ease-glide) both;
+  transition: transform var(--duration-base) var(--ease-glide);
+}
+.tui-sheet__panel--drag { transition: none; }
+.tui-sheet--closing { animation: tui-fade-in var(--duration-base) var(--ease-glide) reverse both; }
+.tui-sheet--closing .tui-sheet__panel { animation: tui-sheet-in var(--duration-base) var(--ease-glide) reverse both; }
+.tui-sheet__grab { flex: none; touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none; }
+.tui-sheet__panel--drag .tui-sheet__grab { cursor: grabbing; }
+.tui-sheet__handle { display: block; height: 18px; text-align: center; color: var(--fg-faint); }
+.tui-sheet__head { display: flex; height: 18px; margin-bottom: 18px; }
+.tui-sheet__title { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: pre; text-overflow: ellipsis; font-weight: 700; color: var(--accent); }
+.tui-sheet__close {
+  flex: none;
+  min-width: 45px;
+  height: 54px;
+  margin: -18px -9px -18px 0;
+  padding: 18px 9px;
+  text-align: center;
+  color: var(--fg-muted);
+}
+.tui-sheet__close[data-pressed],
+.tui-sheet__close:active:not(.tui-mobile *),
+.tui-sheet__close:focus-visible { color: var(--highlight); }
+.tui-sheet__body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.tui-sheet__actions { flex: none; display: flex; flex-wrap: wrap; gap: 0 9px; margin-top: 18px; }
+.tui-sheet__actions .tui-button { margin-right: 0; }
+
+/* ActionSheet: a Sheet of Cells and a full-width Cancel. */
+.tui-actionsheet .tui-sheet__head { margin-bottom: 0; }
+.tui-actionsheet__desc { margin-bottom: 0; color: var(--fg-muted); white-space: pre-wrap; }
+.tui-actionsheet .tui-cell { padding-left: 0; padding-right: 0; }
+.tui-actionsheet .tui-cell + .tui-cell::before { left: 0; }
+.tui-actionsheet__cancel {
+  display: block;
+  width: 100%;
+  height: 54px;
+  margin-top: 18px;
+  padding: 18px;
+  text-align: center;
+  font-weight: 700;
+  color: var(--fg);
+  background-color: var(--bg-control);
+  transition: background-color var(--duration-instant) linear, color var(--duration-instant) linear, box-shadow var(--duration-base) var(--ease-glide);
+}
+.tui-actionsheet__cancel[data-pressed],
+.tui-actionsheet__cancel:active:not(.tui-mobile *),
+.tui-actionsheet__cancel:focus-visible { background-color: var(--highlight); color: var(--on-highlight); }
+.tui-actionsheet__cancel:focus-visible { box-shadow: var(--shadow-glow); }
+
+/* Toast: a floating panel one row above the TabBar. The frame takes the tone; the mark and the words carry it. */
+.tui-toast {
+  position: fixed;
+  z-index: 110;
+  left: 18px;
+  right: 18px;
+  bottom: calc(env(safe-area-inset-bottom) + var(--tui-toast-rows, 4) * 18px);
+  display: flex;
+  align-items: flex-start;
+  gap: 0 9px;
+  box-sizing: border-box;
+  min-height: 54px;
+  padding: 16.5px 16.5px;
+  border: 1.5px solid var(--tui-toast-frame, var(--border));
+  border-radius: var(--radius-overlay);
+  background: var(--bg);
+  box-shadow: var(--shadow-overlay);
+  animation: tui-toast-in var(--duration-base) var(--ease-glide) both;
+}
+.tui-toast--inline { position: absolute; }
+.tui-toast--closing { animation: tui-toast-in var(--duration-base) var(--ease-glide) reverse both; }
+.tui-toast__mark { flex: none; width: 9px; height: 18px; font-weight: 700; }
+.tui-toast__mark--success { color: var(--success); }
+.tui-toast__mark--error { color: var(--error); }
+.tui-toast__mark--warning { color: var(--warning); }
+.tui-toast__mark--info { color: var(--info); }
+.tui-toast:has(.tui-toast__mark--success) { --tui-toast-frame: var(--success); }
+.tui-toast:has(.tui-toast__mark--error) { --tui-toast-frame: var(--error); }
+.tui-toast:has(.tui-toast__mark--warning) { --tui-toast-frame: var(--warning); }
+.tui-toast:has(.tui-toast__mark--info) { --tui-toast-frame: var(--info); }
+.tui-toast__msg { flex: 1 1 auto; min-width: 0; white-space: pre-wrap; }
+.tui-toast__action {
+  flex: none;
+  min-width: 45px;
+  height: 54px;
+  margin: -18px -9px -18px 0;
+  padding: 18px 9px;
+  text-align: center;
+  white-space: pre;
+  font-weight: 700;
+  color: var(--highlight);
+}
+.tui-toast__action:focus-visible { text-shadow: var(--shadow-glow); }
+
+@media (prefers-reduced-motion: reduce) {
+  .tui-sheet,
+  .tui-sheet *,
+  .tui-toast,
+  .tui-tabbar *,
+  .tui-seg *,
+  .tui-cell,
+  .tui-cell * {
+    animation-duration: 1ms !important;
+    animation-delay: 0ms !important;
+    transition-duration: 1ms !important;
+    transition-delay: 0ms !important;
+  }
+}
+
+/* ------------------------------------------------------------------
+ * Choreography. A scope sets how far things travel, how long they take
+ * and on which curve; the catalog classes below read it. glide is the
+ * default, snap is for moments, terminal redraws at once.
+ * ------------------------------------------------------------------ */
+
+:root,
+[data-motion="glide"] {
+  --tui-m-in: var(--duration-base);
+  --tui-m-out: var(--duration-fast);
+  --tui-m-ease: var(--ease-glide);
+  --tui-m-ease-out: var(--ease-glide);
+  --tui-m-ease-move: var(--ease-glide);
+  --tui-m-dy: 9px;
+  --tui-m-dx: 36px;
+  --tui-m-dx-tab: 9px;
+  --tui-m-stagger: 40ms;
+}
+
+[data-motion="snap"] {
+  --tui-m-in: var(--duration-slow);
+  --tui-m-out: var(--duration-fast);
+  --tui-m-ease: var(--ease-snap);
+  --tui-m-ease-out: var(--ease-glide);
+  --tui-m-ease-move: var(--ease-glide);
+  --tui-m-dy: 18px;
+  --tui-m-dx: 72px;
+  --tui-m-dx-tab: 18px;
+  --tui-m-stagger: 60ms;
+}
+
+[data-motion="terminal"] {
+  --tui-m-in: var(--duration-instant);
+  --tui-m-out: var(--duration-instant);
+  --tui-m-ease: var(--ease-terminal);
+  --tui-m-ease-out: var(--ease-terminal);
+  --tui-m-ease-move: var(--ease-terminal);
+  --tui-m-dy: 0px;
+  --tui-m-dx: 0px;
+  --tui-m-dx-tab: 0px;
+  --tui-m-stagger: var(--duration-type);
+}
+
+.tui-m {
+  animation-duration: var(--tui-m-in);
+  animation-timing-function: var(--tui-m-ease);
+  animation-delay: calc(var(--tui-m-i, 0) * var(--tui-m-stagger));
+  animation-fill-mode: both;
+}
+
+/* Exits: faster than entrances, never staggered. */
+.tui-m-clear,
+.tui-m-lift,
+.tui-m-backspace,
+.tui-m-roll-out,
+.tui-m-fade-out,
+.tui-m-push-out-fwd,
+.tui-m-push-out-back,
+.tui-m-tab-out-fwd,
+.tui-m-tab-out-back {
+  animation-duration: var(--tui-m-out);
+  animation-timing-function: var(--tui-m-ease-out);
+  animation-delay: 0ms;
+}
+
+/* Enter and exit pairs. */
+@keyframes tui-m-print { from { opacity: 0; transform: translateY(var(--tui-m-dy)); } to { opacity: 1; transform: none; } }
+@keyframes tui-m-clear { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(calc(var(--tui-m-dy) / 2)); } }
+@keyframes tui-m-drop { from { opacity: 0; transform: translateY(calc(var(--tui-m-dy) * -1)); } to { opacity: 1; transform: none; } }
+@keyframes tui-m-lift { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(calc(var(--tui-m-dy) / -2)); } }
+@keyframes tui-m-type { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
+@keyframes tui-m-backspace { from { clip-path: inset(0 0 0 0); } to { clip-path: inset(0 100% 0 0); } }
+@keyframes tui-m-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes tui-m-fade-out { from { opacity: 1; } to { opacity: 0; } }
+
+.tui-m-print { animation-name: tui-m-print; }
+.tui-m-clear { animation-name: tui-m-clear; }
+.tui-m-drop { animation-name: tui-m-drop; }
+.tui-m-lift { animation-name: tui-m-lift; }
+.tui-m-fade-in { animation-name: tui-m-fade-in; }
+.tui-m-fade-out { animation-name: tui-m-fade-out; }
+
+/* type and backspace reveal whole columns, one per duration-type, in every scope. */
+.tui-m-type {
+  animation-name: tui-m-type;
+  animation-duration: calc(var(--tui-m-cols, 24) * var(--duration-type));
+  animation-timing-function: steps(var(--tui-m-cols, 24), end);
+}
+.tui-m-backspace {
+  animation-name: tui-m-backspace;
+  animation-duration: calc(var(--tui-m-cols, 24) * var(--duration-type) / 2);
+  animation-timing-function: steps(var(--tui-m-cols, 24), end);
+}
+
+/* Feedback on something already on screen. */
+@keyframes tui-m-flash { from { background-color: var(--bg-control); } to { background-color: transparent; } }
+@keyframes tui-m-shake {
+  0%, 100% { transform: none; }
+  20%, 60% { transform: translateX(-9px); }
+  40%, 80% { transform: translateX(9px); }
+}
+@keyframes tui-m-bell {
+  0%, 50%, 100% { opacity: 1; }
+  25%, 75% { opacity: 0.15; }
+}
+
+.tui-m-flash {
+  animation-name: tui-m-flash;
+  animation-duration: calc(var(--duration-slow) * 3);
+  animation-timing-function: var(--ease-in-out);
+  animation-fill-mode: none;
+}
+.tui-m-shake {
+  animation-name: tui-m-shake;
+  animation-duration: 360ms;
+  animation-timing-function: steps(1, end);
+  animation-fill-mode: none;
+}
+.tui-m-bell {
+  animation-name: tui-m-bell;
+  animation-duration: 480ms;
+  animation-timing-function: steps(1, end);
+  animation-fill-mode: none;
+}
+
+/* Swap: the old label rolls up out of its row while the new one rolls in from below. */
+@keyframes tui-m-roll-in { from { opacity: 0; transform: translateY(100%); } to { opacity: 1; transform: none; } }
+@keyframes tui-m-roll-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(-100%); } }
+.tui-m-roll-in { animation-name: tui-m-roll-in; animation-delay: 0ms; }
+.tui-m-roll-out { animation-name: tui-m-roll-out; }
+.tui-swap { display: inline-grid; vertical-align: top; overflow: hidden; }
+.tui-swap__item { grid-area: 1 / 1; min-width: 0; white-space: pre; }
+
+/* ScreenStack: pushes travel four columns (eight in snap), tabs one (two in snap). */
+@keyframes tui-m-push-in-fwd { from { opacity: 0; transform: translateX(var(--tui-m-dx)); } to { opacity: 1; transform: none; } }
+@keyframes tui-m-push-out-fwd { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateX(calc(var(--tui-m-dx) / -2)); } }
+@keyframes tui-m-push-in-back { from { opacity: 0; transform: translateX(calc(var(--tui-m-dx) / -2)); } to { opacity: 1; transform: none; } }
+@keyframes tui-m-push-out-back { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateX(var(--tui-m-dx)); } }
+@keyframes tui-m-tab-in-fwd { from { opacity: 0; transform: translateX(var(--tui-m-dx-tab)); } to { opacity: 1; transform: none; } }
+@keyframes tui-m-tab-in-back { from { opacity: 0; transform: translateX(calc(var(--tui-m-dx-tab) * -1)); } to { opacity: 1; transform: none; } }
+
+.tui-m-push-in-fwd { animation-name: tui-m-push-in-fwd; animation-delay: 0ms; }
+.tui-m-push-out-fwd { animation-name: tui-m-push-out-fwd; }
+.tui-m-push-in-back { animation-name: tui-m-push-in-back; animation-delay: 0ms; }
+.tui-m-push-out-back { animation-name: tui-m-push-out-back; }
+.tui-m-tab-in-fwd { animation-name: tui-m-tab-in-fwd; animation-delay: 0ms; }
+.tui-m-tab-in-back { animation-name: tui-m-tab-in-back; animation-delay: 0ms; }
+.tui-m-tab-out-fwd,
+.tui-m-tab-out-back { animation-name: tui-m-fade-out; }
+
+.tui-stack { display: grid; overflow-x: clip; }
+.tui-stack__screen { grid-area: 1 / 1; min-width: 0; }
+.tui-stack__screen--out { pointer-events: none; }
+
+/* Plain-HTML stagger: number the children of .tui-m-stagger; the thirteenth on arrive together. */
+.tui-m-stagger > :nth-child(2) { --tui-m-i: 1; }
+.tui-m-stagger > :nth-child(3) { --tui-m-i: 2; }
+.tui-m-stagger > :nth-child(4) { --tui-m-i: 3; }
+.tui-m-stagger > :nth-child(5) { --tui-m-i: 4; }
+.tui-m-stagger > :nth-child(6) { --tui-m-i: 5; }
+.tui-m-stagger > :nth-child(7) { --tui-m-i: 6; }
+.tui-m-stagger > :nth-child(8) { --tui-m-i: 7; }
+.tui-m-stagger > :nth-child(9) { --tui-m-i: 8; }
+.tui-m-stagger > :nth-child(10) { --tui-m-i: 9; }
+.tui-m-stagger > :nth-child(11) { --tui-m-i: 10; }
+.tui-m-stagger > :nth-child(12) { --tui-m-i: 11; }
+.tui-m-stagger > :nth-child(n + 13) { --tui-m-i: 12; }
+
+/* Cells wrapped by Presence or Stagger keep their rule between rows. */
+:where(.tui-cell, .tui-mwrap) + .tui-mwrap > .tui-cell:first-child::before {
+  content: "";
+  position: absolute;
+  top: -0.75px;
+  left: 9px;
+  right: 0;
+  height: 1.5px;
+  background: var(--border);
+  pointer-events: none;
+}
+
+/* Sheets and toasts follow the scope too. */
+.tui-sheet__panel { animation-duration: var(--tui-m-in); animation-timing-function: var(--tui-m-ease); }
+.tui-sheet--closing .tui-sheet__panel { animation-duration: var(--tui-m-out); animation-timing-function: var(--tui-m-ease-out); }
+.tui-sheet--closing { animation-duration: var(--tui-m-out); }
+.tui-toast { animation-duration: var(--tui-m-in); animation-timing-function: var(--tui-m-ease); }
+.tui-toast--closing { animation-duration: var(--tui-m-out); animation-timing-function: var(--tui-m-ease-out); }
+
+/* Skeleton: shade blocks in fg-faint; a six-column band of fg-muted sweeps across every bar together. */
+@keyframes tui-skel-sweep {
+  0% { clip-path: inset(0 100% 0 -54px); }
+  70%, 100% { clip-path: inset(0 calc(100% - 414px) 0 360px); }
+}
+.tui-skel { display: block; }
+.tui-skel__line { display: block; height: 18px; }
+.tui-skel--text .tui-skel__line + .tui-skel__line { margin-top: 0; }
+.tui-skel__bar {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  height: 18px;
+  overflow: hidden;
+  vertical-align: top;
+  white-space: pre;
+  color: var(--fg-faint);
+  user-select: none;
+}
+.tui-skel__bar::after {
+  content: attr(data-fill);
+  position: absolute;
+  inset: 0;
+  color: var(--fg-muted);
+  clip-path: inset(0 100% 0 0);
+  animation: tui-skel-sweep 1800ms var(--ease-in-out) infinite;
+}
+.tui-skel--still .tui-skel__bar::after { animation: none; }
+
+.tui-skel-cell { position: relative; display: flex; align-items: flex-start; gap: 0 9px; min-height: 54px; padding: 18px 9px; }
+.tui-skel-cell--two { min-height: 72px; }
+.tui-skel-cell + .tui-skel-cell::before {
+  content: "";
+  position: absolute;
+  top: -0.75px;
+  left: 9px;
+  right: 0;
+  height: 1.5px;
+  background: var(--border);
+}
+.tui-skel-cell__text { flex: 1 1 auto; min-width: 0; }
+.tui-skel-cell__text .tui-skel__bar { display: block; width: max-content; }
+.tui-skel-cell__icon,
+.tui-skel-cell__value { flex: none; }
+
+.tui-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* EmptyState: a shell waiting for input. Mark, title, one line of help, one action; they print in that order. */
+.tui-empty { display: block; padding: 36px 0; }
+.tui-empty__mark { margin-bottom: 18px; }
+.tui-empty__title { min-height: 18px; font-weight: 700; color: var(--accent); white-space: pre-wrap; }
+.tui-empty__desc { color: var(--fg-muted); white-space: pre-wrap; }
+.tui-empty__action { margin-top: 18px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .tui-m,
+  .tui-stack__screen,
+  .tui-swap__item {
+    animation-duration: 1ms !important;
+    animation-delay: 0ms !important;
+    transition-duration: 1ms !important;
+  }
+  .tui-skel__bar::after { animation: none !important; }
+}
+
+/* ------------------------------------------------------------------
+ * Touch. Inside a MobileScreen: presses show as data-pressed (set after
+ * a short beat and cancelled by a scroll), long presses don't select
+ * text, every one-row control reaches 54px with an invisible ::after,
+ * and rows, sheets, toasts and screens follow the finger.
+ * ------------------------------------------------------------------ */
+
+.tui-mobile :where(.tui-cell--tap, .tui-tabbar__item, .tui-appbar button, .tui-seg__item, .tui-button, .tui-actionsheet__cancel, .tui-swipe, .tui-sheet__grab, .tui-toast, .tui-check, .tui-radio, .tui-switch, .tui-spin__btn, .tui-tab, .tui-list__item, .tui-option) {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.tui-mobile .tui-button[data-pressed] {
+  background-image: linear-gradient(var(--highlight-dim), var(--highlight-dim));
+  background-size: 100% 100%;
+  color: var(--on-highlight);
+}
+.tui-mobile .tui-tab[data-pressed],
+.tui-mobile .tui-seg__item[data-pressed]:not(.tui-seg__item--on),
+.tui-mobile .tui-toast__action[data-pressed] { color: var(--highlight); }
+.tui-mobile :is(.tui-check, .tui-radio, .tui-switch)[data-pressed] :is(.tui-check__label, .tui-radio__label, .tui-switch__label) { color: var(--highlight); }
+
+/* The header sits above the body, and a SegmentedControl in an AppBar reaches only downward,
+   so it never takes the lower third of the back button or the actions. */
+.tui-mobile__header { position: relative; z-index: 1; }
+.tui-appbar__extra .tui-seg__item { margin: 0 0 -36px; padding: 0 0 36px; }
+
+/* Scroll areas pad by a row, so a control's reach is never clipped at their edges. */
+.tui-sheet__panel { padding-bottom: env(safe-area-inset-bottom); }
+.tui-sheet__head { margin-bottom: 0; }
+.tui-sheet__grab { position: relative; z-index: 1; }
+.tui-sheet__body { padding: 18px 0; }
+.tui-sheet__actions { margin-top: 0; padding-bottom: 18px; }
+.tui-actionsheet .tui-sheet__body { padding-top: 0; }
+
+/* Text fields: the input reaches a row above and below; the text stays on its row. */
+.tui-mobile .tui-input__field { position: relative; height: 54px; margin: -18px 0; padding: 18px 0; }
+
+/* One-row desktop controls inside a MobileScreen keep their look and gain a 54px reach. */
+.tui-mobile :is(.tui-check, .tui-radio, .tui-switch, .tui-spin__btn, .tui-cal__nav, .tui-combo__button, .tui-help__toggle) { position: relative; }
+.tui-mobile :is(.tui-check, .tui-radio, .tui-switch, .tui-combo__button, .tui-help__toggle)::after,
+.tui-mobile .tui-slider__track::after {
+  content: "";
+  position: absolute;
+  inset: -18px 0;
+}
+.tui-mobile :is(.tui-spin__btn, .tui-cal__nav)::after {
+  content: "";
+  position: absolute;
+  inset: -18px -13.5px;
+}
+.tui-mobile .tui-cal__day::after { content: ""; position: absolute; inset: 0 -4.5px; }
+.tui-mobile .tui-list__item::after { content: ""; position: absolute; inset: -9px 0; }
+.tui-mobile .tui-radios:not(.tui-radios--horizontal) { gap: 36px 0; }
+.tui-mobile .tui-scroll__thumb::after { content: ""; position: absolute; inset: 0 -18px; }
+.tui-mobile :is(.tui-scroll__track, .tui-scroll__thumb) { touch-action: none; }
+.tui-mobile .tui-split--horizontal > .tui-split__handle::after { content: ""; position: absolute; inset: 0 -18px; }
+.tui-mobile .tui-split--vertical > .tui-split__handle::after { content: ""; position: absolute; inset: -18px 0; }
+
+/* MobileScreen body: vertical scroll and pinch zoom stay the browser's; sideways drags are ours. */
+.tui-mobile__body { position: relative; touch-action: pan-y pinch-zoom; }
+.tui-mobile__content { transition: transform var(--duration-base) var(--ease-glide); }
+.tui-mobile__content--drag { transition: none; }
+
+/* Pull to refresh: words first, then a Spinner while it works. */
+.tui-ptr {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  white-space: pre;
+  color: var(--fg-muted);
+  pointer-events: none;
+}
+.tui-ptr--ready { color: var(--highlight); }
+
+/* The outgoing screen of an edge-swipe back starts where the finger let go. */
+@keyframes tui-m-push-out-back {
+  from { opacity: 1; transform: translateX(var(--tui-m-from, 0px)); }
+  to { opacity: 0; transform: translateX(calc(var(--tui-m-from, 0px) + var(--tui-m-dx))); }
+}
+
+/* Swipe actions behind a Cell. */
+.tui-swipe { position: relative; overflow: hidden; touch-action: pan-y pinch-zoom; }
+.tui-swipe__actions { position: absolute; top: 0; right: 0; bottom: 0; display: flex; }
+.tui-swipe__action {
+  flex: none;
+  height: 100%;
+  margin: 0;
+  padding: 18px 18px;
+  border: 0;
+  border-radius: 0;
+  font: inherit;
+  font-weight: 700;
+  text-align: center;
+  white-space: pre;
+  color: var(--fg);
+  background: var(--bg-control);
+  cursor: pointer;
+}
+.tui-swipe__action--error { color: var(--bg); background: var(--error); }
+.tui-swipe__action--accent { color: var(--selection-fg); background: var(--selection-bg); }
+.tui-swipe__action:focus-visible { outline: none; box-shadow: inset 0 0 0 3px var(--highlight); }
+.tui-swipe__action[data-pressed] { color: var(--on-highlight); background: var(--highlight); }
+.tui-swipe__row { position: relative; z-index: 1; background-color: var(--tui-box-bg, var(--bg)); transition: transform var(--duration-base) var(--ease-glide), background-color var(--duration-instant) linear; }
+.tui-swipe--drag > .tui-swipe__row { transition: none; }
+.tui-swipe__row.tui-cell--tap[data-pressed] { background-color: var(--bg-raised); }
+
+/* Rules between rows hold when a row sits in a swipe wrapper. */
+:where(.tui-cell, .tui-mwrap, .tui-swipe) + .tui-swipe > .tui-cell::before,
+:where(.tui-cell, .tui-mwrap, .tui-swipe) + .tui-mwrap > .tui-swipe:first-child > .tui-cell::before,
+.tui-swipe + .tui-cell::before,
+.tui-swipe + .tui-mwrap > .tui-cell:first-child::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 9px;
+  right: 0;
+  height: 1.5px;
+  background: var(--border);
+  pointer-events: none;
+}
+
+/* Toasts follow a sideways drag and leave the way they were flung. */
+.tui-toast { touch-action: pan-y pinch-zoom; }
+.tui-toast--drag { animation: none; transition: none; }
+.tui-toast--flung { animation: none; transition: transform var(--tui-m-out) var(--ease-glide), opacity var(--tui-m-out) linear; }
+
+@media (prefers-reduced-motion: reduce) {
+  .tui-mobile__content,
+  .tui-swipe__row,
+  .tui-toast--flung { transition-duration: 1ms !important; }
+}
+
+/* ------------------------------------------------------------------
+ * Touch-sized lists and calendar. Positions read --tui-row (option and
+ * popup rows) and --tui-cal-col / --tui-cal-row (calendar cells); left
+ * unset they fall back to the desktop 18px and 27px. In a MobileScreen
+ * rows are three rows tall with the text on the middle row, and days
+ * are five columns by three rows.
+ * ------------------------------------------------------------------ */
+
+.tui-cal__weekdays { display: flex; }
+.tui-cal__wd { flex: none; width: var(--tui-cal-col, 27px); }
+.tui-cal__wd:last-child { width: auto; }
+
+.tui-mobile .tui-options { --tui-row: 54px; }
+.tui-mobile .tui-option { height: 54px; padding: 18px 0; }
+.tui-mobile .tui-selector { top: 18px; }
+
+.tui-mobile .tui-popup__rows { --tui-row: 54px; }
+.tui-mobile .tui-popup__item { height: 54px; padding: 18px 9px; }
+.tui-mobile .tui-popup__bar { top: 18px; }
+.tui-mobile .tui-combo__popup .tui-popup__rows { max-height: 270px; overflow-y: auto; overscroll-behavior: contain; }
+
+.tui-mobile .tui-cal {
+  --tui-cal-col: 45px;
+  --tui-cal-row: 54px;
+  --tui-cal-cx: 4.5px;
+  --tui-cal-cy: 18px;
+  width: 315px;
+  padding: 0;
+}
+.tui-mobile .tui-cal__head { margin: 18px 0; }
+.tui-mobile .tui-cal__title { flex: 1 1 auto; text-align: center; }
+.tui-mobile .tui-cal__nav { width: 45px; height: 54px; margin: -18px 0; padding: 18px; }
+.tui-mobile .tui-cal__nav::after { content: none; }
+.tui-mobile .tui-cal__wd { padding-left: 13.5px; }
+.tui-mobile .tui-cal__grid { height: 324px; }
+.tui-mobile .tui-cal__day { width: 45px; height: 54px; padding: 18px 13.5px; }
+.tui-mobile .tui-cal__day::after { content: none; }
+.tui-mobile .tui-cal__cursor { width: 36px; }
+
+/* ------------------------------------------------------------------
+ * Pickers. A wheel shows five rows of three (54px each); the middle
+ * one sits on a bg-raised band and is the value. Rows further out fade
+ * to fg-muted, then fg-faint. Columns scroll and snap natively.
+ * ------------------------------------------------------------------ */
+
+.tui-picker {
+  --tui-picker-rows: 5;
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  gap: 0 18px;
+  height: calc(var(--tui-picker-rows) * 54px);
+}
+.tui-picker__band {
+  position: absolute;
+  z-index: -1;
+  left: 0;
+  right: 0;
+  top: calc((var(--tui-picker-rows) - 1) / 2 * 54px);
+  height: 54px;
+  background: var(--bg-raised);
+  transition: box-shadow var(--duration-base) var(--ease-glide);
+  pointer-events: none;
+}
+.tui-picker:has(.tui-picker__col:focus-visible) .tui-picker__band { box-shadow: inset 3px 0 0 var(--accent); }
+.tui-picker__col {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 100%;
+  padding: calc((var(--tui-picker-rows) - 1) / 2 * 54px) 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-snap-type: y mandatory;
+  scrollbar-width: none;
+  outline: none;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+}
+.tui-picker__col::-webkit-scrollbar { display: none; }
+.tui-picker__item {
+  height: 54px;
+  padding: 18px 9px;
+  overflow: hidden;
+  white-space: pre;
+  text-overflow: ellipsis;
+  text-align: center;
+  scroll-snap-align: center;
+  cursor: pointer;
+  color: var(--fg-faint);
+  -webkit-user-select: none;
+  user-select: none;
+  transition: color var(--duration-fast) linear;
+}
+.tui-picker__col--start .tui-picker__item { text-align: left; transform-origin: left center; }
+.tui-picker__col--end .tui-picker__item { text-align: right; transform-origin: right center; }
+.tui-picker__item[data-d="1"] { color: var(--fg-muted); }
+.tui-picker__item[data-d="0"] { color: var(--fg); font-weight: 700; }
+.tui-picker__col:focus-visible .tui-picker__item[data-d="0"] { color: var(--highlight); }
+
+/* ActionSheet rows: a tile for the icon, a description where it helps, ✓ for toggles, › for a submenu. */
+.tui-cell--tile .tui-cell__icon {
+  width: 27px;
+  text-align: center;
+  color: var(--fg);
+  background: var(--bg-control);
+}
+.tui-cell--tile.tui-cell--error .tui-cell__icon { color: var(--error); }
+.tui-actionsheet .tui-cell__check { color: var(--success); }
+.tui-actionsheet__divider { position: relative; height: 18px; }
+.tui-actionsheet__divider::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 8.25px;
+  height: 1.5px;
+  background: var(--border);
+}
+.tui-actionsheet__back .tui-cell__title { color: var(--fg-muted); }
+.tui-actionsheet__back .tui-cell__icon { color: var(--highlight); }
+.tui-actionsheet .tui-stack { overflow-x: clip; }
+
+/* ------------------------------------------------------------------
+ * Type scale in whole cells, after kitty's text sizing protocol
+ * (OSC 66). Size n draws the font n times larger in a block of
+ * n x n cells per character: 2 is 30px text, 18px wide, on 36px.
+ * Fine is a 4/5 scale inside one row (12px, 7.2px a character); its
+ * run rounds up to whole columns and sits on the body baseline.
+ * Text never changes size while it moves.
+ * ------------------------------------------------------------------ */
+
+.tui-size-2,
+.tui-size-3,
+.tui-size-4,
+.tui-size-5,
+.tui-size-6,
+.tui-size-7,
+.tui-size-fine {
+  display: inline-block;
+  vertical-align: top;
+  white-space: pre;
+}
+.tui-line:is(.tui-size-2, .tui-size-3, .tui-size-4, .tui-size-5, .tui-size-6, .tui-size-7, .tui-size-fine) { display: block; }
+.tui-size-2 { font-size: 30px; line-height: 36px; }
+.tui-size-3 { font-size: 45px; line-height: 54px; }
+.tui-size-4 { font-size: 60px; line-height: 72px; }
+.tui-size-5 { font-size: 75px; line-height: 90px; }
+.tui-size-6 { font-size: 90px; line-height: 108px; }
+.tui-size-7 { font-size: 105px; line-height: 126px; }
+.tui-size-fine { font-size: 12px; line-height: 18px; }
+span.tui-size-fine { position: relative; top: 1px; }
+
+/* ------------------------------------------------------------------
+ * Chooser. Rows sit in whole cells at rest; while the cursor travels
+ * the bar glides and rows take their depth (fisheye or drum) as a
+ * transform. Inside a MobileScreen rows are 54px with text on the
+ * middle row.
+ * ------------------------------------------------------------------ */
+
+.tui-chooser {
+  --tui-chooser-row: 18px;
+  position: relative;
+  overflow: hidden;
+  outline: none;
+  touch-action: none;
+  cursor: grab;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.tui-chooser:active { cursor: grabbing; }
+.tui-chooser__bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--tui-chooser-row);
+  background: var(--bg-raised);
+  pointer-events: none;
+}
+.tui-chooser:focus-visible .tui-chooser__bar { box-shadow: inset 3px 0 0 var(--accent); }
+.tui-chooser__row {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: var(--tui-chooser-row);
+  padding: calc((var(--tui-chooser-row) - 18px) / 2) 9px;
+  overflow: hidden;
+  white-space: pre;
+  text-overflow: ellipsis;
+  color: var(--fg-muted);
+  transform-origin: 9px 50%;
+}
+.tui-chooser--fisheye .tui-chooser__row,
+.tui-chooser--drum .tui-chooser__row { will-change: transform; }
+.tui-chooser--fisheye .tui-chooser__row { transform-origin: 9px 0; }
+.tui-chooser__row--current { color: var(--highlight); font-weight: 700; }
+.tui-chooser__row--disabled { color: var(--fg-faint); }
+.tui-chooser__hint { color: var(--fg-muted); font-weight: 400; }
+
+/* ==================================================================
+ * Added: icons, keys, data, code, markdown, commands, dev tools, and
+ * the Phosphor theme. Everything still sits on 9 x 18 px cells.
+ * ================================================================== */
+
+/* Icons are characters from TUI Symbols; they take one cell and a tone. */
+.tui-icon { font-style: normal; }
+
+.tui-kbd { white-space: pre; }
+.tui-kbd__key {
+  font: inherit;
+  display: inline-block;
+  padding: 0 9px;
+  background: var(--bg-control);
+  color: var(--fg);
+}
+.tui-kbd__plus { color: var(--fg-muted); }
+
+/* Charts draw in once, left to right; bars rise from the axis. */
+@keyframes tui-draw-x {
+  from { clip-path: inset(0 100% 0 0); }
+  to { clip-path: inset(0 0 0 0); }
+}
+@keyframes tui-draw-up {
+  from { clip-path: inset(100% 0 0 0); }
+  to { clip-path: inset(0 0 0 0); }
+}
+.tui-chart--reveal { animation: tui-draw-x var(--duration-slow) var(--ease-in-out) both; }
+.tui-chart--reveal-up > div:first-child { animation: tui-draw-up var(--duration-slow) var(--ease-glide) both; }
+
+.tui-spark { display: inline-block; vertical-align: top; height: 18px; white-space: pre; overflow: hidden; }
+
+.tui-bars__row { white-space: pre; }
+.tui-bars__label { color: var(--fg); }
+.tui-bars__bar { display: inline-block; vertical-align: top; height: 18px; overflow: hidden; clip-path: inset(2px 0 2px 0); }
+.tui-bars__value { color: var(--fg-muted); }
+.tui-bars--vertical .tui-line { white-space: pre; height: 18px; overflow: hidden; }
+
+.tui-linechart { white-space: pre; }
+.tui-linechart__axis { color: var(--fg-muted); }
+.tui-linechart__plot { position: relative; display: inline-block; vertical-align: top; height: 18px; }
+.tui-linechart__layer { position: absolute; left: 0; top: 0; white-space: pre; }
+.tui-chart__legend { color: var(--fg); }
+.tui-chart__key + .tui-chart__key { margin-left: 18px; }
+
+.tui-heat { white-space: pre; }
+.tui-heat__cell { display: inline-block; vertical-align: top; height: 18px; overflow: hidden; clip-path: inset(1.5px 1.5px 1.5px 0); }
+
+.tui-gauge { white-space: pre; height: 18px; }
+.tui-gauge__fill, .tui-gauge__rest { display: inline-block; vertical-align: top; height: 18px; overflow: hidden; clip-path: inset(2px 0 2px 0); }
+.tui-gauge__cap { color: var(--border); }
+.tui-gauge__rest { color: var(--fg-faint); }
+.tui-gauge__fill { transition: color var(--duration-base) var(--ease-glide); }
+
+.tui-stat__value { display: flex; align-items: flex-end; white-space: pre; }
+.tui-stat__number { font-variant-numeric: tabular-nums; }
+
+/* Code: colours are the theme's tones, so they pass in every theme. */
+.tui-syn-kw { color: var(--highlight); }
+.tui-syn-str { color: var(--success); }
+.tui-syn-num { color: var(--warning); }
+.tui-syn-fn { color: var(--info); }
+.tui-syn-type { color: var(--accent); }
+.tui-syn-prop { color: var(--info); }
+.tui-syn-com { color: var(--fg-muted); font-style: italic; }
+.tui-syn-pun { color: var(--fg-muted); }
+
+.tui-code__scroll { overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
+.tui-code__scroll:focus-visible { outline: 1.5px solid var(--accent); outline-offset: 0; }
+.tui-code__pre { margin: 0; font: inherit; white-space: pre; }
+.tui-code__pre code { font: inherit; }
+.tui-code__line { display: block; min-height: 18px; width: max-content; min-width: 100%; }
+.tui-code__line--hl { background: var(--bg-raised); }
+.tui-code__line--hl .tui-syn-com,
+.tui-code__line--hl .tui-syn-pun,
+.tui-code__line--hl .tui-syn-type,
+.tui-code__line--hl .tui-syn-fn,
+.tui-code__line--hl .tui-syn-prop { color: var(--fg); }
+.tui-code__gutter { color: var(--fg-muted); user-select: none; }
+.tui-code__gutter--on { color: var(--fg); }
+
+.tui-diff__body { width: max-content; min-width: 100%; }
+.tui-diff__row { display: block; min-height: 18px; white-space: pre; }
+.tui-diff__line--add { background: color-mix(in srgb, var(--success) 6%, transparent); }
+.tui-diff__line--del { background: color-mix(in srgb, var(--error) 6%, transparent); }
+.tui-diff__line--add .tui-syn-com, .tui-diff__line--add .tui-syn-pun,
+.tui-diff__line--del .tui-syn-com, .tui-diff__line--del .tui-syn-pun,
+.tui-diff__line--add .tui-syn-type, .tui-diff__line--del .tui-syn-type { color: var(--fg); }
+.tui-diff__num { color: var(--fg-muted); user-select: none; }
+.tui-diff__line--add .tui-diff__num, .tui-diff__line--del .tui-diff__num { color: var(--fg); }
+.tui-diff__mark { font-weight: 700; user-select: none; }
+.tui-diff__side { display: inline-block; vertical-align: top; overflow: hidden; white-space: pre; min-height: 18px; }
+.tui-diff__split { color: var(--border); }
+
+/* Log: output prints line by line; the tail follows unless you scroll up. */
+.tui-log { position: relative; }
+.tui-log__scroll { height: 100%; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
+.tui-log__scroll:focus-visible { outline: 1.5px solid var(--accent); outline-offset: 0; }
+.tui-log__line { display: block; min-height: 18px; white-space: pre; }
+.tui-log__line--wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
+.tui-log__line--new { animation: tui-fade-in var(--duration-fast) var(--ease-terminal) both; }
+.tui-log__num { color: var(--fg-muted); user-select: none; }
+.tui-match { background: var(--selection-bg); color: var(--selection-fg); }
+.tui-log__jump {
+  position: absolute;
+  right: 18px;
+  bottom: 0;
+  height: 18px;
+  padding: 0 9px;
+  border: 0;
+  font: inherit;
+  background: var(--highlight);
+  color: var(--on-highlight);
+  cursor: pointer;
+  animation: tui-pop var(--duration-base) var(--ease-snap) both;
+}
+
+/* Markdown, Glamour-style. */
+.tui-md { white-space: normal; overflow-wrap: break-word; }
+.tui-md p, .tui-md ul { margin: 0; padding: 0; }
+.tui-md__p { white-space: normal; }
+.tui-md__h1 { min-height: 18px; }
+.tui-md__h1-run { background: var(--badge-bg); color: var(--badge-fg); font-weight: 700; white-space: pre-wrap; }
+.tui-md__h { font-weight: 700; color: var(--accent); }
+.tui-md__h4, .tui-md__h5, .tui-md__h6 { color: var(--fg); }
+.tui-md__code { font: inherit; color: var(--highlight); background: var(--bg-raised); white-space: pre; }
+.tui-md__link { color: var(--info); text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1.5px; }
+.tui-md__strike { color: var(--fg-muted); text-decoration: line-through; }
+.tui-md__quote {
+  margin: 0;
+  padding: 0 0 0 18px;
+  color: var(--fg-muted);
+  background: linear-gradient(var(--border), var(--border)) no-repeat 3.75px 0 / 1.5px 100%;
+}
+.tui-md__list { list-style: none; }
+.tui-md__li { display: block; }
+.tui-md__bullet { color: var(--fg-muted); white-space: pre; }
+.tui-md__hr { color: var(--border); white-space: pre; overflow: hidden; }
+.tui-md__codeblock { padding-left: 18px; }
+.tui-md__table { white-space: pre; }
+
+/* BlockText: a shadow one column right and one row down, like shadow-overlay. */
+.tui-blocktext { position: relative; display: inline-block; white-space: pre; }
+.tui-blocktext__face { position: relative; }
+.tui-blocktext__shadow { position: absolute; left: 9px; top: 9px; }
+.tui-blocktext--scale-2 .tui-blocktext__shadow { left: 18px; top: 18px; }
+.tui-blocktext--shadow { padding: 0 9px 18px 0; }
+.tui-blocktext--scale-2.tui-blocktext--shadow { padding: 0 18px 18px 0; }
+.tui-blocktext--reveal .tui-blocktext__face { animation: tui-draw-x var(--duration-slow) var(--ease-in-out) both; }
+.tui-blocktext--reveal .tui-blocktext__shadow { animation: tui-draw-x var(--duration-slow) var(--ease-in-out) 80ms both; }
+
+/* CommandPalette. */
+.tui-palette {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 72px;
+  background: var(--scrim);
+  font-family: var(--font-mono);
+  font-size: 15px;
+  line-height: 18px;
+  font-variant-ligatures: none;
+  color: var(--fg);
+  animation: tui-fade-in var(--duration-fast) var(--ease-glide) both;
+}
+.tui-palette *, .tui-palette *::before, .tui-palette *::after { box-sizing: border-box; }
+.tui-palette--inline { position: static; display: block; padding: 0; background: none; animation: none; }
+.tui-palette__panel { animation: tui-pop var(--duration-base) var(--ease-glide) both; }
+.tui-palette__prompt { display: flex; height: 18px; white-space: pre; }
+.tui-palette__input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  caret-color: var(--success);
+}
+.tui-palette__input::placeholder { color: var(--fg-faint); }
+.tui-palette__count { color: var(--fg-muted); padding-left: 9px; }
+.tui-palette__rule { height: 18px; background: linear-gradient(var(--border), var(--border)) no-repeat 0 8.25px / 100% 1.5px; }
+.tui-palette__list { position: relative; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
+.tui-palette__bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 18px;
+  background: var(--bg-raised);
+  transition: transform var(--duration-fast) var(--ease-snap);
+}
+.tui-palette__item { position: relative; display: flex; height: 18px; white-space: pre; cursor: default; }
+.tui-palette__sel { color: var(--highlight); }
+.tui-palette__item--cursor .tui-palette__label { color: var(--fg); }
+.tui-palette__hit { color: var(--highlight); font-weight: 700; }
+.tui-palette__group { color: var(--fg-muted); }
+.tui-palette__item--cursor .tui-palette__group { color: var(--fg); }
+.tui-palette__shortcut { margin-left: auto; padding-left: 9px; }
+.tui-palette__item--cursor .tui-kbd__key { background: var(--bg); }
+
+/* WhichKey. */
+.tui-whichkey { white-space: pre; }
+.tui-whichkey__grid { display: grid; }
+.tui-whichkey__item { overflow: hidden; white-space: pre; min-height: 18px; }
+.tui-whichkey__key { color: var(--highlight); font-weight: 700; }
+.tui-whichkey--idle { color: var(--fg-muted); }
+
+/* GridLint: the cell grid drawn faintly; anything off it is outlined. */
+.tui-gridlint { position: relative; }
+.tui-gridlint__content { position: relative; }
+.tui-gridlint--on .tui-gridlint__content::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    repeating-linear-gradient(to right, color-mix(in srgb, var(--fg-faint) 45%, transparent) 0 1px, transparent 1px 9px),
+    repeating-linear-gradient(to bottom, color-mix(in srgb, var(--fg-faint) 70%, transparent) 0 1px, transparent 1px 18px);
+}
+.tui-gridlint__layer { position: absolute; inset: 0; pointer-events: none; }
+.tui-gridlint__hit {
+  position: absolute;
+  outline: 1.5px dashed var(--error);
+  background: color-mix(in srgb, var(--error) 14%, transparent);
+}
+.tui-gridlint__badge {
+  position: absolute;
+  top: 0;
+  right: 0;
+  height: 18px;
+  padding: 0 9px;
+  border: 0;
+  font: inherit;
+  font-family: var(--font-mono);
+  font-size: 15px;
+  line-height: 18px;
+  cursor: pointer;
+  background: var(--bg-control);
+  color: var(--fg);
+}
+.tui-gridlint__badge--off { background: var(--error); color: var(--bg); }
+
+@media (prefers-reduced-motion: reduce) {
+  .tui-chart--reveal,
+  .tui-chart--reveal-up > div:first-child,
+  .tui-blocktext--reveal .tui-blocktext__face,
+  .tui-blocktext--reveal .tui-blocktext__shadow,
+  .tui-log__line--new,
+  .tui-log__jump,
+  .tui-palette,
+  .tui-palette__panel { animation: none; }
+  .tui-palette__bar,
+  .tui-gauge__fill { transition: none; }
+}
+
+/* Phosphor: a P1 green CRT. Text blooms a little, the way a phosphor does. */
+[data-theme="phosphor"] :is(.tui-screen, .tui-dialog, .tui-desktop, .tui-palette) {
+  text-shadow: 0 0 3px color-mix(in srgb, currentColor 40%, transparent);
+}

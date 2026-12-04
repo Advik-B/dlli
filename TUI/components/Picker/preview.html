@@ -1,0 +1,41 @@
+<!-- @dsCard group="Mobile" height=380 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Picker — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+  function range(a, b, step) { var o = []; for (var i = a; i <= b; i += step) o.push({ label: (i < 10 ? '0' : '') + i, value: i }); return o; }
+  var hours = range(0, 23, 1), minutes = range(0, 55, 5);
+  var places = ['Home', 'Work', 'Family', 'Sport', 'Travel', 'Errands'].map(function (p) { return { label: p, value: p }; });
+  function two(n) { return (n < 10 ? '0' : '') + n; }
+  function Demo() {
+    var hh = React.useState(7), mm = React.useState(30), place = React.useState('Work');
+    return h('div', { className: 'tui-screen tui-mobile', style: { height: 'auto', padding: '18px', overflow: 'visible' } },
+      h('div', { className: 'tui-row', style: { flexWrap: 'wrap', gap: '18px 54px' } },
+        h('div', { style: { width: 324 } },
+          h(T.Text, { block: true, bold: true, tone: 'accent' }, 'Two columns'),
+          h('div', { style: { height: 18 } }),
+          h(T.Picker, { label: 'Alarm', columns: [
+            { label: 'Hour', options: hours, value: hh[0], onChange: hh[1] },
+            { label: 'Minute', options: minutes, value: mm[0], onChange: mm[1] }
+          ] }),
+          h('div', { style: { height: 18 } }),
+          h(T.Text, { block: true }, h(T.Text, { tone: 'muted' }, 'alarm at '), two(hh[0]) + ':' + two(mm[0]))
+        ),
+        h('div', { style: { width: 324 } },
+          h(T.Text, { block: true, bold: true, tone: 'accent' }, 'One column'),
+          h('div', { style: { height: 18 } }),
+          h(T.Picker, { label: 'Place', options: places, value: place[0], onChange: place[1] }),
+          h('div', { style: { height: 18 } }),
+          h(T.Text, { block: true, tone: 'muted' }, 'Scroll, flick or tap a row.'),
+          h(T.Text, { block: true, tone: 'muted' }, '↑/k ↓/j step • pgup/pgdn jump five')
+        )
+      )
+    );
+  }
+  ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

@@ -1,0 +1,50 @@
+<!-- @dsCard group="Collections" height=720 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Chooser — preview</title>
+<style>
+  .ch-opt { cursor: pointer; }
+  .ch-opt[aria-pressed="true"] { color: var(--highlight); }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+  var ITEMS = ['main.go', 'go.mod', 'go.sum', 'README.md', 'Makefile', 'LICENSE', '.gitignore', 'cmd/', 'internal/', 'pkg/', 'docs/', 'scripts/', 'testdata/', 'vendor/', 'build/', 'deploy/', 'api/', 'web/', 'assets/', 'config/', 'migrations/', 'tools/', 'examples/', 'CHANGELOG.md'];
+  var DEPTHS = [
+    ['fisheye', 'A  fisheye', 'see as many as possible'],
+    ['drum', 'B  drum', 'a few options, centred'],
+    ['flat', 'C  flat', 'no motion; reduced motion']
+  ];
+  function Opt(p) {
+    return h('span', { className: 'ch-opt', role: 'button', tabIndex: 0, 'aria-pressed': p.on, onClick: p.onClick, onKeyDown: function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); p.onClick(); } } }, (p.on ? '(●) ' : '( ) ') + p.label);
+  }
+  function Column(p) {
+    var v = React.useState('Makefile');
+    return h('div', { style: { width: 207 } },
+      h(T.Text, { block: true, bold: true, tone: 'accent' }, p.title),
+      h(T.Text, { block: true, tone: 'muted' }, p.note),
+      h('div', { style: { height: 18 } }),
+      h(T.Chooser, { label: p.title, items: ITEMS, depth: p.depth, strength: p.strength, value: v[0], onChange: function (x) { v[1](x); }, cols: 23 }),
+      h('div', { style: { height: 18 } }),
+      h(T.Text, { block: true }, h(T.Text, { tone: 'muted' }, 'on '), v[0])
+    );
+  }
+  function Demo() {
+    var touch = React.useState(false), k = React.useState('medium');
+    var lists = h('div', { className: 'tui-row', style: { flexWrap: 'wrap', gap: '18px 45px' } },
+      DEPTHS.map(function (d) { return h(Column, { key: d[0] + touch[0], depth: d[0], title: d[1], note: d[2], strength: k[0] }); }));
+    return h(T.Screen, null,
+      h(T.Text, { block: true }, h(T.Text, { tone: 'muted' }, 'rows      '), h(Opt, { on: !touch[0], label: 'desktop (18px)', onClick: function () { touch[1](false); } }), '   ', h(Opt, { on: touch[0], label: 'in a MobileScreen (54px)', onClick: function () { touch[1](true); } })),
+      h(T.Text, { block: true }, h(T.Text, { tone: 'muted' }, 'strength  '), ['subtle', 'medium', 'strong'].map(function (s, i) { return h(React.Fragment, { key: s }, i ? '   ' : '', h(Opt, { on: k[0] === s, label: s, onClick: function () { k[1](s); } })); })),
+      h('div', { style: { height: 36 } }),
+      touch[0] ? h('div', { className: 'tui-mobile', style: { background: 'transparent' } }, lists) : lists,
+      h('div', { style: { height: 18 } }),
+      h(T.Text, { block: true, tone: 'muted' }, 'click a list, then ↑/k ↓/j move • pgup/pgdn jump five • or scroll, drag, tap a row')
+    );
+  }
+  ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

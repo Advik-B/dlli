@@ -1,0 +1,43 @@
+<!-- @dsCard group="Collections" height=330 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Table — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+  var still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // Cycles a demo until the person touches the preview; then returns null and the components take over.
+  function useCycle(n, ms) {
+    var s = React.useState(0);
+    var stopped = React.useState(false);
+    React.useEffect(function () {
+      if (still || stopped[0]) return undefined;
+      var id = setInterval(function () { s[1](function (i) { return (i + 1) % n; }); }, ms);
+      function stop() { stopped[1](true); }
+      document.addEventListener('pointerdown', stop, true);
+      document.addEventListener('keydown', stop, true);
+      return function () {
+        clearInterval(id);
+        document.removeEventListener('pointerdown', stop, true);
+        document.removeEventListener('keydown', stop, true);
+      };
+    }, [n, ms, stopped[0]]);
+    return still || stopped[0] ? null : s[0];
+  }
+  var cols = [{ title: 'Rank', width: 4 }, { title: 'City', width: 10 }, { title: 'Country', width: 10 }, { title: 'Population', width: 10, align: 'right' }];
+  var rows = [['1', 'Tokyo', 'Japan', '37,274,000'], ['2', 'Delhi', 'India', '32,065,760'], ['3', 'Shanghai', 'China', '28,516,904'], ['4', 'Dhaka', 'Bangladesh', '22,478,116']];
+  var langCols = [{ title: 'LANGUAGE', width: 12 }, { title: 'FORMAL', width: 12 }, { title: 'INFORMAL', width: 12 }];
+  var langRows = [['Chinese', 'Nǐn hǎo', 'Nǐ hǎo'], ['French', 'Bonjour', 'Salut'], ['Japanese', 'Konnichiwa', 'Yā'], ['Spanish', 'Hola', '¿Qué tal?']];
+  function Demo() {
+    var i = useCycle(4, 900);
+    return h(T.Screen, { pad: [1, 1] },
+      h(T.Box, { padX: 0 }, h(T.Table, { columns: cols, rows: rows, selectable: true, hoverSelect: true, selected: i === null ? undefined : i })),
+      h('div', { style: { height: 18 } }),
+      h(T.Table, { variant: 'grid', columns: langCols, rows: langRows })
+    );
+  }
+  ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

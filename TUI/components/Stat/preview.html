@@ -1,0 +1,40 @@
+<!-- @dsCard group="Data" height=200 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Stat — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+  var still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // Cycles a demo until the person touches the preview; then returns null and the components take over.
+  function useCycle(n, ms) {
+    var s = React.useState(0);
+    var stopped = React.useState(false);
+    React.useEffect(function () {
+      if (still || stopped[0]) return undefined;
+      var id = setInterval(function () { s[1](function (i) { return (i + 1) % n; }); }, ms);
+      function stop() { stopped[1](true); }
+      document.addEventListener('pointerdown', stop, true);
+      document.addEventListener('keydown', stop, true);
+      return function () {
+        clearInterval(id);
+        document.removeEventListener('pointerdown', stop, true);
+        document.removeEventListener('keydown', stop, true);
+      };
+    }, [n, ms, stopped[0]]);
+    return still || stopped[0] ? null : s[0];
+  }
+
+  function Demo() {
+    var i = useCycle(3, 2200);
+    var deploys = i === null ? 1284 : [1236, 1261, 1284][i];
+    return h(T.Screen, null,
+      h('div', { className: 'tui-row tui-gap-col-4' },
+        h(T.Stat, { label: 'Deploys this month', value: deploys, delta: 48, caption: 'vs last month', trend: [3, 5, 4, 6, 8, 7, 9, 12, 10, 14, 13, 16], trendCols: 12 }),
+        h(T.Stat, { label: 'p99 latency', value: 212, unit: 'ms', size: 3, delta: 31, deltaUnit: ' ms', goodWhen: 'down', caption: 'since 09:00' })));
+  }
+  ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

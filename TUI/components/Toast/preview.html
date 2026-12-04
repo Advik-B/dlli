@@ -1,0 +1,30 @@
+<!-- @dsCard group="Mobile" height=340 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Toast — preview</title></head>
+<body>
+<div id="root" style="padding: 9px 18px 27px"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+  var kinds = [
+    { tone: 'success', message: 'saved 3 files', action: 'undo' },
+    { tone: 'error', message: 'push failed: no network', action: 'retry' },
+    { tone: 'info', message: 'new version available', action: 'reload' }
+  ];
+  function Demo() {
+    var i = React.useState(0), open = React.useState(true);
+    var k = kinds[i[0]];
+    function next() { i[1]((i[0] + 1) % kinds.length); open[1](true); }
+    return h(T.MobileScreen, {
+      cols: 40, rows: 16, device: true,
+      footer: h(T.TabBar, { items: [{ icon: '@', label: 'inbox' }, { icon: '/', label: 'search' }, { icon: '~', label: 'me' }] }),
+      overlay: h(T.Toast, { inline: true, open: open[0], tone: k.tone, message: k.message, duration: 3200,
+        action: { label: k.action }, onClose: function () { open[1](false); } })
+    },
+      h(T.Button, { onClick: next }, 'Show next')
+    );
+  }
+  ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

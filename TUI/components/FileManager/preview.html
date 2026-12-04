@@ -1,0 +1,90 @@
+<!-- @dsCard group="Patterns" height=520 width=1000 page -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>FileManager — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+
+  var TREE = files({
+    'README.md': '# acme\n\nA small service that sells **very small things**.\n\n- `make run` starts it on :8080\n- `make test` runs the suite\n\n> Ask in #acme before you deploy.',
+    'Makefile': 'run:\n\tgo run ./cmd/acme\n\ntest:\n\tgo test ./...',
+    'go.mod': 'module acme\n\ngo 1.23',
+    cmd: { acme: { 'main.go': 'package main\n\nimport "acme/server"\n\nfunc main() {\n\tserver.Listen(":8080")\n}' } },
+    server: {
+      'server.go': 'package server\n\nimport "net/http"\n\n// Listen serves the API until it is stopped.\nfunc Listen(addr string) error {\n\tmux := http.NewServeMux()\n\tmux.HandleFunc("/health", health)\n\treturn http.ListenAndServe(addr, mux)\n}',
+      'health.go': 'package server\n\nfunc health(w http.ResponseWriter, r *http.Request) {\n\tw.Write([]byte("ok"))\n}',
+      'config.yaml': 'port: 8080\nlog:\n  level: info\n  json: true'
+    },
+    docs: { 'deploy.md': '# Deploy\n\n1. Tag a release\n2. Wait for CI\n3. Run `make deploy`' },
+    web: { 'index.ts': 'export const api = (path: string) => fetch("/api" + path)', 'style.css': '.cart { display: grid; gap: 18px; }' }
+  });
+  // Text leaves become MemoryFS files that keep their content for the preview.
+  function files(t) {
+    var o = {};
+    Object.keys(t).forEach(function (k) { o[k] = typeof t[k] === 'string' ? { __file: true, size: t[k].length, modified: '2026-12-04', content: t[k] } : files(t[k]); });
+    return o;
+  }
+  var fs = T.createMemoryFS(TREE);
+  function read(path) {
+    var node = TREE;
+    path.split('/').filter(Boolean).forEach(function (p) { node = node && node[p]; });
+    return node && node.__file ? node.content : '';
+  }
+  function ls(path) {
+    var out = fs.list(path) || [];
+    return out.slice().sort(function (a, b) { return (a.type === 'dir' ? 0 : 1) - (b.type === 'dir' ? 0 : 1) || a.name.localeCompare(b.name); });
+  }
+  function join(a, b) { return a === '/' ? '/' + b : a + '/' + b; }
+  function parent(p) { var i = p.lastIndexOf('/'); return i <= 0 ? '/' : p.slice(0, i); }
+  function Pane(props) {
+    return h(T.Box, { variant: 'rounded', title: props.title, cols: props.cols, rows: 18, color: props.active ? 'accent' : 'border' },
+      props.items.length ? props.items.map(function (e, i) {
+        var on = i === props.cursor;
+        var dir = e.type === 'dir';
+        return h('div', { key: e.name, className: 'tui-line', onClick: function () { props.onPick(i); }, style: { background: on ? (props.active ? 'var(--selection-bg)' : 'var(--bg-raised)') : null, color: on && props.active ? 'var(--selection-fg)' : null, cursor: 'default', overflow: 'hidden' } },
+          ' ', h(T.Icon, { file: e.name, dir: dir, tone: on && props.active ? 'fg' : undefined, style: on && props.active ? { color: 'var(--selection-fg)' } : null }), ' ',
+          h('span', { className: dir ? 'tui-bold' : null, style: { color: on ? (props.active ? 'inherit' : 'var(--fg)') : dir ? 'var(--accent)' : null } }, e.name + (dir ? '/' : '')));
+      }) : h(T.Text, { tone: 'muted', block: true }, ' empty'));
+  }
+  function Demo() {
+    var cwd = React.useState('/server'), cur = React.useState(1);
+    var here = ls(cwd[0]);
+    var sel = here[Math.min(cur[0], here.length - 1)];
+    var up = ls(parent(cwd[0]));
+    var upCursor = Math.max(0, up.findIndex(function (e) { return join(parent(cwd[0]), e.name) === cwd[0]; }));
+    var selPath = sel ? join(cwd[0], sel.name) : null;
+    function enter() { if (sel && sel.type === 'dir') { cwd[1](selPath); cur[1](0); } }
+    function leave() { if (cwd[0] !== '/') { var p = parent(cwd[0]); var back = ls(p).findIndex(function (e) { return join(p, e.name) === cwd[0]; }); cwd[1](p); cur[1](Math.max(0, back)); } }
+    function onKey(e) {
+      var k = e.key;
+      if (k === 'j' || k === 'ArrowDown') cur[1](Math.min(here.length - 1, cur[0] + 1));
+      else if (k === 'k' || k === 'ArrowUp') cur[1](Math.max(0, cur[0] - 1));
+      else if (k === 'l' || k === 'ArrowRight' || k === 'Enter') enter();
+      else if (k === 'h' || k === 'ArrowLeft' || k === 'Backspace') leave();
+      else return;
+      e.preventDefault();
+    }
+    var preview;
+    if (!sel) preview = h(T.Text, { tone: 'muted', block: true }, 'nothing here');
+    else if (sel.type === 'dir') preview = h(Pane, { title: sel.name + '/', cols: 50, items: ls(selPath), cursor: -1, onPick: function () {} });
+    else {
+      var text = read(selPath);
+      preview = /\.md$/.test(sel.name)
+        ? h(T.Box, { variant: 'rounded', title: h('span', null, h(T.Icon, { file: sel.name }), ' ' + sel.name), cols: 50, rows: 18 }, h(T.Markdown, { source: text, cols: 46 }))
+        : h(T.CodeBlock, { title: sel.name, code: text, cols: 50, rows: 18, language: sel.name === 'Makefile' ? 'shell' : undefined });
+    }
+    return h(T.Screen, { cols: 104 },
+      h('div', { tabIndex: 0, onKeyDown: onKey, role: 'application', 'aria-label': 'File manager', style: { outline: 'none' }, autoFocus: true },
+        h('div', { className: 'tui-row tui-gap-col-1' },
+          h(Pane, { title: parent(cwd[0]) === cwd[0] ? ' ' : parent(cwd[0]), cols: 22, items: cwd[0] === '/' ? [] : up, cursor: upCursor, onPick: function () { leave(); } }),
+          h(Pane, { title: cwd[0], cols: 30, items: here, cursor: cur[0], active: true, onPick: function (i) { if (i === cur[0]) enter(); else cur[1](i); } }),
+          preview),
+        h(T.StatusBar, { mode: 'FILES', text: (selPath || cwd[0]), items: [{ label: sel ? (sel.type === 'dir' ? 'dir' : (sel.size || 0) + ' B') : '' }, { label: (cur[0] + 1) + '/' + here.length }], cols: 104 }),
+        h(T.Help, { bindings: [{ key: 'h/j/k/l', desc: 'move' }, { key: 'enter', desc: 'open' }, { key: 'backspace', desc: 'up' }], persist: false })));
+  }
+  ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

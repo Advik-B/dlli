@@ -1,0 +1,56 @@
+<!-- @dsCard group="Layout" height=420 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Type scale — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+  var line = 'color-mix(in srgb, var(--fg-faint) 28%, transparent)';
+  var grid = {
+    backgroundImage: 'linear-gradient(to right, ' + line + ' 1px, transparent 1px), linear-gradient(to bottom, ' + line + ' 1px, transparent 1px)',
+    backgroundSize: '9px 18px'
+  };
+  function gap(n) { return h('div', { style: { height: n * 18 } }); }
+  var rows = [
+    ['4', '60/72', '4 x 4 cells a character', 'one number a screen is about'],
+    ['3', '45/54', '3 x 3', 'a hero title, an empty state mark'],
+    ['2', '30/36', '2 x 2', 'a page or sheet title'],
+    ['1', '15/18', '1 x 1', 'everything else (body)'],
+    ['fine', '12/18', '4/5 inside one row', 'units, timestamps, captions']
+  ];
+  function Demo() {
+    var g = React.useState(true);
+    return h(T.Screen, { style: g[0] ? grid : undefined },
+      h('div', { className: 'tui-row', style: { flexWrap: 'wrap', gap: '0 36px' } },
+        h('div', { style: { width: 360 } },
+          h(T.Text, { block: true, size: 4, bold: true, tone: 'highlight' }, '42'),
+          h(T.Text, { block: true, size: 'fine', tone: 'muted' }, 'deploys this week, up 6'),
+          gap(1),
+          h(T.Text, { block: true, size: 3, bold: true }, 'Deploys'),
+          h(T.Text, { block: true, size: 2, bold: true, tone: 'accent' }, 'Project settings'),
+          gap(1),
+          h(T.Text, { block: true }, 'Body is 15px on 18px: every'),
+          h(T.Text, { block: true }, 'character is one 9 x 18 cell.'),
+          h(T.Text, { block: true }, h(T.Text, { tone: 'muted' }, 'built '), '2m 14s ', h(T.Text, { size: 'fine', tone: 'muted' }, 'ago'))
+        ),
+        h('div', { style: { width: 414 } },
+          h(T.Text, { block: true, bold: true, tone: 'accent' }, 'Sizes are whole cells'),
+          gap(1),
+          rows.map(function (r) {
+            return h('div', { key: r[0], style: { marginBottom: 18 } },
+              h(T.Text, { block: true }, h(T.Text, { bold: true }, (r[0] + '     ').slice(0, 6)), h(T.Text, { tone: 'muted' }, (r[1] + '       ').slice(0, 8)), r[2]),
+              h(T.Text, { block: true, tone: 'muted' }, '      ' + r[3])
+            );
+          }),
+          h(T.Text, { block: true, size: 'fine', tone: 'muted' }, 'after kitty’s text sizing protocol (OSC 66)'),
+          gap(1),
+          h(T.Text, { block: true }, h('span', { role: 'button', tabIndex: 0, style: { cursor: 'pointer' }, onClick: function () { g[1](!g[0]); }, onKeyDown: function (e) { if (e.key === 'Enter' || e.key === ' ' || e.key === 'g') { e.preventDefault(); g[1](!g[0]); } } }, h(T.Text, { tone: 'highlight' }, g[0] ? '[✓]' : '[ ]'), ' show the cell grid'))
+        )
+      )
+    );
+  }
+  ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

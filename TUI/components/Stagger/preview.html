@@ -1,0 +1,31 @@
+<!-- @dsCard group="Motion" height=400 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Stagger — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+  var runs = [
+    { title: 'deploy web', desc: 'main • 2m 14s', value: '✓' },
+    { title: 'test unit', desc: 'main • 48s', value: '✓' },
+    { title: 'lint', desc: 'main • 9s', value: '✓' },
+    { title: 'build docs', desc: 'main • 1m 02s', value: '✓' },
+    { title: 'e2e', desc: 'main • 4m 40s', value: '…' }
+  ];
+  function Demo() {
+    var n = React.useState(0);
+    return h(T.MobileScreen, { cols: 40, rows: 21 },
+      h(T.CellGroup, { key: n[0], title: 'Runs' },
+        h(T.Stagger, null, runs.map(function (r) {
+          return h(T.Cell, { key: r.title, title: r.title, description: r.desc, value: r.value, onClick: function () {} });
+        }))
+      ),
+      h('div', { style: { height: 18 } }),
+      h(T.Button, { onClick: function () { n[1](n[0] + 1); } }, 'Replay')
+    );
+  }
+  ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

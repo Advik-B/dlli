@@ -1,0 +1,52 @@
+<!-- @dsCard group="Commands" height=330 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>CommandPalette — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+  var still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // Cycles a demo until the person touches the preview; then returns null and the components take over.
+  function useCycle(n, ms) {
+    var s = React.useState(0);
+    var stopped = React.useState(false);
+    React.useEffect(function () {
+      if (still || stopped[0]) return undefined;
+      var id = setInterval(function () { s[1](function (i) { return (i + 1) % n; }); }, ms);
+      function stop() { stopped[1](true); }
+      document.addEventListener('pointerdown', stop, true);
+      document.addEventListener('keydown', stop, true);
+      return function () {
+        clearInterval(id);
+        document.removeEventListener('pointerdown', stop, true);
+        document.removeEventListener('keydown', stop, true);
+      };
+    }, [n, ms, stopped[0]]);
+    return still || stopped[0] ? null : s[0];
+  }
+
+  var cmds = [
+    { id: 'open', label: 'Open file', icon: 'file', shortcut: 'ctrl+p' },
+    { id: 'find', label: 'Find in files', icon: 'search', shortcut: 'ctrl+shift+f' },
+    { id: 'branch', label: 'Git: checkout branch', icon: 'branch', group: 'git' },
+    { id: 'commit', label: 'Git: commit staged', icon: 'commit', group: 'git' },
+    { id: 'push', label: 'Git: push', icon: 'upload', group: 'git' },
+    { id: 'theme', label: 'Preferences: color theme', icon: 'gear', keywords: 'dark light phosphor' },
+    { id: 'term', label: 'Toggle terminal', icon: 'terminal', shortcut: 'ctrl+`' },
+    { id: 'deploy', label: 'Deploy to production', icon: 'rocket' },
+    { id: 'logs', label: 'Show server logs', icon: 'log' },
+    { id: 'reload', label: 'Reload window', icon: 'sync' }
+  ];
+  var typed = ['', 'g', 'gc', 'gco', 'gcom'];
+  function Demo() {
+    var i = useCycle(typed.length, 900);
+    var ran = React.useState(null);
+    return h(T.Screen, null,
+      h(T.CommandPalette, { inline: true, key: i === null ? 'live' : 'demo' + i, defaultQuery: i === null ? '' : typed[i], autoFocus: i === null, commands: cmds, cols: 60, maxRows: 7, onRun: function (c) { ran[1](c.label); } }),
+      h('div', { className: 'tui-line', style: { marginTop: 18 } }, ran[0] ? h(T.Text, { tone: 'success' }, '✓ ran ' + ran[0]) : h(T.Text, { tone: 'muted' }, 'type to filter • ↑/↓ or ctrl+n/p • enter run • esc clear')));
+  }
+  ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

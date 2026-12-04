@@ -1,0 +1,26 @@
+<!-- @dsCard group="Data" height=130 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Sparkline — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+
+  var cpu = [12, 18, 15, 22, 30, 28, 41, 38, 52, 47, 44, 61, 58, 66, 49, 42, 55, 71, 68, 74, 62, 57, 60, 66];
+  var mem = [41, 42, 42, 44, 45, 45, 47, 48, 48, 50, 51, 51, 53, 54, 54, 55, 57, 57, 58, 60, 61, 61, 62, 63];
+  var p99 = [210, 190, 230, 260, 240, 600, 420, 280, 250, 240, 230, 220, 260, 310, 280, 250, 240, 230, 220, 210, 230, 240, 220, 210];
+  function row(label, vals, color, last) {
+    return h('div', { className: 'tui-line' },
+      h(T.Text, { tone: 'muted' }, (label + '        ').slice(0, 8)),
+      h(T.Sparkline, { values: vals, color: color, label: label }),
+      h(T.Text, null, '  ' + last));
+  }
+  ReactDOM.createRoot(document.getElementById('root')).render(
+    h(T.Screen, null,
+      row('cpu', cpu, 'chart-1', '66%'),
+      row('memory', mem, 'chart-2', '63%'),
+      row('p99', p99, 'chart-3', '210 ms')));
+</script>
+</body>
+</html>

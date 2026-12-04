@@ -1,0 +1,21 @@
+<!-- @dsCard group="Dev" height=260 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>GridLint — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+
+  ReactDOM.createRoot(document.getElementById('root')).render(
+    h(T.GridLint, { hotkey: 'ctrl+g' },
+      h(T.Screen, { cols: 70, rows: 9 },
+        h(T.Box, { variant: 'rounded', title: 'On the grid', cols: 30, color: 'accent' },
+          h(T.Text, { block: true }, 'Box, 30 x 4 cells'),
+          h(T.Text, { block: true, tone: 'muted' }, 'nothing to flag')),
+        h('div', { style: { height: 18 } }),
+        h('div', { style: { display: 'inline-block', padding: '5px 7px', background: 'var(--bg-control)', fontSize: 14, lineHeight: '17px' } }, 'A hand-made chip: 14px text, 5px padding'),
+        h('div', { style: { marginTop: 13, width: 200, height: 20, background: 'var(--bg-raised)' } }))));
+</script>
+</body>
+</html>

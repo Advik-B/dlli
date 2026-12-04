@@ -1,0 +1,16 @@
+<!-- @dsCard group="Commands" height=110 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Kbd — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+
+  ReactDOM.createRoot(document.getElementById('root')).render(
+    h(T.Screen, null,
+      h('div', { className: 'tui-line' }, 'Open the palette with ', h(T.Kbd, { keys: 'ctrl+k' }), ', or run ', h(T.Kbd, { keys: ['ctrl', 'shift', 'p'] }), '.'),
+      h('div', { className: 'tui-line' }, 'Leader ', h(T.Kbd, { keys: 'spc' }), ' then ', h(T.Kbd, { keys: 'g' }), ' ', h(T.Kbd, { keys: 'c' }), ' commits.')));
+</script>
+</body>
+</html>

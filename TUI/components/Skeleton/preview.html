@@ -1,0 +1,40 @@
+<!-- @dsCard group="Mobile" height=470 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Skeleton — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+  var T = window.TUI, h = React.createElement;
+  var mail = [
+    { from: 'ci-bot', subj: 'build #418 passed', time: '09:41' },
+    { from: 'maria', subj: 're: release notes draft', time: '09:12' },
+    { from: 'ops', subj: 'disk at 81% on web-2', time: '08:55' }
+  ];
+  function Demo() {
+    var loading = React.useState(true);
+    React.useEffect(function () {
+      if (!loading[0]) return undefined;
+      var id = setTimeout(function () { loading[1](false); }, 2400);
+      return function () { clearTimeout(id); };
+    }, [loading[0]]);
+    return h(T.MobileScreen, { cols: 40, rows: 25 },
+      h('div', { 'aria-busy': loading[0] },
+        h(T.CellGroup, { title: 'Today' },
+          loading[0]
+            ? h(T.Skeleton, { variant: 'cell', count: 3, icon: true, label: 'Loading messages' })
+            : h(T.Stagger, null, mail.map(function (m) {
+                return h(T.Cell, { key: m.from, icon: '•', title: m.from, description: m.subj, value: m.time, onClick: function () {} });
+              }))
+        ),
+        h('div', { style: { height: 18 } }),
+        loading[0] ? h(T.Skeleton, { lines: 3, cols: 34 }) : h(T.Text, { block: true, tone: 'muted' }, '3 new since yesterday.')
+      ),
+      h('div', { style: { height: 18 } }),
+      h(T.Button, { onClick: function () { loading[1](true); } }, 'Reload')
+    );
+  }
+  ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>
