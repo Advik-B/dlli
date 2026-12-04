@@ -1,64 +1,33 @@
-//! Previews for image and dialog resources, drawn in the Resources panel.
+//! Previews for resources, drawn in the Resources panel: bitmaps and icons,
+//! dialogs, menus and string tables.
 //!
-//! Bitmaps and icons are decoded once into textures. Dialogs have three views:
-//! `native` (Windows builds the dialog off-screen and we show a snapshot),
-//! `wireframe` (the template drawn in dlli's own style) and `controls` (a table).
+//! Each resource is parsed once and cached. Kinds with more than one view put
+//! tabs at the right of the header row, and `v` steps through them.
 
 use std::collections::HashMap;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
-
-/// How long a dialog must stay selected before Windows renders it.
-const REST: Duration = Duration::from_millis(150);
 
 use egui::{
     Color32, ColorImage, Context, Pos2, Rect, Sense, TextureHandle, TextureOptions, Ui, Vec2,
 };
 
 use crate::dlglive;
-use crate::dlgrender::{self, Rendered};
-use crate::pe::res::{self, Dialog, Image};
+use crate::dlgrender;
+use crate::pe::res::{self, Dialog, Image, Menu};
 use crate::pe::{PeDoc, Resource};
 use crate::tui::grid::{CH, CW, Ink, Term, truncate, width};
-use crate::tui::list::{ListOpts, ListState};
-use crate::tui::table::{Col, table};
+use crate::tui::list::ListState;
 use crate::tui::theme::pal;
 use crate::tui::tokens::Palette;
-use crate::tui::widgets::spinner;
-use wireframe::{label, wireframe};
 
+mod dialog;
+mod menu;
+mod strings;
 mod wireframe;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum DialogView {
-    #[default]
-    Native,
-    Wireframe,
-    Controls,
-}
-
-impl DialogView {
-    pub const ALL: [DialogView; 3] = [
-        DialogView::Native,
-        DialogView::Wireframe,
-        DialogView::Controls,
-    ];
-    fn name(self) -> &'static str {
-        match self {
-            DialogView::Native => "native",
-            DialogView::Wireframe => "wireframe",
-            DialogView::Controls => "controls",
-        }
-    }
-    pub fn next(self) -> Self {
-        let all: Vec<_> = Self::ALL
-            .into_iter()
-            .filter(|v| dlgrender::NATIVE || *v != DialogView::Native)
-            .collect();
-        let i = all.iter().position(|v| *v == self).unwrap_or(0);
-        all[(i + 1) % all.len()]
-    }
-}
+/// How long a dialog must stay selected before Windows renders it.
+const REST: Duration = Duration::from_millis(150);
 
 struct Pic {
     tex: TextureHandle,
@@ -67,54 +36,52 @@ struct Pic {
     label: String,
 }
 
-enum Native {
-    Pending(Receiver<Result<Rendered, String>>),
-    Ready {
-        pic: Pic,
-        scale: f32,
-        placeholders: Vec<String>,
-    },
-    Failed(String),
-}
-
 enum Cached {
     Pics(Vec<Pic>),
-    Dialog(Box<Dialog>, Option<Native>),
+    Dialog(Box<Dialog>, Option<dialog::Native>),
+    Menu(Box<Menu>),
+    Strings(Vec<(u32, String)>),
     Failed(String),
 }
 
 #[derive(Default)]
 pub struct Previews {
     cache: HashMap<usize, Cached>,
-    pub view: Option<DialogView>,
-    pub controls: ListState,
-    /// A control was picked in the table, so the wireframe outlines it.
-    picked: bool,
-    scroll: Vec2,
     shown: Option<usize>,
+    shown_at: Option<Instant>,
+    /// The `isolate_previews` setting, set by the panel each frame.
+    pub isolate: bool,
+    /// Rows of whichever table is showing: controls, menu items or strings.
+    table: ListState,
+    /// The wireframe's and the menu's scroll, in cells.
+    scroll: Vec2,
+    dialog: dialog::State,
     /// A live popup being opened: which resource, and whether it worked.
     live: Option<(usize, Receiver<Result<(), String>>)>,
     live_error: Option<(usize, String)>,
-    /// The `isolate_previews` setting, set by the panel each frame.
-    pub isolate: bool,
-    shown_at: Option<Instant>,
+    menu: menu::State,
+    strings: strings::State,
 }
 
-impl Previews {
-    fn view(&self) -> DialogView {
-        self.view.unwrap_or(if dlgrender::NATIVE {
-            DialogView::Native
-        } else {
-            DialogView::Wireframe
-        })
-    }
+/// Where a preview draws, and what it needs to know about the frame.
+struct Pane<'a> {
+    term: Term,
+    /// The row with the resource's name; view tabs go at its right end.
+    header: Rect,
+    body: Rect,
+    doc: &'a PeDoc,
+    i: usize,
+    focused: bool,
+    /// `v` was pressed: step to the next view.
+    next_view: bool,
+    p: Palette,
 }
 
 /// Kinds this module can show.
 pub fn handles(kind: &str) -> bool {
     matches!(
         kind,
-        "BITMAP" | "ICON" | "CURSOR" | "GROUP_ICON" | "GROUP_CURSOR" | "DIALOG"
+        "BITMAP" | "ICON" | "CURSOR" | "GROUP_ICON" | "GROUP_CURSOR" | "DIALOG" | "MENU" | "STRING"
     )
 }
 
@@ -198,12 +165,20 @@ fn load(ctx: &Context, doc: &PeDoc, i: usize) -> Cached {
             Ok(d) => Cached::Dialog(Box::new(d), None),
             Err(e) => Cached::Failed(e),
         },
+        "MENU" => match res::menu(b) {
+            Ok(m) => Cached::Menu(Box::new(m)),
+            Err(e) => Cached::Failed(e),
+        },
+        "STRING" => match res::string_block(&r.name, b) {
+            Ok(s) => Cached::Strings(s),
+            Err(e) => Cached::Failed(e),
+        },
         _ => Cached::Failed("no preview for this kind".into()),
     }
 }
 
 /// Draws the preview of resource `i` into `body` (under the panel's own header row).
-/// `focused` lets `v` switch dialog views.
+/// `focused` lets `v` switch views.
 pub fn ui(
     ui: &mut Ui,
     header: Rect,
@@ -214,266 +189,177 @@ pub fn ui(
     focused: bool,
 ) {
     let ctx = ui.ctx().clone();
-    let p = pal(&ctx);
-    let term = Term::new(ui.painter_at(header.union(body)));
-    // Another resource: start its table, outline and scroll afresh.
+    // Another resource: its tables, outlines and scroll start afresh. Views
+    // stay as they were, so stepping through dialogs keeps showing wireframes.
     if st.shown != Some(i) {
         st.shown = Some(i);
         st.shown_at = Some(Instant::now());
-        st.controls = ListState::default();
-        st.picked = false;
+        st.table = ListState::default();
         st.scroll = Vec2::ZERO;
+        st.dialog.picked = false;
+        st.menu.open = None;
     }
-    let mut view = st.view();
-    let entry = st.cache.entry(i).or_insert_with(|| load(&ctx, doc, i));
-    match entry {
+    let pane = Pane {
+        term: Term::new(ui.painter_at(header.union(body))),
+        header,
+        body,
+        doc,
+        i,
+        focused,
+        next_view: focused
+            && !ctx.egui_wants_keyboard_input()
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::V)),
+        p: pal(&ctx),
+    };
+    // Out of the cache while it's drawn, so the views can borrow `st` whole.
+    let mut entry = st.cache.remove(&i).unwrap_or_else(|| load(&ctx, doc, i));
+    match &mut entry {
         Cached::Failed(e) => {
-            term.text(
+            pane.term.text(
                 body.min + Vec2::new(CW, 0.0),
                 &format!("error: {e}"),
-                Ink::new(p.error),
+                Ink::new(pane.p.error),
             );
         }
-        Cached::Pics(pics) => pictures(ui, &term, body, pics, &p),
-        Cached::Dialog(d, native) => {
-            let d = d.clone();
-            // `v` steps through the views; the tabs at the right of the header click.
-            if focused
-                && !ctx.egui_wants_keyboard_input()
-                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::V))
-            {
-                view = view.next();
-                st.view = Some(view);
-            }
-            let mut x = header.max.x - CW;
-            for v in DialogView::ALL.into_iter().rev() {
-                if v == DialogView::Native && !dlgrender::NATIVE {
-                    continue;
-                }
-                let label = v.name();
-                x -= width(label) as f32 * CW;
-                let r = Rect::from_min_size(
-                    Pos2::new(x, header.min.y),
-                    Vec2::new(width(label) as f32 * CW, CH),
-                );
-                let resp = ui.interact(r, ui.scope_id().with(("dlg-view", label)), Sense::click());
-                let on = view == v;
-                let ink = if on {
-                    Ink::new(p.accent).bold()
-                } else if resp.hovered() {
-                    Ink::new(p.fg)
-                } else {
-                    Ink::new(p.fg_muted)
-                };
-                term.text(r.min, label, if on { ink.underline() } else { ink });
-                if resp.clicked() {
-                    view = v;
-                    st.view = Some(v);
-                }
-                // A dot between tabs, none before the first.
-                if v != DialogView::ALL[0] && (v != DialogView::Wireframe || dlgrender::NATIVE) {
-                    x -= 3.0 * CW;
-                    term.text(Pos2::new(x + CW, header.min.y), "·", Ink::new(p.fg_faint));
-                }
-            }
-
-            // `open ↗` (or `o`): the dialog, working, in its own window.
-            let mut open = false;
-            if dlgrender::NATIVE {
-                let label = "open ↗";
-                x -= (width(label) + 3) as f32 * CW;
-                let r = Rect::from_min_size(
-                    Pos2::new(x, header.min.y),
-                    Vec2::new(width(label) as f32 * CW, CH),
-                );
-                let resp = ui
-                    .interact(r, ui.scope_id().with("dlg-open"), Sense::click())
-                    .on_hover_text("Open it in a window you can click and type in (o)");
-                let ink = if resp.hovered() {
-                    Ink::new(p.accent).underline()
-                } else {
-                    Ink::new(p.accent)
-                };
-                term.text(r.min, label, ink);
-                term.text(
-                    Pos2::new(r.max.x + CW, header.min.y),
-                    "│",
-                    Ink::new(p.fg_faint),
-                );
-                open = resp.clicked()
-                    || (focused
-                        && !ctx.egui_wants_keyboard_input()
-                        && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::O)));
-            }
-
-            // One line about the dialog, then the view.
-            let font = d
-                .font
-                .as_ref()
-                .map(|f| format!(" · {}pt {}", f.points, f.face))
-                .unwrap_or_default();
-            let about = format!(
-                "{}×{} dlu{font} · {} controls",
-                d.cx,
-                d.cy,
-                d.controls.len()
-            );
-            let title = if d.title.is_empty() {
-                String::new()
-            } else {
-                format!("\"{}\" · ", d.title)
-            };
-            let cols = (body.width() / CW) as usize;
-            let (line, ink) = match &st.live_error {
-                Some((li, e)) if *li == i => (format!("error: {e}"), Ink::new(p.error)),
-                _ => (format!("{title}{about}"), Ink::new(p.fg_muted)),
-            };
-            term.text(
-                body.min + Vec2::new(CW, 0.0),
-                &truncate(&line, cols.saturating_sub(2)),
-                ink,
-            );
-            let view_r = Rect::from_min_max(body.min + Vec2::new(0.0, 2.0 * CH), body.max);
-            let selected = st.picked.then_some(st.controls.selected);
-            match view {
-                DialogView::Native => {
-                    // Rendered once the selection rests here, so stepping through
-                    // the list doesn't start a render for every dialog passed.
-                    let rested = st.shown_at.is_none_or(|t| t.elapsed() >= REST);
-                    if native.is_none() && !rested {
-                        ctx.request_repaint_after(REST);
-                    } else {
-                        let n = native.get_or_insert_with(|| start_render(&ctx, doc, &d));
-                        poll(&ctx, n, i);
-                        match n {
-                            Native::Pending(_) => {
-                                let x = term.text(
-                                    view_r.min + Vec2::new(CW, 0.0),
-                                    &spinner(&ctx).to_string(),
-                                    Ink::new(p.accent),
-                                );
-                                term.text(
-                                    Pos2::new(x + CW, view_r.min.y),
-                                    "Windows is drawing it…",
-                                    Ink::new(p.fg_muted),
-                                );
-                            }
-                            Native::Failed(e) => {
-                                let msg = format!("error: {e}. Showing the wireframe.");
-                                term.text(
-                                    view_r.min + Vec2::new(CW, 0.0),
-                                    &truncate(&msg, cols.saturating_sub(2)),
-                                    Ink::new(p.error),
-                                );
-                                let r = Rect::from_min_max(
-                                    view_r.min + Vec2::new(0.0, 2.0 * CH),
-                                    view_r.max,
-                                );
-                                wireframe(ui, r, &d, selected, &mut st.scroll, &p);
-                            }
-                            Native::Ready {
-                                pic,
-                                scale,
-                                placeholders,
-                            } => {
-                                let mut r = view_r;
-                                if !placeholders.is_empty() {
-                                    let msg = format!(
-                                        "custom controls drawn as boxes: {}",
-                                        placeholders.join(", ")
-                                    );
-                                    term.text(
-                                        Pos2::new(r.min.x + CW, r.max.y - CH),
-                                        &truncate(&msg, cols.saturating_sub(2)),
-                                        Ink::new(p.warning),
-                                    );
-                                    r.max.y -= 2.0 * CH;
-                                }
-                                open |= snapshot(ui, &term, r, pic, *scale, &p);
-                            }
-                        }
-                    }
-                }
-                DialogView::Wireframe => wireframe(ui, view_r, &d, selected, &mut st.scroll, &p),
-                DialogView::Controls => st.picked |= controls(ui, view_r, &d, &mut st.controls),
-            }
-
-            if open {
-                let r = &doc.resources[i];
-                let center = ctx.input(|i| i.viewport().outer_rect).map(|r| {
-                    let c = r.center() * ctx.pixels_per_point();
-                    (c.x.round() as i32, c.y.round() as i32)
-                });
-                let rx = dlglive::open(
-                    dlglive::Request {
-                        module: doc.path.clone(),
-                        dialog: (*d).clone(),
-                        name: format!("{} {}", r.kind, r.name),
-                        file: doc
-                            .path
-                            .file_name()
-                            .map(|f| f.to_string_lossy().into_owned())
-                            .unwrap_or_default(),
-                        look: dlglive::Look::new(&p),
-                        center,
-                    },
-                    st.isolate,
-                );
-                st.live = Some((i, rx));
-                st.live_error = None;
-            }
-        }
+        Cached::Pics(pics) => pictures(ui, &pane.term, body, pics, &pane.p),
+        Cached::Dialog(d, native) => dialog::ui(ui, &pane, d, native, st),
+        Cached::Menu(m) => menu::ui(ui, &pane, m, st),
+        Cached::Strings(s) => strings::ui(ui, &pane, s, st),
     }
-
-    // Only failures come back to the panel; an opened window speaks for itself.
-    if let Some((li, rx)) = &st.live {
-        match rx.try_recv() {
-            Ok(Ok(())) | Err(std::sync::mpsc::TryRecvError::Disconnected) => st.live = None,
-            Ok(Err(e)) => {
-                st.live_error = Some((*li, e));
-                st.live = None;
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => {
-                ctx.request_repaint_after(std::time::Duration::from_millis(50))
-            }
-        }
-    }
+    st.cache.insert(i, entry);
+    poll_live(&ctx, st);
 }
 
-fn start_render(ctx: &Context, doc: &PeDoc, d: &Dialog) -> Native {
-    let (tx, rx) = channel();
-    let (path, d, wake) = (doc.path.clone(), d.clone(), ctx.clone());
-    // Its own thread: the dialog's windows and messages stay off the UI thread.
-    std::thread::spawn(move || {
-        let _ = tx.send(dlgrender::render(&path, &d));
-        wake.request_repaint();
+/// View tabs at the right end of the header row, `a · b · c`, the current one
+/// underlined; clicks and `v` change `view` (an index into `names`). Returns
+/// the x the tabs start at, for anything drawn left of them.
+fn views(ui: &Ui, pane: &Pane, names: &[&str], view: &mut usize) -> f32 {
+    let p = &pane.p;
+    if pane.next_view {
+        *view = (*view + 1) % names.len();
+    }
+    *view = (*view).min(names.len() - 1);
+    let y = pane.header.min.y;
+    let mut x = pane.header.max.x - CW;
+    let mut clicked = None;
+    for (n, name) in names.iter().enumerate().rev() {
+        let w = width(name) as f32 * CW;
+        x -= w;
+        let r = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, CH));
+        let resp = ui.interact(r, ui.scope_id().with(("view", *name)), Sense::click());
+        let ink = if n == *view {
+            Ink::new(p.accent).bold().underline()
+        } else if resp.hovered() {
+            Ink::new(p.fg)
+        } else {
+            Ink::new(p.fg_muted)
+        };
+        pane.term.text(r.min, name, ink);
+        if resp.clicked() {
+            clicked = Some(n);
+        }
+        // A dot between tabs, none before the first.
+        if n > 0 {
+            x -= 3.0 * CW;
+            pane.term
+                .text(Pos2::new(x + CW, y), "·", Ink::new(p.fg_faint));
+        }
+    }
+    if let Some(n) = clicked {
+        *view = n;
+    }
+    x
+}
+
+/// `open ↗`, left of the view tabs that start at `x`: the resource, working,
+/// in a window of its own. `o` does the same. Returns whether to open it.
+fn open_button(ui: &mut Ui, pane: &Pane, x: f32, what: &str) -> bool {
+    if !dlgrender::NATIVE {
+        return false;
+    }
+    let p = &pane.p;
+    let label = "open ↗";
+    let x = x - (width(label) + 3) as f32 * CW;
+    let r = Rect::from_min_size(
+        Pos2::new(x, pane.header.min.y),
+        Vec2::new(width(label) as f32 * CW, CH),
+    );
+    let resp = ui
+        .interact(r, ui.scope_id().with("open-live"), Sense::click())
+        .on_hover_text(format!("Open it in a window you can {what} (o)"));
+    let ink = if resp.hovered() {
+        Ink::new(p.accent).underline()
+    } else {
+        Ink::new(p.accent)
+    };
+    pane.term.text(r.min, label, ink);
+    pane.term.text(
+        Pos2::new(r.max.x + CW, pane.header.min.y),
+        "│",
+        Ink::new(p.fg_faint),
+    );
+    resp.clicked()
+        || (pane.focused
+            && !ui.ctx().egui_wants_keyboard_input()
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::O)))
+}
+
+/// Opens `content` live, centred on dlli's window.
+fn launch(ctx: &Context, pane: &Pane, content: dlglive::Content, st: &mut Previews) {
+    let r = &pane.doc.resources[pane.i];
+    let center = ctx.input(|i| i.viewport().outer_rect).map(|r| {
+        let c = r.center() * ctx.pixels_per_point();
+        (c.x.round() as i32, c.y.round() as i32)
     });
-    Native::Pending(rx)
+    let rx = dlglive::open(
+        dlglive::Request {
+            module: pane.doc.path.clone(),
+            content,
+            name: format!("{} {}", r.kind, r.name),
+            file: pane
+                .doc
+                .path
+                .file_name()
+                .map(|f| f.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            look: dlglive::Look::new(&pane.p),
+            center,
+        },
+        st.isolate,
+    );
+    st.live = Some((pane.i, rx));
+    st.live_error = None;
 }
 
-fn poll(ctx: &Context, n: &mut Native, i: usize) {
-    let Native::Pending(rx) = n else { return };
+/// Why resource `i`'s popup didn't open, if it didn't.
+fn live_error(st: &Previews, i: usize) -> Option<&str> {
+    st.live_error
+        .as_ref()
+        .filter(|(li, _)| *li == i)
+        .map(|(_, e)| e.as_str())
+}
+
+/// Only failures come back to the panel; an opened window speaks for itself.
+fn poll_live(ctx: &Context, st: &mut Previews) {
+    let Some((li, rx)) = &st.live else { return };
     match rx.try_recv() {
-        Ok(Ok(r)) => {
-            let tex = texture(ctx, format!("dlg-{i}"), &r.image, TextureOptions::LINEAR);
-            let pic = Pic {
-                tex,
-                w: r.image.width,
-                h: r.image.height,
-                label: r.image.about,
-            };
-            *n = Native::Ready {
-                pic,
-                scale: r.scale,
-                placeholders: r.placeholders,
-            };
+        Ok(Ok(())) | Err(TryRecvError::Disconnected) => st.live = None,
+        Ok(Err(e)) => {
+            st.live_error = Some((*li, e));
+            st.live = None;
         }
-        Ok(Err(e)) => *n = Native::Failed(e),
-        Err(std::sync::mpsc::TryRecvError::Empty) => {
-            ctx.request_repaint_after(std::time::Duration::from_millis(50))
-        }
-        Err(_) => *n = Native::Failed("the renderer stopped".into()),
+        Err(TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(50)),
     }
+}
+
+/// The line under the header: what the resource is, or an error in its place.
+fn about(pane: &Pane, text: &str, ink: Ink) {
+    let cols = (pane.body.width() / CW) as usize;
+    pane.term.text(
+        pane.body.min + Vec2::new(CW, 0.0),
+        &truncate(text, cols.saturating_sub(2)),
+        ink,
+    );
 }
 
 /// Snaps a point to whole physical pixels so 1:1 images stay sharp.
@@ -555,95 +441,4 @@ fn pictures(ui: &Ui, term: &Term, body: Rect, pics: &[Pic], p: &Palette) {
         &note,
         Ink::new(p.fg_faint),
     );
-}
-
-/// The native snapshot at its real size (one image pixel per screen pixel),
-/// shrunk to fit if it must.
-/// Returns true on a double click (open it live).
-fn snapshot(ui: &Ui, term: &Term, r: Rect, pic: &Pic, scale: f32, p: &Palette) -> bool {
-    let ctx = ui.ctx();
-    let ppp = ctx.pixels_per_point();
-    let natural = Vec2::new(pic.w as f32, pic.h as f32) / ppp;
-    let area = r.shrink2(Vec2::new(CW, 0.0));
-    let k = (area.width() / natural.x)
-        .min(area.height() / natural.y)
-        .min(1.0);
-    let size = natural * k;
-    let at = snap_px(ctx, area.min);
-    let img = Rect::from_min_size(at, size);
-    term.painter.image(
-        pic.tex.id(),
-        img,
-        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-        Color32::WHITE,
-    );
-    let resp = ui
-        .interact(img, ui.scope_id().with("dlg-snapshot"), Sense::click())
-        .on_hover_text("Double-click to open it live");
-    let mut note = pic.label.clone();
-    if (scale - ppp).abs() > 0.01 {
-        note.push_str(&format!(" at {:.0}%", scale * 100.0));
-    }
-    if k < 1.0 {
-        note.push_str(&format!(", shown at {:.0}%", k * 100.0));
-    }
-    term.text_right(
-        Pos2::new(r.max.x - CW, r.max.y - CH),
-        &note,
-        Ink::new(p.fg_faint),
-    );
-    resp.double_clicked()
-}
-
-const COLS: [Col; 8] = [
-    Col::num("ID", 6),
-    Col::new("Class", 14),
-    Col::grow("Text", 12),
-    Col::num("X", 4),
-    Col::num("Y", 4),
-    Col::num("W", 4),
-    Col::num("H", 4),
-    Col::num("Style", 8),
-];
-
-/// Returns whether a row was picked. Clicks only: the resource tree above
-/// keeps the arrow keys.
-fn controls(ui: &mut Ui, area: Rect, d: &Dialog, state: &mut ListState) -> bool {
-    let p = pal(ui.ctx());
-    let opts = ListOpts::new(ui, ui.scope_id().with("dlg-controls"));
-    let out = table(ui, area, &COLS, d.controls.len(), state, opts, |r, k| {
-        let c = &d.controls[r];
-        let hidden = c.style & res::WS_VISIBLE == 0;
-        let muted = Some(Ink::new(p.fg_muted).plain());
-        match k {
-            // -1 and 0xFFFF both mean "no id" (IDC_STATIC).
-            0 => (
-                if c.id == 0xFFFF || c.id == u32::MAX {
-                    "-".into()
-                } else {
-                    c.id.to_string()
-                },
-                muted,
-            ),
-            1 => (res::class_name(&c.class), None),
-            2 => {
-                let (t, _) = res::mnemonic(&label(c));
-                let t = if hidden { format!("{t} (hidden)") } else { t };
-                (
-                    t,
-                    if hidden {
-                        Some(Ink::new(p.fg_muted).italic())
-                    } else {
-                        None
-                    },
-                )
-            }
-            3 => (c.x.to_string(), muted),
-            4 => (c.y.to_string(), muted),
-            5 => (c.cx.to_string(), muted),
-            6 => (c.cy.to_string(), muted),
-            _ => (format!("{:08X}", c.style), muted),
-        }
-    });
-    out.changed || out.clicked.is_some()
 }

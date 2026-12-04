@@ -39,7 +39,7 @@ pub(super) fn label(c: &Control) -> String {
 }
 
 /// Text with its `&` mnemonic underlined, cut to `room` columns.
-fn mnemonic_text(term: &Term, pos: Pos2, s: &str, ink: Ink, room: usize) -> f32 {
+pub(super) fn mnemonic_text(term: &Term, pos: Pos2, s: &str, ink: Ink, room: usize) -> f32 {
     let (text, mark) = res::mnemonic(s);
     let text = truncate(&text, room);
     match mark.filter(|&m| m < text.chars().count()) {
@@ -54,7 +54,7 @@ fn mnemonic_text(term: &Term, pos: Pos2, s: &str, ink: Ink, room: usize) -> f32 
 }
 
 /// Wraps `s` into lines of `w` columns.
-fn wrap(s: &str, w: usize) -> Vec<String> {
+pub(super) fn wrap(s: &str, w: usize) -> Vec<String> {
     let mut out = vec![String::new()];
     for word in s.split_inclusive([' ', '\n']) {
         let last = out.last_mut().unwrap();

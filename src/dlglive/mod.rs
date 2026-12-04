@@ -1,7 +1,7 @@
-//! Live dialog previews: the dialog, working, in a window of its own, inside a
-//! frame dlli draws so nobody mistakes it for the real thing. The module is
+//! Live previews: a dialog or menu, working, in a window of its own, inside
+//! a frame dlli draws so nobody mistakes it for the real thing. The module is
 //! loaded as data and the dialog procedure is ours, so buttons click, boxes
-//! tick and fields take text, but nothing the module wrote runs.
+//! tick, fields take text and menus open, but nothing the module wrote runs.
 //!
 //! A preview runs in a dlli process of its own (`dlli --preview`, the request
 //! on stdin) unless the `isolate_previews` setting is off, when it gets a
@@ -12,11 +12,13 @@ use std::sync::mpsc::{Receiver, channel};
 
 use egui::Color32;
 
-use crate::pe::res::{self, Dialog};
+use crate::pe::res::{self, Dialog, Menu};
 use crate::tui::tokens::Palette;
 
 #[cfg(windows)]
 mod frame;
+#[cfg(windows)]
+mod menu;
 mod process;
 
 pub use process::{CHILD_FLAG, child_main};
@@ -94,11 +96,19 @@ impl Look {
     }
 }
 
+/// What the preview shows. A menu is shown in a small dialog made for it,
+/// since Windows only draws menu bars on windows.
+#[derive(Debug, PartialEq)]
+pub enum Content {
+    Dialog(Dialog),
+    Menu(Menu),
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Request {
     pub module: PathBuf,
-    pub dialog: Dialog,
-    /// `DIALOG #101`
+    pub content: Content,
+    /// `DIALOG #101`, `MENU #1500`
     pub name: String,
     /// `appverifUI.dll`
     pub file: String,
@@ -108,8 +118,8 @@ pub struct Request {
 }
 
 impl Request {
-    /// One `key=value` per line, for the child's stdin. The dialog travels as
-    /// the extended template, in hex.
+    /// One `key=value` per line, for the child's stdin. The dialog or menu
+    /// travels as its extended template, in hex.
     fn to_wire(&self) -> Result<String, String> {
         let module = self
             .module
@@ -126,12 +136,13 @@ impl Request {
             Some((x, y)) => format!("{x},{y}"),
             None => "none".into(),
         };
-        let template: String = res::write_dialog(&self.dialog)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let (kind, bytes) = match &self.content {
+            Content::Dialog(d) => ("dialog", res::write_dialog(d)),
+            Content::Menu(m) => ("menu", res::write_menu(m)),
+        };
+        let template: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
         Ok(format!(
-            "module={}\nname={}\nfile={}\nlook={}\ncenter={center}\ntemplate={template}\n",
+            "module={}\nname={}\nfile={}\nlook={}\ncenter={center}\nkind={kind}\ntemplate={template}\n",
             one_line(module),
             one_line(&self.name),
             one_line(&self.file),
@@ -170,9 +181,14 @@ impl Request {
             .map(|i| u8::from_str_radix(&hex[i..i + 2], 16))
             .collect::<Result<_, _>>()
             .map_err(|_| "bad template")?;
+        let content = match get("kind")? {
+            "dialog" => Content::Dialog(res::dialog(&bytes)?),
+            "menu" => Content::Menu(res::menu(&bytes)?),
+            k => return Err(format!("can't preview a {k}")),
+        };
         Ok(Self {
             module: PathBuf::from(get("module")?),
-            dialog: res::dialog(&bytes)?,
+            content,
             name: get("name")?.to_owned(),
             file: get("file")?.to_owned(),
             look,
@@ -244,7 +260,7 @@ mod tests {
     fn requests_survive_the_trip_to_the_child() {
         let req = Request {
             module: PathBuf::from(r"C:\Program Files\Notepad++\notepad++.exe"),
-            dialog: Dialog {
+            content: Content::Dialog(Dialog {
                 extended: true,
                 help_id: 0,
                 ex_style: 0,
@@ -269,7 +285,7 @@ mod tests {
                     class: NameOrId::Id(0x80),
                     text: NameOrId::Name("&OK".into()),
                 }],
-            },
+            }),
             name: "DIALOG #1700".into(),
             file: "notepad++.exe".into(),
             look: Look::from_array([1, 2, 3, 4, 5, 6, 7, 8, 0xFFFFFF]),
@@ -277,6 +293,26 @@ mod tests {
         };
         let back = Request::from_wire(&req.to_wire().unwrap()).unwrap();
         assert_eq!(back, req);
+
+        // A menu goes as MENUEX, so a classic one comes back marked extended.
+        let item = |text: &str, id| res::MenuItem {
+            text: text.into(),
+            id,
+            ..Default::default()
+        };
+        let mut file = item("&File", 0);
+        file.items = Some(vec![item("&Open...\tCtrl+O", 100), item("E&xit", 101)]);
+        let menu = Menu {
+            extended: true,
+            items: vec![file, item("&Help", 200)],
+        };
+        let req = Request {
+            content: Content::Menu(menu),
+            name: "MENU #1".into(),
+            ..req
+        };
+        assert_eq!(Request::from_wire(&req.to_wire().unwrap()).unwrap(), req);
+
         // Missing pieces are an error, not a panic.
         assert!(Request::from_wire("module=x\n").is_err());
         assert!(Request::from_wire("").is_err());

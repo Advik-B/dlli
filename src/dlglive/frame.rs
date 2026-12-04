@@ -29,25 +29,26 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CS_DROPSHADOW, CreateDialogIndirectParamW, CreateWindowExW, DLGTEMPLATE, DefWindowProcW,
-    DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetCursorPos, GetMessageW, GetParent,
-    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, HTCAPTION, HTCLIENT, IDC_ARROW,
-    IsDialogMessageW, LoadCursorW, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
+    DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetCursorPos, GetMenu, GetMessageW, GetParent,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, HMENU, HTCAPTION, HTCLIENT, IDC_ARROW,
+    IsDialogMessageW, LoadCursorW, MF_POPUP, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
     SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_SIZE, SW_SHOW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
-    SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    TranslateMessage, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND, WM_DESTROY,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_INITDIALOG, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCACTIVATE,
-    WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_PAINT, WM_SETFOCUS, WM_SYSCOMMAND, WNDCLASSEXW,
-    WS_CLIPCHILDREN, WS_POPUP,
+    SendMessageW, SetDlgItemTextW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, TranslateMessage, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND,
+    WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_INITDIALOG, WM_LBUTTONUP, WM_MENUCOMMAND,
+    WM_MENUSELECT, WM_MOUSEMOVE, WM_MOVE, WM_NCACTIVATE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK,
+    WM_PAINT, WM_SETFOCUS, WM_SYSCOMMAND, WNDCLASSEXW, WS_CLIPCHILDREN, WS_POPUP,
 };
 
-use super::{Look, Request, fit};
+use super::menu::{HOVER, attach_menu, describe, menu_dialog};
+use super::{Content, Look, Request, fit};
 use crate::dlgrender::sanitize_live;
 use crate::pe::res;
 
 const CLASS: &str = "dlli.preview";
 const RELAYOUT: u32 = WM_APP + 1;
 
-fn wide(s: &str) -> Vec<u16> {
+pub(super) fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 
@@ -57,11 +58,16 @@ struct Host {
     file: String,
     /// What the last button press would have done, or a hint.
     event: String,
+    /// The dialog: a child of the frame, or for a menu a window of its own
+    /// that the frame owns (menu bars only go on top-level windows).
     dlg: HWND,
+    owned: bool,
     font: HFONT,
     bold: HFONT,
     scale: f32,
     active: bool,
+    /// The owned dialog has focus, which counts as the frame having it.
+    content_active: bool,
     hover_close: bool,
     tracking: bool,
 }
@@ -141,20 +147,34 @@ unsafe fn client_size(hwnd: HWND) -> (i32, i32) {
     (r.right - r.left, r.bottom - r.top)
 }
 
+/// Puts the dialog in the frame, under the title bar. An owned one is placed
+/// on screen, so this runs again whenever the frame moves.
+unsafe fn place(hwnd: HWND, h: &Host) {
+    unsafe {
+        let (bar, gap) = h.metrics();
+        let (mut x, mut y) = (gap, bar + gap);
+        if h.owned {
+            let mut r: RECT = std::mem::zeroed();
+            GetWindowRect(hwnd, &mut r);
+            (x, y) = (r.left + x, r.top + y);
+        }
+        SetWindowPos(
+            h.dlg,
+            std::ptr::null_mut(),
+            x,
+            y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
 /// Sizes the frame around the dialog; `at` moves its top-left corner.
 unsafe fn layout(hwnd: HWND, h: &Host, at: Option<(i32, i32)>) {
     unsafe {
         let (dw, dh) = client_size(h.dlg);
         let (bar, gap) = h.metrics();
-        SetWindowPos(
-            h.dlg,
-            std::ptr::null_mut(),
-            gap,
-            bar + gap,
-            0,
-            0,
-            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-        );
         let (w, ht) = (dw + 2 * gap, dh + bar + 2 * gap);
         let flags = SWP_NOZORDER | SWP_NOACTIVATE;
         match at {
@@ -165,6 +185,7 @@ unsafe fn layout(hwnd: HWND, h: &Host, at: Option<(i32, i32)>) {
                 SetWindowPos(hwnd, std::ptr::null_mut(), r.left, r.top, w, ht, flags)
             }
         };
+        place(hwnd, h);
         InvalidateRect(hwnd, std::ptr::null(), 1);
     }
 }
@@ -270,7 +291,11 @@ unsafe fn paint(hwnd: HWND, h: &Host) {
 
         // A frame line around it all; accent while it has focus, like dlli's own.
         let line = ((1.5 * h.scale).round() as i32).max(1);
-        let c = if h.active { l.accent } else { l.border };
+        let c = if h.active || h.content_active {
+            l.accent
+        } else {
+            l.border
+        };
         for r in [
             RECT {
                 left: 0,
@@ -374,14 +399,24 @@ unsafe extern "system" fn frame_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
                 }
                 0
             }
+            // A child's caption only looks active when told so. An owned
+            // dialog keeps its own state: the frame goes inactive whenever
+            // it takes focus, and must not grey out its menu bar.
             WM_NCACTIVATE => {
-                SendMessageW(h.dlg, WM_NCACTIVATE, wp, 0);
+                if !h.owned {
+                    SendMessageW(h.dlg, WM_NCACTIVATE, wp, 0);
+                }
                 DefWindowProcW(hwnd, msg, wp, lp)
+            }
+            WM_MOVE if h.owned => {
+                place(hwnd, h);
+                0
             }
             WM_ACTIVATE => {
                 h.active = (wp & 0xFFFF) as u32 != WA_INACTIVE;
-                // A child's caption only looks active when told so.
-                SendMessageW(h.dlg, WM_NCACTIVATE, h.active as usize, 0);
+                if !h.owned {
+                    SendMessageW(h.dlg, WM_NCACTIVATE, h.active as usize, 0);
+                }
                 redraw_bar(hwnd, h);
                 if h.active {
                     SetFocus(h.dlg);
@@ -433,6 +468,42 @@ unsafe extern "system" fn dialog_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 wp as u32 & 0xFFF0,
                 SC_MOVE | SC_SIZE | SC_MINIMIZE | SC_MAXIMIZE
             ) as isize,
+            // The rest is for a menu's dialog, which is a window of its own.
+            WM_ACTIVATE => {
+                if let Some(h) = host(GetParent(hwnd)) {
+                    h.content_active = (wp & 0xFFFF) as u32 != WA_INACTIVE;
+                    redraw_bar(GetParent(hwnd), h);
+                }
+                0
+            }
+            // Alt+F4 there closes the preview.
+            WM_CLOSE => {
+                PostMessageW(GetParent(hwnd), WM_CLOSE, 0, 0);
+                1
+            }
+            WM_MENUSELECT => {
+                let (item, flags) = ((wp & 0xFFFF) as u32, ((wp >> 16) & 0xFFFF) as u32);
+                // lp is 0 when the menu closes; the last line stays.
+                if lp != 0
+                    && let Some(line) = describe(lp as HMENU, item, flags & MF_POPUP != 0)
+                {
+                    SetDlgItemTextW(hwnd, HOVER as i32, wide(&line).as_ptr());
+                }
+                1
+            }
+            // An item was chosen (by position, from MNS_NOTIFYBYPOS).
+            WM_MENUCOMMAND => {
+                let frame = GetParent(hwnd);
+                if let Some(h) = host(frame)
+                    && let Some(line) = describe(lp as HMENU, wp as u32, true)
+                {
+                    h.event = line;
+                    redraw_bar(frame, h);
+                }
+                1
+            }
+            // Enter and Esc in a menu's dialog: no buttons to press.
+            WM_COMMAND if lp == 0 && !GetMenu(hwnd).is_null() => 1,
             WM_COMMAND => {
                 let (id, code) = (wp & 0xFFFF, (wp >> 16) & 0xFFFF);
                 let frame = GetParent(hwnd);
@@ -495,7 +566,13 @@ fn register() {
 /// Shows the preview and runs it until it closes. `opened` hears, once,
 /// whether the window came up.
 pub fn run(req: Request, opened: impl FnOnce(Result<(), String>)) {
-    let (template, placeholders) = sanitize_live(&req.dialog);
+    let (template, placeholders, menu) = match &req.content {
+        Content::Dialog(d) => {
+            let (t, p) = sanitize_live(d);
+            (t, p, None)
+        }
+        Content::Menu(m) => (menu_dialog(), Vec::new(), Some(&m.items)),
+    };
     let bytes = res::write_dialog(&template);
     let mut aligned = vec![0u32; bytes.len().div_ceil(4)];
     // SAFETY: `aligned` holds at least bytes.len() bytes.
@@ -516,12 +593,18 @@ pub fn run(req: Request, opened: impl FnOnce(Result<(), String>)) {
             dwICC: 0xFFFF,
         };
         InitCommonControlsEx(&icc);
+        // A dialog's template can name the module's own images and icons; a
+        // menu's dialog is ours, so the module isn't needed for it.
         let path: Vec<u16> = req.module.as_os_str().encode_wide().chain([0]).collect();
-        let module = LoadLibraryExW(
-            path.as_ptr(),
-            std::ptr::null_mut(),
-            LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE,
-        );
+        let module = if menu.is_none() {
+            LoadLibraryExW(
+                path.as_ptr(),
+                std::ptr::null_mut(),
+                LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE,
+            )
+        } else {
+            std::ptr::null_mut()
+        };
 
         let class = wide(CLASS);
         let title = wide(&format!("dlli preview · {} · {}", req.name, req.file));
@@ -560,17 +643,23 @@ pub fn run(req: Request, opened: impl FnOnce(Result<(), String>)) {
             file: req.file,
             event,
             dlg: std::ptr::null_mut(),
+            owned: menu.is_some(),
             font: std::ptr::null_mut(),
             bold: std::ptr::null_mut(),
             scale: GetDpiForWindow(hwnd) as f32 / 96.0,
             active: true,
+            content_active: false,
             hover_close: false,
             tracking: false,
         }));
         (*host).fonts();
 
         let dlg = CreateDialogIndirectParamW(
-            module,
+            if module.is_null() {
+                GetModuleHandleW(std::ptr::null())
+            } else {
+                module
+            },
             aligned.as_ptr().cast::<DLGTEMPLATE>(),
             hwnd,
             Some(dialog_proc),
@@ -589,6 +678,9 @@ pub fn run(req: Request, opened: impl FnOnce(Result<(), String>)) {
             return;
         }
         (*host).dlg = dlg;
+        if let Some(items) = menu {
+            attach_menu(dlg, items, (*host).scale);
+        }
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, host as isize);
         let square = DWMWCP_ROUND;
         DwmSetWindowAttribute(
@@ -616,10 +708,15 @@ pub fn run(req: Request, opened: impl FnOnce(Result<(), String>)) {
         let y = (c.y - ht / 2).clamp(wa.top, (wa.bottom - ht).max(wa.top));
         layout(hwnd, &*host, Some((x, y)));
 
-        ShowWindow(dlg, SW_SHOW);
+        // The frame first: an owned dialog is shown above it.
         ShowWindow(hwnd, SW_SHOW);
-        SetForegroundWindow(hwnd);
-        SendMessageW(dlg, WM_NCACTIVATE, 1, 0);
+        ShowWindow(dlg, SW_SHOW);
+        if menu.is_some() {
+            SetForegroundWindow(dlg);
+        } else {
+            SetForegroundWindow(hwnd);
+            SendMessageW(dlg, WM_NCACTIVATE, 1, 0);
+        }
         opened(Ok(()));
 
         let mut msg: MSG = std::mem::zeroed();
