@@ -35,6 +35,7 @@ pub enum Cmd {
     ReducedMotion,
     Demangle,
     HelpLine,
+    IsolatePreviews,
     Settings,
     ShowConfig,
     Goto,
@@ -486,6 +487,7 @@ impl App {
             }
             Cmd::Demangle => self.s.demangle = !self.s.demangle,
             Cmd::HelpLine => self.s.help = !self.s.help,
+            Cmd::IsolatePreviews => self.s.isolate_previews = !self.s.isolate_previews,
             Cmd::Goto => {
                 if self.doc.is_some() {
                     self.goto = Some(Goto {
@@ -749,7 +751,7 @@ impl App {
     /// File › Settings: every setting in one list. Enter, space or a click changes
     /// the row; ←/→ step the theme. Changes apply and save straight away.
     fn settings_dialog(&mut self, ctx: &Context) {
-        const ROWS: usize = 8;
+        const ROWS: usize = 9;
         let Some(mut state) = self.settings.take() else {
             return;
         };
@@ -767,7 +769,7 @@ impl App {
             egui::Id::unique("settings"),
             "Settings",
             70,
-            15,
+            16,
             |ui, r| {
                 let p = pal(ui.ctx());
                 let list_r = Rect::from_min_size(r.min, Vec2::new(r.width(), ROWS as f32 * CH));
@@ -813,11 +815,16 @@ impl App {
                             "keys under the status bar",
                         ),
                         5 => (
+                            "Popups apart",
+                            check(s.isolate_previews).into(),
+                            "live previews in own process",
+                        ),
+                        6 => (
                             "Recent files",
                             format!("{} kept", s.recent.len()),
                             "enter clears them",
                         ),
-                        6 => ("Layout", "reset".into(), "enter puts panels back"),
+                        7 => ("Layout", "reset".into(), "enter puts panels back"),
                         _ => ("Settings file", config::FILE_NAME.into(), "enter shows it"),
                     };
                     t.text(Pos2::new(x0, y), label, Ink::new(fg));
@@ -841,9 +848,10 @@ impl App {
                     2 if changed => run.push(Cmd::Demangle),
                     3 if changed => run.push(Cmd::ReducedMotion),
                     4 if changed => run.push(Cmd::HelpLine),
-                    5 if changed => run.push(Cmd::ClearRecent),
-                    6 if changed => run.push(Cmd::ResetLayout),
-                    7 if changed => run.push(Cmd::ShowConfig),
+                    5 if changed => run.push(Cmd::IsolatePreviews),
+                    6 if changed => run.push(Cmd::ClearRecent),
+                    7 if changed => run.push(Cmd::ResetLayout),
+                    8 if changed => run.push(Cmd::ShowConfig),
                     _ => {}
                 }
 
@@ -1077,6 +1085,7 @@ impl eframe::App for App {
         let failed = self.failed;
         let generation = self.generation;
         let demangle = self.s.demangle;
+        let isolate_previews = self.s.isolate_previews;
         let doc = self.doc.as_ref();
         let deps = self.deps.as_ref();
         let (views, sel, log) = (&mut self.views, &mut self.sel, &self.log[..]);
@@ -1111,6 +1120,7 @@ impl eframe::App for App {
                     sel,
                     nav: &mut nav,
                     demangle,
+                    isolate_previews,
                     deps,
                     log,
                 };

@@ -26,6 +26,9 @@ const HEADER: &str = "\
 # demangle        show C++ names as they were declared
 # reduced_motion  no animation
 # help            the key help line under the status bar
+# isolate_previews
+#                 open live dialog previews in a process of their own, so
+#                 one that hangs or crashes can't take dlli down with it
 # recent          files opened lately, newest first (up to 8)
 # [window]        where the window was: position and size in points
 # [layout.*]      the dock: panels in each region, the front tab (`active`,
@@ -54,6 +57,8 @@ pub struct Settings {
     pub demangle: bool,
     pub reduced_motion: bool,
     pub help: bool,
+    /// Live dialog previews each run in a dlli process of their own.
+    pub isolate_previews: bool,
     pub recent: Vec<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window: Option<Window>,
@@ -69,6 +74,7 @@ impl Default for Settings {
             demangle: true,
             reduced_motion: false,
             help: true,
+            isolate_previews: true,
             recent: Vec::new(),
             window: None,
             layout: default_layout(),

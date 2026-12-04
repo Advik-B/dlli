@@ -91,6 +91,8 @@ pub struct Previews {
     /// A live popup being opened: which resource, and whether it worked.
     live: Option<(usize, Receiver<Result<(), String>>)>,
     live_error: Option<(usize, String)>,
+    /// The `isolate_previews` setting, set by the panel each frame.
+    pub isolate: bool,
 }
 
 impl Previews {
@@ -389,18 +391,21 @@ pub fn ui(
                     let c = r.center() * ctx.pixels_per_point();
                     (c.x.round() as i32, c.y.round() as i32)
                 });
-                let rx = dlglive::open(dlglive::Request {
-                    module: doc.path.clone(),
-                    dialog: (*d).clone(),
-                    name: format!("{} {}", r.kind, r.name),
-                    file: doc
-                        .path
-                        .file_name()
-                        .map(|f| f.to_string_lossy().into_owned())
-                        .unwrap_or_default(),
-                    look: dlglive::Look::new(&p),
-                    center,
-                });
+                let rx = dlglive::open(
+                    dlglive::Request {
+                        module: doc.path.clone(),
+                        dialog: (*d).clone(),
+                        name: format!("{} {}", r.kind, r.name),
+                        file: doc
+                            .path
+                            .file_name()
+                            .map(|f| f.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                        look: dlglive::Look::new(&p),
+                        center,
+                    },
+                    st.isolate,
+                );
                 st.live = Some((i, rx));
                 st.live_error = None;
             }

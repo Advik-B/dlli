@@ -132,6 +132,7 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
     if preview::handles(&r.kind) {
         let header = Rect::from_min_size(right.min, Vec2::new(right.width(), CH));
         let body = Rect::from_min_max(body.min + Vec2::new(0.0, CH), body.max);
+        cx.views.previews.isolate = cx.isolate_previews;
         preview::ui(
             ui,
             header,

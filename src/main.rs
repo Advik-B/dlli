@@ -13,6 +13,13 @@ mod win;
 use tui::grid::{CH, CW};
 
 fn main() -> eframe::Result {
+    // A live dialog preview running apart from the app (see dlglive).
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == dlglive::CHILD_FLAG)
+    {
+        std::process::exit(dlglive::child_main());
+    }
     let path = std::env::args_os().nth(1).map(std::path::PathBuf::from);
     // Portable: every setting lives in dlli.toml beside dlli.exe.
     let (config, settings, problem) = config::Config::load();

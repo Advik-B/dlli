@@ -224,6 +224,7 @@ pub struct Cx<'a> {
     pub sel: &'a mut Sel,
     pub nav: &'a mut Vec<Nav>,
     pub demangle: bool,
+    pub isolate_previews: bool,
     pub deps: Option<&'a DepCache>,
     pub log: &'a [LogLine],
 }
