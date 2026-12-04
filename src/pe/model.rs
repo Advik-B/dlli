@@ -1,0 +1,280 @@
+//! Everything the UI shows about one PE file, owned so it can cross threads.
+
+use std::{path::PathBuf, sync::Arc};
+
+#[derive(Clone, Debug, Default)]
+pub struct Field {
+    pub name: &'static str,
+    /// The raw number, for alignment and copying.
+    pub raw: u64,
+    /// Width in bytes, so hex prints with the right number of digits.
+    pub size: u8,
+    /// A human reading of it, e.g. `x64` or `2024-03-01 10:12:00 UTC`.
+    pub note: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct FieldGroup {
+    pub title: &'static str,
+    /// File offset of the structure.
+    pub offset: usize,
+    pub fields: Vec<Field>,
+}
+
+#[derive(Clone, Debug)]
+pub struct DataDir {
+    pub index: usize,
+    pub name: &'static str,
+    pub rva: u32,
+    pub size: u32,
+    /// Section the directory lives in, if any.
+    pub section: Option<usize>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Section {
+    pub name: String,
+    pub va: u32,
+    pub vsize: u32,
+    pub raw_offset: u32,
+    pub raw_size: u32,
+    pub characteristics: u32,
+    pub entropy: f32,
+}
+
+impl Section {
+    pub fn readable(&self) -> bool {
+        self.characteristics & 0x4000_0000 != 0
+    }
+    pub fn writable(&self) -> bool {
+        self.characteristics & 0x8000_0000 != 0
+    }
+    pub fn executable(&self) -> bool {
+        self.characteristics & 0x2000_0000 != 0
+    }
+    /// `r-x`, `rw-` and so on.
+    pub fn rwx(&self) -> String {
+        format!(
+            "{}{}{}",
+            if self.readable() { 'r' } else { '-' },
+            if self.writable() { 'w' } else { '-' },
+            if self.executable() { 'x' } else { '-' }
+        )
+    }
+    pub fn contains_rva(&self, rva: u32) -> bool {
+        let size = self.vsize.max(self.raw_size);
+        rva >= self.va && rva < self.va.saturating_add(size)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Export {
+    pub ordinal: u32,
+    /// None for forwarders and empty slots.
+    pub rva: Option<u32>,
+    pub name: Option<String>,
+    /// `NTDLL.RtlAllocateHeap` style target.
+    pub forward: Option<String>,
+    pub demangled: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ImportFn {
+    pub name: Option<String>,
+    pub ordinal: Option<u16>,
+    pub hint: Option<u16>,
+    pub demangled: Option<String>,
+    /// RVA of the IAT slot the loader fills in.
+    pub iat_rva: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct ImportModule {
+    pub name: String,
+    pub delay: bool,
+    pub functions: Vec<ImportFn>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Resource {
+    pub kind: String,
+    pub name: String,
+    pub lang: String,
+    pub rva: u32,
+    pub size: u32,
+    pub code_page: u32,
+    pub offset: Option<usize>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Version {
+    pub file_version: Option<String>,
+    pub product_version: Option<String>,
+    /// CompanyName, FileDescription, ... in file order.
+    pub strings: Vec<(String, String)>,
+    pub language: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Flag {
+    pub name: &'static str,
+    pub on: bool,
+    pub about: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Encoding {
+    Ascii,
+    Utf16,
+}
+
+#[derive(Clone, Debug)]
+pub struct FoundString {
+    pub offset: usize,
+    pub encoding: Encoding,
+    pub text: String,
+    pub section: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Dll,
+    Exe,
+    Driver,
+}
+
+impl Kind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Dll => "DLL",
+            Kind::Exe => "EXE",
+            Kind::Driver => "driver",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct PeDoc {
+    pub path: PathBuf,
+    pub file_name: String,
+    pub bytes: Arc<[u8]>,
+    pub is64: bool,
+    pub kind: Kind,
+    pub machine: u16,
+    pub image_base: u64,
+    pub entry_rva: u32,
+    pub subsystem: u16,
+    pub checksum_stored: u32,
+    pub checksum_computed: u32,
+    pub linker: String,
+    pub os_version: String,
+    pub size_of_image: u32,
+    pub headers: Vec<FieldGroup>,
+    pub data_dirs: Vec<DataDir>,
+    pub sections: Vec<Section>,
+    pub export_name: Option<String>,
+    pub exports: Vec<Export>,
+    pub imports: Vec<ImportModule>,
+    pub resources: Vec<Resource>,
+    pub version: Option<Version>,
+    pub manifest: Option<String>,
+    pub flags: Vec<Flag>,
+    pub pdb: Option<String>,
+    /// Entropy of each 256-byte block, 0..=8.
+    pub block_entropy: Vec<f32>,
+    pub strings: Vec<FoundString>,
+    /// Things that were off but did not stop parsing.
+    pub warnings: Vec<String>,
+}
+
+impl PeDoc {
+    pub fn machine_name(&self) -> &'static str {
+        machine_name(self.machine)
+    }
+
+    pub fn format_name(&self) -> &'static str {
+        if self.is64 { "PE32+" } else { "PE32" }
+    }
+
+    pub fn subsystem_name(&self) -> &'static str {
+        subsystem_name(self.subsystem)
+    }
+
+    pub fn section_of_rva(&self, rva: u32) -> Option<usize> {
+        self.sections.iter().position(|s| s.contains_rva(rva))
+    }
+
+    pub fn section_of_offset(&self, off: usize) -> Option<usize> {
+        self.sections.iter().position(|s| {
+            let start = s.raw_offset as usize;
+            off >= start && off < start + s.raw_size as usize
+        })
+    }
+
+    pub fn rva_to_offset(&self, rva: u32) -> Option<usize> {
+        let s = &self.sections[self.section_of_rva(rva)?];
+        let delta = rva - s.va;
+        (delta < s.raw_size).then(|| s.raw_offset as usize + delta as usize)
+    }
+
+    pub fn offset_to_rva(&self, off: usize) -> Option<u32> {
+        let s = &self.sections[self.section_of_offset(off)?];
+        Some(s.va + (off - s.raw_offset as usize) as u32)
+    }
+
+    pub fn import_count(&self) -> usize {
+        self.imports.iter().map(|m| m.functions.len()).sum()
+    }
+}
+
+pub fn machine_name(m: u16) -> &'static str {
+    match m {
+        0x014c => "x86",
+        0x8664 => "x64",
+        0xaa64 => "ARM64",
+        0xa641 => "ARM64EC",
+        0xa64e => "ARM64X",
+        0x01c4 => "ARMv7",
+        0x01c0 => "ARM",
+        0x0200 => "IA-64",
+        0 => "any",
+        _ => "unknown",
+    }
+}
+
+pub fn subsystem_name(s: u16) -> &'static str {
+    match s {
+        1 => "native",
+        2 => "Windows GUI",
+        3 => "Windows console",
+        5 => "OS/2 console",
+        7 => "POSIX console",
+        9 => "Windows CE GUI",
+        10 => "EFI application",
+        11 => "EFI boot driver",
+        12 => "EFI runtime driver",
+        13 => "EFI ROM",
+        14 => "Xbox",
+        16 => "boot application",
+        _ => "unknown",
+    }
+}
+
+pub const DATA_DIR_NAMES: [&str; 16] = [
+    "Export",
+    "Import",
+    "Resource",
+    "Exception",
+    "Security",
+    "Base relocation",
+    "Debug",
+    "Architecture",
+    "Global pointer",
+    "TLS",
+    "Load config",
+    "Bound import",
+    "IAT",
+    "Delay import",
+    "CLR runtime",
+    "Reserved",
+];

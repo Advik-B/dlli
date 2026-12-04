@@ -1,0 +1,284 @@
+//! Native window behaviour for our custom title bar on Windows.
+//!
+//! winit's undecorated window keeps `WS_CAPTION | WS_SIZEBOX`, so Aero Snap and
+//! the DWM shadow survive; what it lacks is non-client hit-testing. We wrap its
+//! window procedure and answer `WM_NCHITTEST` from rects the title bar publishes
+//! each frame:
+//!
+//! - over our maximise button: `HTMAXBUTTON`, which is what makes Windows 11
+//!   show the Snap Layouts flyout on hover. Windows then sends the clicks as
+//!   non-client messages, so we track hover/press ourselves and toggle on release.
+//! - over empty title-bar cells: `HTCAPTION` (drag, edge snap, double-click,
+//!   system menu on right-click).
+//! - along the edges: `HTLEFT` … `HTBOTTOMRIGHT` for native resizing.
+
+use egui::Rect;
+
+/// What the title bar tells the window procedure, in physical client pixels.
+#[derive(Clone, Debug)]
+pub struct Hits {
+    pub caption: Rect,
+    pub max_button: Rect,
+    /// Interactive things inside the caption (menus, other buttons).
+    pub no_drag: Vec<Rect>,
+}
+
+#[cfg(windows)]
+mod imp {
+    use std::sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicIsize, Ordering},
+    };
+
+    use egui::{Pos2, Rect};
+    use windows_sys::Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+        Graphics::{
+            Dwm::{
+                DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+                DwmSetWindowAttribute,
+            },
+            Gdi::ScreenToClient,
+        },
+        UI::{
+            HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
+            Input::KeyboardAndMouse::{TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent},
+            WindowsAndMessaging::*,
+        },
+    };
+
+    use super::Hits;
+
+    static HITS: Mutex<Option<Hits>> = Mutex::new(None);
+    static ORIGINAL: AtomicIsize = AtomicIsize::new(0);
+    static HOVER: AtomicBool = AtomicBool::new(false);
+    static PRESSED: AtomicBool = AtomicBool::new(false);
+    static CTX: OnceLock<egui::Context> = OnceLock::new();
+
+    pub fn install(hwnd: isize, ctx: egui::Context) {
+        let _ = CTX.set(ctx);
+        let hwnd = hwnd as HWND;
+        HWND_VAL.store(hwnd as isize, Ordering::Relaxed);
+        unsafe {
+            let pref = DWMWCP_ROUND;
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                &pref as *const _ as *const _,
+                std::mem::size_of_val(&pref) as u32,
+            );
+            let old = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, wndproc as *const () as isize);
+            ORIGINAL.store(old, Ordering::SeqCst);
+        }
+    }
+
+    static HWND_VAL: AtomicIsize = AtomicIsize::new(0);
+    static BORDER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
+
+    /// Colours the native one-pixel window border (Windows 11). Cheap to call every frame.
+    pub fn set_border(c: egui::Color32) {
+        let colorref = c.r() as u32 | (c.g() as u32) << 8 | (c.b() as u32) << 16;
+        if BORDER.swap(colorref, Ordering::Relaxed) == colorref {
+            return;
+        }
+        let hwnd = HWND_VAL.load(Ordering::Relaxed) as HWND;
+        if hwnd.is_null() {
+            return;
+        }
+        unsafe {
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR as u32,
+                &colorref as *const _ as *const _,
+                4,
+            );
+        }
+    }
+
+    pub fn publish(h: Hits) {
+        *HITS.lock().unwrap() = Some(h);
+    }
+
+    pub fn max_hovered() -> bool {
+        HOVER.load(Ordering::Relaxed)
+    }
+
+    pub fn max_pressed() -> bool {
+        PRESSED.load(Ordering::Relaxed)
+    }
+
+    fn repaint() {
+        if let Some(ctx) = CTX.get() {
+            ctx.request_repaint();
+        }
+    }
+
+    fn set_hover(on: bool) {
+        if HOVER.swap(on, Ordering::Relaxed) != on {
+            repaint();
+        }
+    }
+
+    fn lparam_point(lparam: LPARAM) -> POINT {
+        POINT {
+            x: (lparam & 0xffff) as i16 as i32,
+            y: ((lparam >> 16) & 0xffff) as i16 as i32,
+        }
+    }
+
+    unsafe fn call_original(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        let original = ORIGINAL.load(Ordering::SeqCst);
+        unsafe {
+            let proc: WNDPROC = std::mem::transmute(original);
+            CallWindowProcW(proc, hwnd, msg, wparam, lparam)
+        }
+    }
+
+    fn hit_test(hwnd: HWND, lparam: LPARAM) -> Option<u32> {
+        let mut pt = lparam_point(lparam);
+        let mut client = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        unsafe {
+            ScreenToClient(hwnd, &mut pt);
+            GetClientRect(hwnd, &mut client);
+        }
+        let (x, y) = (pt.x, pt.y);
+
+        if unsafe { IsZoomed(hwnd) } == 0 {
+            let dpi = unsafe { GetDpiForWindow(hwnd) };
+            let frame = unsafe {
+                GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi)
+                    + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)
+            };
+            let top_band = (frame / 2).max(2);
+            let left = x < client.left + frame;
+            let right = x >= client.right - frame;
+            let top = y < client.top + top_band;
+            let bottom = y >= client.bottom - frame;
+            let corner = frame * 2;
+            let near_left = x < client.left + corner;
+            let near_right = x >= client.right - corner;
+            let near_top = y < client.top + corner;
+            let near_bottom = y >= client.bottom - corner;
+            let ht = match () {
+                _ if (top && near_left) || (left && near_top) => Some(HTTOPLEFT),
+                _ if (top && near_right) || (right && near_top) => Some(HTTOPRIGHT),
+                _ if (bottom && near_left) || (left && near_bottom) => Some(HTBOTTOMLEFT),
+                _ if (bottom && near_right) || (right && near_bottom) => Some(HTBOTTOMRIGHT),
+                _ if left => Some(HTLEFT),
+                _ if right => Some(HTRIGHT),
+                _ if top => Some(HTTOP),
+                _ if bottom => Some(HTBOTTOM),
+                _ => None,
+            };
+            if ht.is_some() {
+                return ht;
+            }
+        }
+
+        let p = Pos2::new(x as f32, y as f32);
+        let hits = HITS.lock().unwrap();
+        let hits = hits.as_ref()?;
+        if hits.max_button.contains(p) {
+            return Some(HTMAXBUTTON);
+        }
+        if hits.caption.contains(p) && !hits.no_drag.iter().any(|r: &Rect| r.contains(p)) {
+            return Some(HTCAPTION);
+        }
+        None
+    }
+
+    unsafe extern "system" fn wndproc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            WM_NCHITTEST => {
+                if let Some(ht) = hit_test(hwnd, lparam) {
+                    return ht as LRESULT;
+                }
+            }
+            WM_NCMOUSEMOVE => {
+                let over = wparam as u32 == HTMAXBUTTON;
+                set_hover(over);
+                if over {
+                    let mut tme = TRACKMOUSEEVENT {
+                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE | TME_NONCLIENT,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    unsafe { TrackMouseEvent(&mut tme) };
+                }
+            }
+            WM_NCMOUSELEAVE => {
+                set_hover(false);
+                PRESSED.store(false, Ordering::Relaxed);
+            }
+            WM_MOUSEMOVE => set_hover(false),
+            WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if wparam as u32 == HTMAXBUTTON => {
+                PRESSED.store(true, Ordering::Relaxed);
+                repaint();
+                return 0;
+            }
+            WM_NCLBUTTONUP if wparam as u32 == HTMAXBUTTON => {
+                if PRESSED.swap(false, Ordering::Relaxed) {
+                    let cmd = if unsafe { IsZoomed(hwnd) } != 0 {
+                        SW_RESTORE
+                    } else {
+                        SW_MAXIMIZE
+                    };
+                    unsafe { ShowWindow(hwnd, cmd) };
+                }
+                repaint();
+                return 0;
+            }
+            _ => {}
+        }
+        unsafe { call_original(hwnd, msg, wparam, lparam) }
+    }
+}
+
+#[cfg(windows)]
+pub use imp::{install, max_hovered, max_pressed, publish, set_border};
+
+#[cfg(not(windows))]
+pub fn install(_: isize, _: egui::Context) {}
+#[cfg(not(windows))]
+pub fn publish(_: Hits) {}
+#[cfg(not(windows))]
+pub fn set_border(_: egui::Color32) {}
+#[cfg(not(windows))]
+pub fn max_hovered() -> bool {
+    false
+}
+#[cfg(not(windows))]
+pub fn max_pressed() -> bool {
+    false
+}
+
+/// True when this platform handles title-bar dragging and resizing natively.
+pub const NATIVE: bool = cfg!(windows);
+
+/// The window handle eframe created, as an integer.
+pub fn hwnd(cc: &eframe::CreationContext<'_>) -> Option<isize> {
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        match cc.window_handle().ok()?.as_raw() {
+            RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+            _ => None,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cc;
+        None
+    }
+}

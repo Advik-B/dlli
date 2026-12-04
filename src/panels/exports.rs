@@ -1,0 +1,107 @@
+//! Exports: ordinal, RVA, name (demangled if asked) and forwarders.
+
+use egui::{Rect, Ui};
+
+use super::{Cx, Nav, PanelId, Sel, filter_row, hex32, shown_name, thousands};
+use crate::pe::PeDoc;
+use crate::tui::dock::BodyOut;
+use crate::tui::grid::Ink;
+use crate::tui::list::ListOpts;
+use crate::tui::table::{Col, table};
+use crate::tui::theme::pal;
+
+const COLS: [Col; 4] = [
+    Col::num("Ord", 5),
+    Col::num("RVA", 8),
+    Col::grow("Name", 20),
+    Col::new("Section", 8),
+];
+
+pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
+    let p = pal(ui.ctx());
+    let id = cx.id(PanelId::Exports);
+    let demangle = cx.demangle;
+    let v = &mut cx.views.exports;
+    v.refresh(cx.generation, demangle, doc.exports.len(), |i, q| {
+        let e = &doc.exports[i];
+        let name = shown_name(e.name.as_deref(), e.demangled.as_deref(), demangle).to_lowercase();
+        name.contains(q)
+            || e.forward
+                .as_deref()
+                .is_some_and(|f| f.to_lowercase().contains(q))
+            || e.ordinal.to_string() == q
+    });
+    if doc.exports.is_empty() {
+        crate::tui::grid::Term::new(ui.painter().clone()).text_center(
+            rect,
+            "No exports.",
+            Ink::new(p.fg_muted),
+        );
+        return BodyOut::default();
+    }
+    let count = format!(
+        "{} of {}",
+        thousands(v.rows.len()),
+        thousands(doc.exports.len())
+    );
+    let body = filter_row(
+        ui,
+        rect,
+        id.with("filter"),
+        &mut v.filter,
+        &mut v.focus_filter,
+        cx.focused,
+        &count,
+    );
+
+    let rows = &v.rows;
+    let opts = ListOpts::new(ui, id)
+        .focused(cx.focused)
+        .appear(cx.generation);
+    let out = table(ui, body, &COLS, rows.len(), &mut v.list, opts, |r, c| {
+        let e = &doc.exports[rows[r]];
+        match c {
+            0 => (e.ordinal.to_string(), None),
+            1 => (
+                e.rva.map(hex32).unwrap_or_default(),
+                Some(Ink::new(p.fg_muted).plain()),
+            ),
+            2 => match &e.forward {
+                Some(f) => {
+                    let name = shown_name(e.name.as_deref(), e.demangled.as_deref(), demangle);
+                    let name = if name.is_empty() {
+                        "(by ordinal)"
+                    } else {
+                        name
+                    };
+                    (format!("{name} → {f}"), Some(Ink::new(p.info)))
+                }
+                None if e.name.is_none() => {
+                    ("(by ordinal)".into(), Some(Ink::new(p.fg_muted).italic()))
+                }
+                None => (
+                    shown_name(e.name.as_deref(), e.demangled.as_deref(), demangle).to_owned(),
+                    None,
+                ),
+            },
+            _ => {
+                let s = e
+                    .rva
+                    .and_then(|r| doc.section_of_rva(r))
+                    .map(|s| doc.sections[s].name.clone());
+                (s.unwrap_or_default(), Some(Ink::new(p.fg_muted)))
+            }
+        }
+    });
+    if (out.changed || out.clicked.is_some()) && !rows.is_empty() {
+        *cx.sel = Sel::Export(rows[v.list.selected]);
+    }
+    if let Some(i) = out.activated
+        && let Some(off) = doc.exports[rows[i]].rva.and_then(|r| doc.rva_to_offset(r))
+    {
+        cx.nav.push(Nav::Hex(off));
+    }
+    BodyOut {
+        thumb: Some(out.thumb),
+    }
+}

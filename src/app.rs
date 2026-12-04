@@ -1,0 +1,1231 @@
+//! The app: one open file, the dock of panels around it, and the chrome.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, channel};
+
+use egui::{Context, Key, KeyboardShortcut, Modifiers, Pos2, Rect, Ui, Vec2, ViewportCommand};
+
+use crate::config::{self, Config, Event, RECENT_MAX, Settings, default_layout};
+use crate::panels::{self, Cx, LogLine, Nav, PanelId, Sel, Views};
+use crate::pe::PeDoc;
+use crate::pe::deps::{Dep, DepCache, SearchPath};
+use crate::tui::dock::{self, BodyOut, Panel};
+use crate::tui::grid::{CH, CW, Ink, Term, truncate};
+use crate::tui::input::input;
+use crate::tui::list::{ListOpts, ListState, list};
+use crate::tui::menubar::{Item, Menu};
+use crate::tui::palette::{Command, PaletteState, palette};
+use crate::tui::statusbar::{Seg, help, statusbar};
+use crate::tui::theme::{self, Theme, pal};
+use crate::tui::titlebar::titlebar;
+use crate::tui::widgets::{Level, Toasts, dialog, empty_state};
+use crate::tui::{fonts, gridlint, motion};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Cmd {
+    Open,
+    OpenRecent(usize),
+    ClearRecent,
+    Close,
+    Quit,
+    Show(PanelId),
+    ResetLayout,
+    Theme(Theme),
+    Ligatures,
+    ReducedMotion,
+    Demangle,
+    HelpLine,
+    Settings,
+    ShowConfig,
+    Goto,
+    Palette,
+    GridLint,
+    FocusNext,
+    Fullscreen,
+    About,
+}
+
+enum Loaded {
+    Doc(Box<PeDoc>, Vec<Dep>),
+    Failed(PathBuf, String),
+}
+
+struct Goto {
+    text: String,
+    error: Option<String>,
+    focus: bool,
+}
+
+pub struct App {
+    s: Settings,
+    config: Config,
+    doc: Option<PeDoc>,
+    deps: Option<DepCache>,
+    loading: Option<(PathBuf, Receiver<Loaded>)>,
+    failed: bool,
+    generation: u64,
+    focused: PanelId,
+    views: Views,
+    sel: Sel,
+    log: Vec<LogLine>,
+    toasts: Toasts,
+    palette: PaletteState,
+    goto: Option<Goto>,
+    settings: Option<ListState>,
+    about: bool,
+    gridlint: bool,
+    title_sent: String,
+}
+
+impl App {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        path: Option<PathBuf>,
+        s: Settings,
+        config: Config,
+        problem: Option<String>,
+    ) -> Self {
+        let ctx = &cc.egui_ctx;
+        ctx.set_fonts(fonts::definitions(s.ligatures));
+        theme::apply(ctx, s.theme);
+        motion::set_reduced(ctx, s.reduced_motion);
+        if let Some(h) = crate::win::hwnd(cc) {
+            crate::win::install(h, ctx.clone());
+        }
+        let mut app = Self {
+            s,
+            config,
+            doc: None,
+            deps: None,
+            loading: None,
+            failed: false,
+            generation: 0,
+            focused: PanelId::Overview,
+            views: Views::default(),
+            sel: Sel::None,
+            log: Vec::new(),
+            toasts: Toasts::default(),
+            palette: PaletteState::default(),
+            goto: None,
+            settings: None,
+            about: false,
+            gridlint: false,
+            title_sent: String::new(),
+        };
+        app.log(
+            Level::Info,
+            "dlli ready. Open a DLL with ctrl+o or drop one on the window.",
+        );
+        if let Some(p) = &app.config.path {
+            app.log(Level::Info, format!("settings: {}", p.display()));
+        }
+        if let Some(msg) = problem {
+            app.log(Level::Warning, format!("warning: {msg}"));
+            app.toasts
+                .push(ctx, Level::Warning, format!("warning: {msg}"));
+        }
+        if let Some(p) = path {
+            app.open(ctx, p);
+        }
+        app
+    }
+
+    /// Applies what changed between `old` and the current settings.
+    fn apply(&mut self, ctx: &Context, old: &Settings) {
+        if old.ligatures != self.s.ligatures {
+            ctx.set_fonts(fonts::definitions(self.s.ligatures));
+        }
+        if old.theme != self.s.theme {
+            theme::apply(ctx, self.s.theme);
+        }
+        motion::set_reduced(ctx, self.s.reduced_motion);
+    }
+
+    /// Writes changed settings and picks up hand edits of `dlli.toml`.
+    fn sync_config(&mut self, ctx: &Context, force: bool) {
+        let now = ctx.input(|i| i.time);
+        // Look again in a second even when idle: a pending save, or a hand edit.
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        match self.config.tick(now, &self.s, force) {
+            Some(Event::Reloaded(new)) => {
+                let mut new = *new;
+                // The window stays where it is; everything else follows the file.
+                new.window = self.s.window;
+                let old = std::mem::replace(&mut self.s, new);
+                self.apply(ctx, &old);
+                self.log(
+                    Level::Success,
+                    format!("picked up changes to {}", config::FILE_NAME),
+                );
+                self.toasts.push(
+                    ctx,
+                    Level::Success,
+                    format!("Settings reloaded from {}", config::FILE_NAME),
+                );
+            }
+            Some(Event::Problem(msg)) => {
+                self.log(Level::Error, format!("error: {msg}"));
+                self.toasts.push(ctx, Level::Error, format!("error: {msg}"));
+            }
+            None => {}
+        }
+    }
+
+    /// Remembers where the window is, in whole points, unless it is maximised or minimised.
+    fn track_window(&mut self, ctx: &Context) {
+        let (outer, inner, max, min) = ctx.input(|i| {
+            let v = i.viewport();
+            (
+                v.outer_rect,
+                v.inner_rect,
+                v.maximized.unwrap_or(false),
+                v.minimized.unwrap_or(false),
+            )
+        });
+        if min {
+            return;
+        }
+        if max {
+            if let Some(w) = &mut self.s.window {
+                w.maximized = true;
+            }
+            return;
+        }
+        if let (Some(o), Some(i)) = (outer, inner) {
+            self.s.window = Some(config::Window {
+                x: o.min.x.round() as i32,
+                y: o.min.y.round() as i32,
+                width: i.width().round() as i32,
+                height: i.height().round() as i32,
+                maximized: false,
+            });
+        }
+    }
+
+    fn log(&mut self, level: Level, text: impl Into<String>) {
+        self.log.push(LogLine {
+            level,
+            text: text.into(),
+        });
+    }
+
+    // --- opening -------------------------------------------------------------
+
+    fn open(&mut self, ctx: &Context, path: PathBuf) {
+        let (tx, rx) = channel();
+        let wake = ctx.clone();
+        let p = path.clone();
+        std::thread::spawn(move || {
+            let msg = match crate::pe::parse::load(&p) {
+                Ok(doc) => {
+                    // The first level of the dependency tree comes from the file we just read.
+                    let search = SearchPath::for_module(&doc.path, doc.is64);
+                    let deps = doc
+                        .imports
+                        .iter()
+                        .map(|m| Dep {
+                            name: m.name.clone(),
+                            delay: m.delay,
+                            resolved: search.resolve(&m.name),
+                        })
+                        .collect();
+                    Loaded::Doc(Box::new(doc), deps)
+                }
+                Err(e) => Loaded::Failed(p, e.to_string()),
+            };
+            let _ = tx.send(msg);
+            wake.request_repaint();
+        });
+        self.log(Level::Info, format!("opening {}", path.display()));
+        self.loading = Some((path, rx));
+        self.failed = false;
+    }
+
+    fn poll_loading(&mut self, ctx: &Context) {
+        let Some((_, rx)) = &self.loading else { return };
+        let Ok(msg) = rx.try_recv() else { return };
+        self.loading = None;
+        match msg {
+            Loaded::Doc(doc, deps) => {
+                let search = SearchPath::for_module(&doc.path, doc.is64);
+                let cache = DepCache::new(search);
+                cache.seed(&doc.path, deps);
+                self.remember(&doc.path);
+                let msg = format!(
+                    "loaded {}: {} exports, {} imports from {} modules",
+                    doc.file_name,
+                    doc.exports.len(),
+                    doc.import_count(),
+                    doc.imports.len()
+                );
+                self.log(Level::Success, msg);
+                let warnings = doc.warnings.clone();
+                for w in &warnings {
+                    self.log(Level::Warning, format!("warning: {w}"));
+                }
+                if let Some(w) = warnings.first() {
+                    self.toasts
+                        .push(ctx, Level::Warning, format!("warning: {w}"));
+                } else {
+                    self.toasts
+                        .push(ctx, Level::Success, format!("Opened {}", doc.file_name));
+                }
+                self.doc = Some(*doc);
+                self.deps = Some(cache);
+                self.generation += 1;
+                self.views = Views::default();
+                self.sel = Sel::None;
+                self.failed = false;
+            }
+            Loaded::Failed(path, e) => {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                self.log(Level::Error, format!("error: {name}: {e}"));
+                self.toasts.push(ctx, Level::Error, format!("error: {e}"));
+                self.failed = true;
+            }
+        }
+    }
+
+    fn remember(&mut self, path: &Path) {
+        self.s.recent.retain(|p| p != path);
+        self.s.recent.insert(0, path.to_owned());
+        self.s.recent.truncate(RECENT_MAX);
+    }
+
+    fn pick_file(&mut self, ctx: &Context) {
+        let mut dlg = rfd::FileDialog::new()
+            .set_title("Open a DLL")
+            .add_filter(
+                "Portable executables",
+                &[
+                    "dll", "exe", "sys", "ocx", "cpl", "drv", "efi", "mui", "node", "pyd",
+                ],
+            )
+            .add_filter("All files", &["*"]);
+        if let Some(dir) = self.doc.as_ref().and_then(|d| d.path.parent()) {
+            dlg = dlg.set_directory(dir);
+        }
+        if let Some(p) = dlg.pick_file() {
+            self.open(ctx, p);
+        }
+    }
+
+    // --- commands --------------------------------------------------------------
+
+    fn menus(&self) -> Vec<Menu<Cmd>> {
+        let has_doc = self.doc.is_some();
+        let mut recent: Vec<Item<Cmd>> = self
+            .s
+            .recent
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let name = p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| p.display().to_string());
+                Item::new(format!("{} {name}", i + 1), Cmd::OpenRecent(i))
+            })
+            .collect();
+        if recent.is_empty() {
+            recent.push(Item::new("No recent files", Cmd::ClearRecent).enabled(false));
+        } else {
+            recent.push(Item::Separator);
+            recent.push(Item::new("Clear recent", Cmd::ClearRecent));
+        }
+        let mut file = vec![Item::new("Open…", Cmd::Open).key("ctrl+o"), Item::Separator];
+        file.extend(recent);
+        file.extend([
+            Item::Separator,
+            Item::new("Close", Cmd::Close).enabled(has_doc),
+            Item::Separator,
+            Item::new("Settings…", Cmd::Settings).key("ctrl+,"),
+            Item::new("Show settings file", Cmd::ShowConfig),
+            Item::Separator,
+            Item::new("Quit", Cmd::Quit).key("ctrl+q"),
+        ]);
+
+        let mut view: Vec<Item<Cmd>> = PanelId::ALL
+            .iter()
+            .map(|&p| {
+                Item::new(p.title(), Cmd::Show(p))
+                    .key(p.shortcut())
+                    .checked(self.s.layout.is_open(p))
+            })
+            .collect();
+        view.push(Item::Separator);
+        view.extend(Theme::ALL.iter().map(|&t| {
+            Item::new(format!("Theme: {}", t.name()), Cmd::Theme(t)).checked(self.s.theme == t)
+        }));
+        view.extend([
+            Item::Separator,
+            Item::new("Ligatures", Cmd::Ligatures).checked(self.s.ligatures),
+            Item::new("Demangle names", Cmd::Demangle)
+                .key("ctrl+d")
+                .checked(self.s.demangle),
+            Item::new("Reduced motion", Cmd::ReducedMotion).checked(self.s.reduced_motion),
+            Item::new("Help line", Cmd::HelpLine)
+                .key("?")
+                .checked(self.s.help),
+            Item::Separator,
+            Item::new("Reset layout", Cmd::ResetLayout),
+            Item::new("Maximize", Cmd::Fullscreen).key("f11"),
+            Item::new("Grid overlay", Cmd::GridLint)
+                .key("f12")
+                .checked(self.gridlint),
+        ]);
+
+        let go = vec![
+            Item::new("Go to offset…", Cmd::Goto)
+                .key("ctrl+g")
+                .enabled(has_doc),
+            Item::new("Next panel", Cmd::FocusNext).key("f6"),
+            Item::new("Commands…", Cmd::Palette).key("ctrl+k"),
+        ];
+        let help = vec![
+            Item::new("Keys", Cmd::HelpLine).key("?"),
+            Item::new("About dlli", Cmd::About),
+        ];
+        vec![
+            Menu {
+                label: "&File",
+                items: file,
+            },
+            Menu {
+                label: "&View",
+                items: view,
+            },
+            Menu {
+                label: "&Go",
+                items: go,
+            },
+            Menu {
+                label: "&Help",
+                items: help,
+            },
+        ]
+    }
+
+    /// Every menu item that can run, for the palette.
+    fn commands(menus: &[Menu<Cmd>]) -> Vec<Command<Cmd>> {
+        let mut out = Vec::new();
+        for m in menus {
+            let group = m.label.trim_start_matches('&');
+            for it in &m.items {
+                if let Item::Action {
+                    label,
+                    shortcut,
+                    action,
+                    enabled: true,
+                    ..
+                } = it
+                {
+                    let label = match action {
+                        Cmd::Show(_) => format!("Show {label}"),
+                        Cmd::OpenRecent(_) => format!(
+                            "Open recent: {}",
+                            label.split_once(' ').map_or(label.as_str(), |x| x.1)
+                        ),
+                        _ => label.clone(),
+                    };
+                    out.push(Command {
+                        label,
+                        group,
+                        shortcut: shortcut.clone(),
+                        action: action.clone(),
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    fn run(&mut self, ctx: &Context, cmd: Cmd) {
+        match cmd {
+            Cmd::Open => self.pick_file(ctx),
+            Cmd::OpenRecent(i) => {
+                if let Some(p) = self.s.recent.get(i).cloned() {
+                    self.open(ctx, p);
+                }
+            }
+            Cmd::ClearRecent => self.s.recent.clear(),
+            Cmd::Close => {
+                if let Some(d) = self.doc.take() {
+                    self.log(Level::Info, format!("closed {}", d.file_name));
+                }
+                self.deps = None;
+                self.sel = Sel::None;
+                self.views = Views::default();
+                self.generation += 1;
+            }
+            Cmd::Quit => {
+                self.sync_config(ctx, true);
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+            Cmd::Settings => self.settings = Some(ListState::default()),
+            Cmd::ShowConfig => self.show_config(ctx),
+            Cmd::Show(p) => self.show(p),
+            Cmd::ResetLayout => {
+                self.s.layout = default_layout();
+                self.focused = PanelId::Overview;
+            }
+            Cmd::Theme(t) => {
+                self.s.theme = t;
+                theme::apply(ctx, t);
+            }
+            Cmd::Ligatures => {
+                self.s.ligatures = !self.s.ligatures;
+                ctx.set_fonts(fonts::definitions(self.s.ligatures));
+            }
+            Cmd::ReducedMotion => {
+                self.s.reduced_motion = !self.s.reduced_motion;
+                motion::set_reduced(ctx, self.s.reduced_motion);
+            }
+            Cmd::Demangle => self.s.demangle = !self.s.demangle,
+            Cmd::HelpLine => self.s.help = !self.s.help,
+            Cmd::Goto => {
+                if self.doc.is_some() {
+                    self.goto = Some(Goto {
+                        text: String::new(),
+                        error: None,
+                        focus: true,
+                    });
+                }
+            }
+            Cmd::Palette => self.palette.open(),
+            Cmd::GridLint => self.gridlint = !self.gridlint,
+            Cmd::FocusNext => {
+                let shown: Vec<PanelId> = PanelId::ALL
+                    .into_iter()
+                    .filter(|&p| self.s.layout.is_shown(p))
+                    .collect();
+                if let Some(i) = shown.iter().position(|&p| p == self.focused) {
+                    self.focused = shown[(i + 1) % shown.len()];
+                } else if let Some(&p) = shown.first() {
+                    self.focused = p;
+                }
+            }
+            Cmd::Fullscreen => {
+                let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                ctx.send_viewport_cmd(ViewportCommand::Maximized(!max));
+            }
+            Cmd::About => self.about = true,
+        }
+    }
+
+    /// Opens `p` where it lives (or where it belongs), brings it to front and focuses it.
+    fn show(&mut self, p: PanelId) {
+        if !self.s.layout.is_open(p) {
+            self.s.layout.dock(p, p.home());
+        }
+        self.s.layout.show(p);
+        self.focused = p;
+    }
+
+    fn navigate(&mut self, nav: Nav, visible_rows: usize) {
+        let Some(doc) = &self.doc else { return };
+        match nav {
+            Nav::Show(p) => self.show(p),
+            Nav::Hex(off) => {
+                let off = off.min(doc.bytes.len().saturating_sub(1));
+                let rows = doc.bytes.len().div_ceil(16);
+                self.views.hex.col = off % 16;
+                self.views.hex.list.center_on(off / 16, rows, visible_rows);
+                self.sel = Sel::Byte(off);
+                self.show(PanelId::Hex);
+            }
+            Nav::Reveal(sel) => {
+                match &sel {
+                    Sel::Section(i) => {
+                        self.views
+                            .sections
+                            .center_on(*i, doc.sections.len(), visible_rows);
+                        self.show(PanelId::Sections);
+                    }
+                    Sel::Import(m, _) => {
+                        let v = &mut self.views.imports;
+                        v.filter.clear();
+                        v.open.insert(doc.imports[*m].name.clone());
+                        // Rows above it: each module, plus the functions of open ones.
+                        let row: usize = doc.imports[..*m]
+                            .iter()
+                            .map(|x| {
+                                1 + if v.open.contains(&x.name) {
+                                    x.functions.len()
+                                } else {
+                                    0
+                                }
+                            })
+                            .sum();
+                        let total: usize = doc
+                            .imports
+                            .iter()
+                            .map(|x| {
+                                1 + if v.open.contains(&x.name) {
+                                    x.functions.len()
+                                } else {
+                                    0
+                                }
+                            })
+                            .sum();
+                        v.list.center_on(row, total, visible_rows);
+                        self.show(PanelId::Imports);
+                    }
+                    _ => {}
+                }
+                self.sel = sel;
+            }
+        }
+    }
+
+    // --- keys ----------------------------------------------------------------------
+
+    fn keys(&mut self, ctx: &Context) {
+        let ctrl = |k| KeyboardShortcut::new(Modifiers::COMMAND, k);
+        let mut run = Vec::new();
+        ctx.input_mut(|i| {
+            for (sc, cmd) in [
+                (ctrl(Key::O), Cmd::Open),
+                (ctrl(Key::K), Cmd::Palette),
+                (ctrl(Key::G), Cmd::Goto),
+                (ctrl(Key::Q), Cmd::Quit),
+                (ctrl(Key::D), Cmd::Demangle),
+                (ctrl(Key::Comma), Cmd::Settings),
+                (
+                    KeyboardShortcut::new(Modifiers::NONE, Key::F11),
+                    Cmd::Fullscreen,
+                ),
+                (
+                    KeyboardShortcut::new(Modifiers::NONE, Key::F12),
+                    Cmd::GridLint,
+                ),
+                (
+                    KeyboardShortcut::new(Modifiers::NONE, Key::F6),
+                    Cmd::FocusNext,
+                ),
+            ] {
+                if i.consume_shortcut(&sc) {
+                    run.push(cmd);
+                }
+            }
+            let digits = [
+                Key::Num1,
+                Key::Num2,
+                Key::Num3,
+                Key::Num4,
+                Key::Num5,
+                Key::Num6,
+                Key::Num7,
+            ];
+            for (k, p) in digits.into_iter().zip(PanelId::ALL) {
+                if i.consume_key(Modifiers::ALT, k) {
+                    run.push(Cmd::Show(p));
+                }
+            }
+        });
+        for c in run {
+            self.run(ctx, c);
+        }
+    }
+
+    fn bindings(&self) -> Vec<(&'static str, &'static str)> {
+        let mut b: Vec<(&str, &str)> = Vec::new();
+        if self.doc.is_none() {
+            b.push(("ctrl+o", "open"));
+        }
+        match self.focused {
+            PanelId::Exports | PanelId::Strings => b.extend([
+                ("↑/k", "up"),
+                ("↓/j", "down"),
+                ("/", "filter"),
+                ("enter", "hex"),
+            ]),
+            PanelId::Imports | PanelId::Structure | PanelId::Dependencies | PanelId::Resources => b
+                .extend([
+                    ("↑/k", "up"),
+                    ("↓/j", "down"),
+                    ("←/→", "fold"),
+                    ("/", "filter"),
+                ]),
+            PanelId::Hex => {
+                b.extend([("↑↓←→", "move"), ("pgup/pgdn", "page"), ("ctrl+g", "go to")])
+            }
+            _ => b.extend([("↑/k", "up"), ("↓/j", "down"), ("enter", "open")]),
+        }
+        b.extend([
+            ("f6", "next panel"),
+            ("alt+←→↑↓", "move panel"),
+            ("ctrl+k", "commands"),
+        ]);
+        b
+    }
+
+    // --- dialogs ---------------------------------------------------------------------
+
+    fn goto_dialog(&mut self, ctx: &Context) -> Option<Nav> {
+        let doc = self.doc.as_ref()?;
+        let g = self.goto.as_mut()?;
+        let mut nav = None;
+        let mut done = false;
+        let out = dialog(ctx, egui::Id::unique("goto"), "Go to", 46, 7, |ui, r| {
+            let p = pal(ui.ctx());
+            let term = Term::new(ui.painter().clone());
+            term.text(
+                r.min + Vec2::new(CW, 0.0),
+                "A file offset, or an RVA with r or rva.",
+                Ink::new(p.fg_muted),
+            );
+            let field = Rect::from_min_size(
+                r.min + Vec2::new(CW, 2.0 * CH),
+                Vec2::new(r.width() - 2.0 * CW, CH),
+            );
+            let res = input(
+                ui,
+                field,
+                egui::Id::unique("goto-input"),
+                &mut g.text,
+                "1a2b0 or r 1000",
+                "> ",
+                std::mem::take(&mut g.focus),
+            );
+            if res.changed {
+                g.error = None;
+            }
+            if res.submitted {
+                match parse_goto(&g.text, doc) {
+                    Ok(off) => {
+                        nav = Some(Nav::Hex(off));
+                        done = true;
+                    }
+                    Err(e) => {
+                        g.error = Some(e);
+                        g.focus = true;
+                    }
+                }
+            }
+            let (msg, c) = match &g.error {
+                Some(e) => (format!("error: {e}"), p.error),
+                None => (format!("file is {:X} bytes", doc.bytes.len()), p.fg_faint),
+            };
+            term.text(r.min + Vec2::new(CW, 4.0 * CH), &msg, Ink::new(c));
+        });
+        if out.close || done {
+            self.goto = None;
+        }
+        nav
+    }
+
+    /// A dialog or the palette owns the keyboard while it is open.
+    fn modal(&self) -> bool {
+        self.palette.open || self.goto.is_some() || self.settings.is_some() || self.about
+    }
+
+    /// Shows `dlli.toml` in Explorer, selected (writing it first, so it exists).
+    fn show_config(&mut self, ctx: &Context) {
+        self.sync_config(ctx, true);
+        let Some(path) = self.config.path.clone() else {
+            return;
+        };
+        #[cfg(windows)]
+        let shown = std::process::Command::new("explorer")
+            .arg(format!("/select,{}", path.display()))
+            .spawn();
+        #[cfg(not(windows))]
+        let shown = std::process::Command::new("xdg-open")
+            .arg(path.parent().unwrap_or(&path))
+            .spawn();
+        if let Err(e) = shown {
+            self.toasts.push(
+                ctx,
+                Level::Error,
+                format!("error: can't open the folder: {e}"),
+            );
+        }
+    }
+
+    /// File › Settings: every setting in one list. Enter, space or a click changes
+    /// the row; ←/→ step the theme. Changes apply and save straight away.
+    fn settings_dialog(&mut self, ctx: &Context) {
+        const ROWS: usize = 8;
+        let Some(mut state) = self.settings.take() else {
+            return;
+        };
+        let mut run: Vec<Cmd> = Vec::new();
+        let s = self.s.clone();
+        let path = self.config.path.clone();
+        let error = self.config.error.clone();
+        let theme_step = |t: Theme, d: i32| {
+            let i = Theme::ALL.iter().position(|&x| x == t).unwrap_or(0) as i32;
+            Theme::ALL[(i + d).rem_euclid(Theme::ALL.len() as i32) as usize]
+        };
+
+        let out = dialog(
+            ctx,
+            egui::Id::unique("settings"),
+            "Settings",
+            70,
+            15,
+            |ui, r| {
+                let p = pal(ui.ctx());
+                let list_r = Rect::from_min_size(r.min, Vec2::new(r.width(), ROWS as f32 * CH));
+                // ←/→ on the theme row; space toggles like Enter.
+                let (left, right, space) = ui.input_mut(|i| {
+                    (
+                        i.consume_key(Modifiers::NONE, Key::ArrowLeft),
+                        i.consume_key(Modifiers::NONE, Key::ArrowRight),
+                        i.consume_key(Modifiers::NONE, Key::Space),
+                    )
+                });
+                let opts = ListOpts::new(ui, egui::Id::unique("settings-list"))
+                    .focused(true)
+                    .no_stagger();
+                let check = |on: bool| if on { "[✓]" } else { "[ ]" };
+                let lo = list(ui, list_r, ROWS, &mut state, opts, |t, row, st| {
+                    let fg = if st.lit { p.selection_fg } else { p.fg };
+                    let muted = if st.lit { p.selection_fg } else { p.fg_muted };
+                    let y = row.min.y;
+                    let x0 = row.min.x + CW;
+                    let x1 = row.min.x + 22.0 * CW;
+                    let x2 = row.min.x + 38.0 * CW;
+                    let (label, value, about): (&str, String, &str) = match st.index {
+                        0 => ("Theme", format!("‹ {} ›", s.theme.name()), "←/→ to change"),
+                        1 => (
+                            "Ligatures",
+                            check(s.ligatures).into(),
+                            "join -> == in names",
+                        ),
+                        2 => (
+                            "Demangle names",
+                            check(s.demangle).into(),
+                            "C++ names as declared",
+                        ),
+                        3 => (
+                            "Reduced motion",
+                            check(s.reduced_motion).into(),
+                            "no animation",
+                        ),
+                        4 => (
+                            "Help line",
+                            check(s.help).into(),
+                            "keys under the status bar",
+                        ),
+                        5 => (
+                            "Recent files",
+                            format!("{} kept", s.recent.len()),
+                            "enter clears them",
+                        ),
+                        6 => ("Layout", "reset".into(), "enter puts panels back"),
+                        _ => ("Settings file", config::FILE_NAME.into(), "enter shows it"),
+                    };
+                    t.text(Pos2::new(x0, y), label, Ink::new(fg));
+                    t.text(Pos2::new(x1, y), &value, Ink::new(fg).bold());
+                    t.text(Pos2::new(x2, y), about, Ink::new(muted));
+                });
+
+                let row = state.selected;
+                let changed = lo.activated.or(lo.clicked).is_some() || (space && row != 0);
+                let step =
+                    if right || (row == 0 && (space || lo.activated.or(lo.clicked).is_some())) {
+                        1
+                    } else if left {
+                        -1
+                    } else {
+                        0
+                    };
+                match row {
+                    0 if step != 0 => run.push(Cmd::Theme(theme_step(s.theme, step))),
+                    1 if changed => run.push(Cmd::Ligatures),
+                    2 if changed => run.push(Cmd::Demangle),
+                    3 if changed => run.push(Cmd::ReducedMotion),
+                    4 if changed => run.push(Cmd::HelpLine),
+                    5 if changed => run.push(Cmd::ClearRecent),
+                    6 if changed => run.push(Cmd::ResetLayout),
+                    7 if changed => run.push(Cmd::ShowConfig),
+                    _ => {}
+                }
+
+                // Where it all lives, and whether saving works.
+                let term = Term::new(ui.painter().clone());
+                let mut y = list_r.max.y + CH;
+                term.hline(
+                    r.min.x,
+                    r.max.x,
+                    y - CH,
+                    egui::Stroke::new(crate::tui::grid::STROKE_LIGHT, p.border),
+                );
+                let cols = (r.width() / CW) as usize - 2;
+                let shown = path
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| "nowhere: dlli.exe's folder is unknown".into());
+                // Keep the end of a long path: the file name matters most.
+                let shown = if shown.chars().count() > cols {
+                    format!(
+                        "…{}",
+                        shown
+                            .chars()
+                            .rev()
+                            .take(cols - 1)
+                            .collect::<Vec<_>>()
+                            .into_iter()
+                            .rev()
+                            .collect::<String>()
+                    )
+                } else {
+                    shown
+                };
+                term.text(Pos2::new(r.min.x + CW, y), &shown, Ink::new(p.fg).plain());
+                y += CH;
+                let (msg, c) = match &error {
+                    Some(e) => (format!("error: {e}"), p.error),
+                    None => (
+                        "Saved as you change things. Edits to the file apply live.".to_owned(),
+                        p.fg_muted,
+                    ),
+                };
+                term.text(
+                    Pos2::new(r.min.x + CW, y),
+                    &truncate(&msg, cols),
+                    Ink::new(c),
+                );
+                y += 2.0 * CH;
+                term.text(
+                    Pos2::new(r.min.x + CW, y),
+                    "↑↓ choose • enter/space change • ←/→ theme • esc close",
+                    Ink::new(p.fg_faint),
+                );
+            },
+        );
+        for c in run {
+            self.run(ctx, c);
+        }
+        if !out.close {
+            self.settings = Some(state);
+        }
+    }
+
+    fn about_dialog(&mut self, ctx: &Context) {
+        let out = dialog(ctx, egui::Id::unique("about"), "About", 48, 9, |ui, r| {
+            let p = pal(ui.ctx());
+            let t = Term::new(ui.painter().clone());
+            let x = r.min.x + CW;
+            let mut y = r.min.y;
+            for (s, ink) in [
+                (
+                    format!("dlli {}", env!("CARGO_PKG_VERSION")),
+                    Ink::new(p.accent).bold(),
+                ),
+                (String::new(), Ink::new(p.fg)),
+                ("A PE / DLL inspector.".to_owned(), Ink::new(p.fg)),
+                (
+                    "Headers, sections, exports, imports,".to_owned(),
+                    Ink::new(p.fg_muted),
+                ),
+                (
+                    "resources, strings, hex and dependencies.".to_owned(),
+                    Ink::new(p.fg_muted),
+                ),
+                (String::new(), Ink::new(p.fg)),
+                ("esc to close".to_owned(), Ink::new(p.fg_faint)),
+            ] {
+                t.text(Pos2::new(x, y), &s, ink);
+                y += CH;
+            }
+        });
+        if out.close {
+            self.about = false;
+        }
+    }
+
+    fn title(&self) -> String {
+        match (&self.doc, &self.loading) {
+            (_, Some((p, _))) => format!(
+                "{} — loading",
+                p.file_name()
+                    .map(|n| n.to_string_lossy())
+                    .unwrap_or_default()
+            ),
+            (Some(d), _) => format!("{} — {}", d.file_name, d.machine_name()),
+            _ => "dlli".to_owned(),
+        }
+    }
+}
+
+/// `1a2b0`, `0x1a2b0`, `r 1000`, `rva 0x1000` → a file offset.
+fn parse_goto(s: &str, doc: &PeDoc) -> Result<usize, String> {
+    let s = s.trim().to_ascii_lowercase();
+    let (rva, num) = if let Some(r) = s.strip_prefix("rva") {
+        (true, r)
+    } else if let Some(r) = s.strip_prefix('r') {
+        (true, r)
+    } else {
+        (false, s.as_str())
+    };
+    let num = num.trim();
+    let num = num.strip_prefix("0x").unwrap_or(num);
+    let v = u64::from_str_radix(num, 16).map_err(|_| format!("{:?} is not a hex number", num))?;
+    let off = if rva {
+        let r = u32::try_from(v).map_err(|_| "the RVA is too large".to_owned())?;
+        doc.rva_to_offset(r)
+            .ok_or_else(|| format!("RVA {r:X} is not backed by the file"))?
+    } else {
+        v as usize
+    };
+    if off >= doc.bytes.len() {
+        return Err(format!("{off:X} is past the end ({:X})", doc.bytes.len()));
+    }
+    Ok(off)
+}
+
+impl eframe::App for App {
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
+    }
+
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let p = pal(&ctx);
+        self.poll_loading(&ctx);
+        self.track_window(&ctx);
+        // Saved about once a second when something changed, and on the way out.
+        let closing = ctx.input(|i| i.viewport().close_requested());
+        self.sync_config(&ctx, closing);
+
+        // Files dropped on the window.
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .filter(|p| !p.as_os_str().is_empty())
+                .collect()
+        });
+        if let Some(path) = dropped.into_iter().next() {
+            self.open(&ctx, path);
+        }
+        if !self.modal() {
+            self.keys(&ctx);
+        }
+
+        let screen = ctx.content_rect();
+        ui.painter().rect_filled(screen, 0.0, p.bg);
+        let rows = (screen.height() / CH).floor().max(4.0);
+        let row = |i: f32| {
+            Rect::from_min_size(
+                Pos2::new(screen.min.x, screen.min.y + i * CH),
+                Vec2::new(screen.width(), CH),
+            )
+        };
+        let help_rows = if self.s.help { 1.0 } else { 0.0 };
+        let title_r = row(0.0);
+        let status_r = row(rows - 1.0 - help_rows);
+        let help_r = row(rows - 1.0);
+        let dock_r = Rect::from_min_max(
+            Pos2::new(screen.min.x, title_r.max.y),
+            Pos2::new(screen.max.x, status_r.min.y),
+        );
+        // Below the last whole row: the bar colour, so the bottom edge reads as one band.
+        ui.painter().rect_filled(
+            Rect::from_min_max(
+                Pos2::new(
+                    screen.min.x,
+                    (if self.s.help { help_r } else { status_r }).max.y,
+                ),
+                screen.max,
+            ),
+            0.0,
+            p.bg_bar,
+        );
+
+        // Title bar with the menus.
+        let menus = self.menus();
+        let title = self.title();
+        if title != self.title_sent {
+            ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
+            self.title_sent = title.clone();
+        }
+        let shown_title = self
+            .doc
+            .as_ref()
+            .map(|d| format!("{} — {}", d.file_name, d.machine_name()))
+            .unwrap_or_default();
+        let tout = titlebar(ui, title_r, &menus, &shown_title);
+        if let Some(c) = tout.action {
+            self.run(&ctx, c);
+        }
+
+        // Keep focus on something that's on screen.
+        if !self.s.layout.is_shown(self.focused) {
+            self.focused = self
+                .s
+                .layout
+                .side_of(self.focused)
+                .and_then(|s| self.s.layout.region(s).active())
+                .or(self.s.layout.center.active())
+                .unwrap_or(PanelId::Overview);
+        }
+
+        // The dock.
+        let mut nav: Vec<Nav> = Vec::new();
+        let mut open_clicked = false;
+        // A dialog or the palette owns the keyboard while it is open.
+        let modal = self.modal();
+        let loading = self.loading.is_some();
+        let failed = self.failed;
+        let generation = self.generation;
+        let demangle = self.s.demangle;
+        let doc = self.doc.as_ref();
+        let deps = self.deps.as_ref();
+        let (views, sel, log) = (&mut self.views, &mut self.sel, &self.log[..]);
+        // With nothing open, the front centre tab carries the empty state.
+        let center_tab = self.s.layout.center.active();
+        let dout = dock::dock(
+            ui,
+            dock_r,
+            &mut self.s.layout,
+            (!modal).then_some(self.focused),
+            &mut |ui, panel, rect, focused| {
+                if Some(panel) == center_tab && doc.is_none() && !loading {
+                    let (title, help) = if failed {
+                        (
+                            "That file didn't open.",
+                            "See the Log for why. Try another with ctrl+o.",
+                        )
+                    } else {
+                        ("No DLL open.", "Drop one here, or press ctrl+o.")
+                    };
+                    if empty_state(ui, rect, title, help, Some("Open a file"), generation) {
+                        open_clicked = true;
+                    }
+                    return BodyOut::default();
+                }
+                let mut cx = Cx {
+                    doc,
+                    loading,
+                    generation,
+                    focused,
+                    views,
+                    sel,
+                    nav: &mut nav,
+                    demangle,
+                    deps,
+                    log,
+                };
+                panels::ui(ui, panel, rect, &mut cx)
+            },
+        );
+        if let Some(f) = dout.focus {
+            self.focused = f;
+        }
+        if open_clicked {
+            self.pick_file(&ctx);
+        }
+        let visible = (dock_r.height() / CH) as usize / 2;
+        for n in nav {
+            self.navigate(n, visible);
+        }
+
+        // Status and help.
+        let (mode, text) = match (&self.loading, &self.doc) {
+            (Some((p, _)), _) => ("LOADING", p.display().to_string()),
+            (None, _) if self.failed => {
+                ("ERROR", "the last file didn't open: see the Log".to_owned())
+            }
+            (None, Some(d)) => ("READY", d.path.display().to_string()),
+            (None, None) => ("READY", "no file".to_owned()),
+        };
+        let mut segs: Vec<(String, Seg)> = Vec::new();
+        if let Sel::Byte(off) = self.sel {
+            segs.push((format!("@ {off:08X}"), Seg::Selection));
+        }
+        if let Some(d) = &self.doc {
+            segs.push((d.machine_name().to_owned(), Seg::Badge));
+            segs.push((d.format_name().to_owned(), Seg::Badge));
+            segs.push((panels::size(d.bytes.len()), Seg::Accent));
+        }
+        segs.truncate(3);
+        const HINT_COLS: f32 = 8.0;
+        let segs_x = statusbar(
+            ui,
+            status_r,
+            mode,
+            &text,
+            &segs,
+            if self.s.help { 0 } else { HINT_COLS as usize },
+        );
+        self.s.help = if self.s.help {
+            help(ui, help_r, &self.bindings(), true)
+        } else {
+            // Hidden: the faint `? keys` hint sits just left of the status segments.
+            let hint = Rect::from_min_max(
+                Pos2::new(segs_x - HINT_COLS * CW, status_r.min.y),
+                Pos2::new(segs_x, status_r.max.y),
+            );
+            help(ui, hint, &[], false)
+        };
+
+        // Overlays.
+        if self.palette.open {
+            let cmds = Self::commands(&menus);
+            if let Some(c) = palette(&ctx, &mut self.palette, &cmds) {
+                self.run(&ctx, c);
+            }
+        }
+        if let Some(n) = self.goto_dialog(&ctx) {
+            self.navigate(n, visible);
+        }
+        if self.settings.is_some() {
+            self.settings_dialog(&ctx);
+        }
+        if self.about {
+            self.about_dialog(&ctx);
+        }
+        // A drop target while files hover over the window.
+        if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
+            let painter = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::unique("drop"),
+            ));
+            painter.rect_filled(dock_r, 0.0, p.scrim);
+            let t = Term::new(painter);
+            t.text_center(dock_r, "Drop to open", Ink::new(p.accent).bold());
+        }
+        self.toasts.show(
+            &ctx,
+            Rect::from_min_max(dock_r.min, Pos2::new(dock_r.max.x, status_r.min.y)),
+        );
+        if self.gridlint {
+            gridlint::overlay(&ctx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_layout_has_every_panel_once() {
+        let l = default_layout();
+        for p in PanelId::ALL {
+            assert!(l.is_open(p), "{p:?} missing");
+        }
+    }
+
+    #[test]
+    fn goto_parses_offsets_and_rvas() {
+        let doc = crate::pe::parse::load(Path::new(r"C:\Windows\System32\kernel32.dll")).unwrap();
+        assert_eq!(parse_goto("0x40", &doc), Ok(0x40));
+        assert_eq!(parse_goto("40", &doc), Ok(0x40));
+        let text = doc.sections.iter().find(|s| s.name == ".text").unwrap();
+        assert_eq!(
+            parse_goto(&format!("rva {:x}", text.va), &doc),
+            Ok(text.raw_offset as usize)
+        );
+        assert!(parse_goto("zz", &doc).is_err());
+        assert!(parse_goto("ffffffff", &doc).is_err());
+    }
+}

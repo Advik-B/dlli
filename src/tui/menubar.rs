@@ -1,0 +1,367 @@
+//! MenuBar and Menu: Qt's QMenuBar with QMenus, drawn as TUI.
+//! Labels take `&` before the mnemonic letter; Alt+letter opens, F10 opens the first.
+
+use egui::{Area, Context, Id, Key, Modifiers, Order, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+
+use super::frame::{self, Border, BoxStyle};
+use super::grid::{CH, CW, Ink, STROKE_LIGHT, Term, width};
+use super::motion::{self, Ease};
+use super::theme::pal;
+use super::tokens;
+
+#[derive(Clone, Debug)]
+pub enum Item<A> {
+    Action {
+        label: String,
+        shortcut: String,
+        action: A,
+        checked: Option<bool>,
+        enabled: bool,
+    },
+    Separator,
+}
+
+impl<A> Item<A> {
+    pub fn new(label: impl Into<String>, action: A) -> Self {
+        Item::Action {
+            label: label.into(),
+            shortcut: String::new(),
+            action,
+            checked: None,
+            enabled: true,
+        }
+    }
+    pub fn key(mut self, s: &str) -> Self {
+        if let Item::Action { shortcut, .. } = &mut self {
+            *shortcut = s.to_owned();
+        }
+        self
+    }
+    pub fn checked(mut self, on: bool) -> Self {
+        if let Item::Action { checked, .. } = &mut self {
+            *checked = Some(on);
+        }
+        self
+    }
+    pub fn enabled(mut self, on: bool) -> Self {
+        if let Item::Action { enabled, .. } = &mut self {
+            *enabled = on;
+        }
+        self
+    }
+    fn selectable(&self) -> bool {
+        matches!(self, Item::Action { enabled: true, .. })
+    }
+}
+
+pub struct Menu<A> {
+    /// With `&` before the mnemonic: `&File`.
+    pub label: &'static str,
+    pub items: Vec<Item<A>>,
+}
+
+#[derive(Clone, Copy, Default, Debug)]
+struct State {
+    open: Option<usize>,
+    hot: usize,
+    /// Opened from the keyboard: keep the selection on the first item.
+    by_key: bool,
+}
+
+pub struct BarOut<A> {
+    pub action: Option<A>,
+    /// Rects of the menu titles (not draggable title-bar space).
+    pub title_rects: Vec<Rect>,
+    pub open: bool,
+}
+
+fn split_mnemonic(label: &str) -> (String, Option<usize>, Option<char>) {
+    match label.find('&') {
+        Some(i) => {
+            let clean = format!("{}{}", &label[..i], &label[i + 1..]);
+            let ch = label[i + 1..].chars().next();
+            (clean, Some(label[..i].chars().count()), ch)
+        }
+        None => (label.to_owned(), None, None),
+    }
+}
+
+/// Draws the menu titles in `row` starting at `x`, and the open menu below.
+pub fn menubar<A: Clone>(ui: &mut Ui, id: Id, x: f32, row: Rect, menus: &[Menu<A>]) -> BarOut<A> {
+    let ctx = ui.ctx().clone();
+    let p = pal(&ctx);
+    let mut st: State = ctx.data(|d| d.get_temp(id)).unwrap_or_default();
+    let mut out = BarOut {
+        action: None,
+        title_rects: Vec::new(),
+        open: false,
+    };
+
+    // Keys that open menus.
+    let typing = ctx.egui_wants_keyboard_input();
+    ui.input_mut(|i| {
+        if i.consume_key(Modifiers::NONE, Key::F10) {
+            st = State {
+                open: if st.open.is_some() { None } else { Some(0) },
+                hot: 0,
+                by_key: true,
+            };
+        }
+        if !typing {
+            for (mi, m) in menus.iter().enumerate() {
+                if let (_, _, Some(ch)) = split_mnemonic(m.label)
+                    && let Some(key) = Key::from_name(&ch.to_ascii_uppercase().to_string())
+                    && i.consume_key(Modifiers::ALT, key)
+                {
+                    st = State {
+                        open: Some(mi),
+                        hot: 0,
+                        by_key: true,
+                    };
+                }
+            }
+        }
+    });
+
+    let term = Term::new(ui.painter().clone());
+    let mut tx = x;
+    let mut rects = Vec::new();
+    for (mi, m) in menus.iter().enumerate() {
+        let (label, mn, _) = split_mnemonic(m.label);
+        let w = (width(&label) + 2) as f32 * CW;
+        let r = Rect::from_min_size(Pos2::new(tx, row.min.y), Vec2::new(w, CH));
+        let resp = ui.interact(r, id.with(("title", mi)), Sense::click());
+        if resp.clicked() {
+            st = if st.open == Some(mi) {
+                State::default()
+            } else {
+                State {
+                    open: Some(mi),
+                    hot: 0,
+                    by_key: false,
+                }
+            };
+        } else if resp.hovered() && st.open.is_some() && st.open != Some(mi) {
+            st = State {
+                open: Some(mi),
+                hot: 0,
+                by_key: false,
+            };
+        }
+        let on = st.open == Some(mi);
+        let (fg, bg) = if on {
+            (p.on_highlight, p.highlight)
+        } else if resp.hovered() {
+            (p.fg, p.bg_raised)
+        } else {
+            (p.fg_bar, p.bg_bar)
+        };
+        term.fill(r, bg);
+        let mut cx = tx + CW;
+        for (ci, ch) in label.chars().enumerate() {
+            let mut ink = Ink::new(fg);
+            if Some(ci) == mn {
+                ink = ink.underline();
+            }
+            cx = term.text(Pos2::new(cx, row.min.y), &ch.to_string(), ink);
+        }
+        rects.push(r);
+        tx += w;
+    }
+    out.title_rects = rects.clone();
+
+    if let Some(mi) = st.open {
+        let menu = &menus[mi];
+        let anchor = Pos2::new(rects[mi].min.x - CW, row.max.y);
+        match dropdown(&ctx, id.with(("menu", mi)), anchor, &menu.items, &mut st) {
+            DropOut::Chose(a) => {
+                out.action = Some(a);
+                st = State::default();
+            }
+            DropOut::Close => st = State::default(),
+            DropOut::Move(d) => {
+                let n = menus.len() as i32;
+                st = State {
+                    open: Some(((mi as i32 + d).rem_euclid(n)) as usize),
+                    hot: 0,
+                    by_key: true,
+                };
+            }
+            DropOut::Stay => {}
+        }
+        // A click anywhere else closes it.
+        let clicked_elsewhere = ctx.input(|i| i.pointer.any_pressed())
+            && ctx.pointer_interact_pos().is_some_and(|pos| {
+                !rects.iter().any(|r| r.contains(pos))
+                    && !ctx
+                        .layer_id_at(pos)
+                        .is_some_and(|l| l.id == id.with(("menu", mi)))
+            });
+        if clicked_elsewhere {
+            st = State::default();
+        }
+    }
+    out.open = st.open.is_some();
+    ctx.data_mut(|d| d.insert_temp(id, st));
+    out
+}
+
+enum DropOut<A> {
+    Chose(A),
+    Close,
+    Move(i32),
+    Stay,
+}
+
+fn dropdown<A: Clone>(
+    ctx: &Context,
+    id: Id,
+    anchor: Pos2,
+    items: &[Item<A>],
+    st: &mut State,
+) -> DropOut<A> {
+    let p = pal(ctx);
+    let label_w = items
+        .iter()
+        .map(|it| match it {
+            Item::Action { label, .. } => width(label),
+            Item::Separator => 0,
+        })
+        .max()
+        .unwrap_or(0);
+    let key_w = items
+        .iter()
+        .map(|it| match it {
+            Item::Action { shortcut, .. } => width(shortcut),
+            Item::Separator => 0,
+        })
+        .max()
+        .unwrap_or(0);
+    // frame | ✓␠ | label | gap | key | frame
+    let cols = 1 + 1 + 2 + label_w + 3 + key_w + 1 + 1;
+    let rows = items.len() + 2;
+    let rect = Rect::from_min_size(anchor, Vec2::new(cols as f32 * CW, rows as f32 * CH));
+
+    // Keyboard.
+    let selectable: Vec<usize> = (0..items.len())
+        .filter(|&i| items[i].selectable())
+        .collect();
+    if !selectable.contains(&st.hot) {
+        st.hot = selectable.first().copied().unwrap_or(0);
+    }
+    let mut result = DropOut::Stay;
+    ctx.input_mut(|i| {
+        let pos = selectable.iter().position(|&s| s == st.hot).unwrap_or(0);
+        if i.consume_key(Modifiers::NONE, Key::ArrowDown) && !selectable.is_empty() {
+            st.hot = selectable[(pos + 1) % selectable.len()];
+            st.by_key = true;
+        }
+        if i.consume_key(Modifiers::NONE, Key::ArrowUp) && !selectable.is_empty() {
+            st.hot = selectable[(pos + selectable.len() - 1) % selectable.len()];
+            st.by_key = true;
+        }
+        if i.consume_key(Modifiers::NONE, Key::ArrowRight) {
+            result = DropOut::Move(1);
+        }
+        if i.consume_key(Modifiers::NONE, Key::ArrowLeft) {
+            result = DropOut::Move(-1);
+        }
+        if i.consume_key(Modifiers::NONE, Key::Escape) {
+            result = DropOut::Close;
+        }
+        if (i.consume_key(Modifiers::NONE, Key::Enter)
+            || i.consume_key(Modifiers::NONE, Key::Space))
+            && let Some(Item::Action {
+                action,
+                enabled: true,
+                ..
+            }) = items.get(st.hot)
+        {
+            result = DropOut::Chose(action.clone());
+        }
+    });
+
+    let since = motion::since(ctx, id.with("open"), 1);
+    let t = motion::progress(ctx, since, 0.0, tokens::DURATION_FAST, Ease::Glide);
+
+    Area::new(id)
+        .order(Order::Foreground)
+        .fixed_pos(rect.min)
+        .show(ctx, |ui| {
+            ui.set_min_size(rect.size());
+            let mut term = Term::new(ui.painter().clone());
+            term.painter.multiply_opacity(t);
+            frame::draw(
+                &term,
+                rect,
+                &BoxStyle {
+                    fill: p.bg,
+                    elevated: Some(p.shadow_overlay),
+                    ..BoxStyle::new(Border::Rounded, p.accent)
+                },
+            );
+            let body =
+                Rect::from_min_max(rect.min + Vec2::new(CW, CH), rect.max - Vec2::new(CW, CH));
+            let bar_y = motion::tween(
+                ctx,
+                id.with("bar"),
+                st.hot as f32,
+                tokens::DURATION_FAST,
+                Ease::Snap,
+            );
+            if !selectable.is_empty() {
+                let bar = Rect::from_min_size(
+                    Pos2::new(body.min.x, body.min.y + bar_y * CH),
+                    Vec2::new(body.width(), CH),
+                );
+                term.fill(bar, p.selection_bg);
+            }
+            for (i, it) in items.iter().enumerate() {
+                let y = body.min.y + i as f32 * CH;
+                let r = Rect::from_min_size(Pos2::new(body.min.x, y), Vec2::new(body.width(), CH));
+                match it {
+                    Item::Separator => {
+                        term.hline(r.min.x, r.max.x, y, Stroke::new(STROKE_LIGHT, p.fg_faint));
+                    }
+                    Item::Action {
+                        label,
+                        shortcut,
+                        action,
+                        checked,
+                        enabled,
+                    } => {
+                        let resp = ui.interact(r, id.with(("item", i)), Sense::click());
+                        if resp.hovered()
+                            && *enabled
+                            && ctx.input(|i| i.pointer.delta() != Vec2::ZERO)
+                        {
+                            st.hot = i;
+                            st.by_key = false;
+                        }
+                        if resp.clicked() && *enabled {
+                            result = DropOut::Chose(action.clone());
+                        }
+                        let hot = st.hot == i;
+                        let fg = if !enabled {
+                            p.fg_faint
+                        } else if hot {
+                            p.selection_fg
+                        } else {
+                            p.fg
+                        };
+                        let mark = match checked {
+                            Some(true) => "✓",
+                            Some(false) => " ",
+                            None => " ",
+                        };
+                        let mark_c = if hot { p.selection_fg } else { p.success };
+                        term.text(Pos2::new(r.min.x + CW, y), mark, Ink::new(mark_c));
+                        term.text(Pos2::new(r.min.x + 3.0 * CW, y), label, Ink::new(fg));
+                        let kc = if hot { p.selection_fg } else { p.fg_muted };
+                        term.text_right(Pos2::new(r.max.x - CW, y), shortcut, Ink::new(kc));
+                    }
+                }
+            }
+        });
+    result
+}

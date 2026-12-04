@@ -1,0 +1,381 @@
+//! The dock panels. Each draws one view of the open file into a rect.
+
+use std::collections::HashSet;
+
+use egui::{Id, Key, Modifiers, Pos2, Rect, Ui, Vec2};
+use serde::{Deserialize, Serialize};
+
+use crate::pe::PeDoc;
+use crate::pe::deps::{DepCache, Resolved};
+use crate::tui::dock::{BodyOut, Panel};
+use crate::tui::grid::{CH, CW, Ink, Term};
+use crate::tui::input::input;
+use crate::tui::list::ListState;
+use crate::tui::theme::pal;
+use crate::tui::widgets::{Level, skeleton};
+
+pub mod deps;
+pub mod details;
+pub mod exports;
+pub mod headers;
+pub mod hex;
+pub mod imports;
+pub mod log;
+pub mod overview;
+pub mod resources;
+pub mod sections;
+pub mod strings;
+pub mod structure;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PanelId {
+    Structure,
+    Dependencies,
+    Overview,
+    Headers,
+    Sections,
+    Exports,
+    Imports,
+    Resources,
+    Hex,
+    Details,
+    Strings,
+    Log,
+}
+
+impl PanelId {
+    pub const ALL: [PanelId; 12] = [
+        PanelId::Overview,
+        PanelId::Headers,
+        PanelId::Sections,
+        PanelId::Exports,
+        PanelId::Imports,
+        PanelId::Resources,
+        PanelId::Hex,
+        PanelId::Structure,
+        PanelId::Dependencies,
+        PanelId::Details,
+        PanelId::Strings,
+        PanelId::Log,
+    ];
+
+    /// Where it goes when reopened from the View menu.
+    pub fn home(self) -> crate::tui::dock::Side {
+        use crate::tui::dock::Side;
+        match self {
+            PanelId::Structure | PanelId::Dependencies => Side::Left,
+            PanelId::Details => Side::Right,
+            PanelId::Strings | PanelId::Log => Side::Bottom,
+            _ => Side::Center,
+        }
+    }
+
+    pub fn shortcut(self) -> &'static str {
+        match self {
+            PanelId::Overview => "alt+1",
+            PanelId::Headers => "alt+2",
+            PanelId::Sections => "alt+3",
+            PanelId::Exports => "alt+4",
+            PanelId::Imports => "alt+5",
+            PanelId::Resources => "alt+6",
+            PanelId::Hex => "alt+7",
+            _ => "",
+        }
+    }
+}
+
+impl Panel for PanelId {
+    fn title(self) -> &'static str {
+        match self {
+            PanelId::Structure => "Structure",
+            PanelId::Dependencies => "Dependencies",
+            PanelId::Overview => "Overview",
+            PanelId::Headers => "Headers",
+            PanelId::Sections => "Sections",
+            PanelId::Exports => "Exports",
+            PanelId::Imports => "Imports",
+            PanelId::Resources => "Resources",
+            PanelId::Hex => "Hex",
+            PanelId::Details => "Details",
+            PanelId::Strings => "Strings",
+            PanelId::Log => "Log",
+        }
+    }
+    fn closable(self) -> bool {
+        self != PanelId::Overview
+    }
+}
+
+/// What is selected anywhere; the Details panel describes it.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub enum Sel {
+    #[default]
+    None,
+    Field(usize, usize),
+    DataDir(usize),
+    Section(usize),
+    Export(usize),
+    Import(usize, Option<usize>),
+    Resource(usize),
+    Str(usize),
+    Byte(usize),
+    Dep(String, Resolved),
+}
+
+/// Requests a panel makes of the app, handled after the dock is drawn.
+#[derive(Clone, Debug)]
+pub enum Nav {
+    Show(PanelId),
+    /// Put the hex cursor on a file offset and show the Hex panel.
+    Hex(usize),
+    /// Select something in its own panel and show that panel.
+    Reveal(Sel),
+}
+
+/// A list with a filter field on top.
+#[derive(Default)]
+pub struct Filtered {
+    pub filter: String,
+    pub list: ListState,
+    pub rows: Vec<usize>,
+    key: Option<(u64, String, bool)>,
+    pub focus_filter: bool,
+}
+
+impl Filtered {
+    /// Recomputes `rows` when the document, the filter or `flag` change.
+    pub fn refresh(
+        &mut self,
+        generation: u64,
+        flag: bool,
+        n: usize,
+        matches: impl Fn(usize, &str) -> bool,
+    ) {
+        let key = (generation, self.filter.to_lowercase(), flag);
+        if self.key.as_ref() == Some(&key) {
+            return;
+        }
+        let q = key.1.clone();
+        self.rows = (0..n).filter(|&i| q.is_empty() || matches(i, &q)).collect();
+        if self
+            .key
+            .as_ref()
+            .is_some_and(|k| k.0 != generation || k.1 != q)
+        {
+            self.list = ListState::default();
+        }
+        self.key = Some(key);
+    }
+}
+
+#[derive(Default)]
+pub struct TreeView {
+    pub filter: String,
+    pub list: ListState,
+    pub open: HashSet<String>,
+    pub focus_filter: bool,
+}
+
+#[derive(Default)]
+pub struct HexView {
+    pub list: ListState,
+    pub col: usize,
+}
+
+impl HexView {
+    pub fn offset(&self) -> usize {
+        self.list.selected * 16 + self.col
+    }
+}
+
+#[derive(Default)]
+pub struct Views {
+    pub overview_top: usize,
+    pub headers: ListState,
+    pub sections: ListState,
+    pub exports: Filtered,
+    pub imports: TreeView,
+    pub resources: TreeView,
+    pub resource_preview: ListState,
+    pub hex: HexView,
+    pub strings: Filtered,
+    pub log: ListState,
+    pub structure: TreeView,
+    pub deps: TreeView,
+    pub details_top: usize,
+}
+
+pub struct LogLine {
+    pub level: Level,
+    pub text: String,
+}
+
+/// Everything a panel may read or change.
+pub struct Cx<'a> {
+    pub doc: Option<&'a PeDoc>,
+    pub loading: bool,
+    /// Changes with each loaded file; restarts the stagger.
+    pub generation: u64,
+    pub focused: bool,
+    pub views: &'a mut Views,
+    pub sel: &'a mut Sel,
+    pub nav: &'a mut Vec<Nav>,
+    pub demangle: bool,
+    pub deps: Option<&'a DepCache>,
+    pub log: &'a [LogLine],
+}
+
+impl Cx<'_> {
+    pub fn id(&self, panel: PanelId) -> Id {
+        Id::unique(("panel", panel))
+    }
+}
+
+pub fn ui(ui: &mut Ui, panel: PanelId, rect: Rect, cx: &mut Cx) -> BodyOut {
+    if panel == PanelId::Log {
+        return log::ui(ui, rect, cx);
+    }
+    if cx.loading {
+        let term = Term::new(ui.painter().clone());
+        skeleton(&term, ui.ctx(), rect.shrink2(Vec2::new(CW, CH)), 5);
+        return BodyOut::default();
+    }
+    let Some(doc) = cx.doc else {
+        let p = pal(ui.ctx());
+        Term::new(ui.painter().clone()).text_center(rect, "Nothing open.", Ink::new(p.fg_faint));
+        return BodyOut::default();
+    };
+    match panel {
+        PanelId::Overview => overview::ui(ui, rect, doc, cx),
+        PanelId::Headers => headers::ui(ui, rect, doc, cx),
+        PanelId::Sections => sections::ui(ui, rect, doc, cx),
+        PanelId::Exports => exports::ui(ui, rect, doc, cx),
+        PanelId::Imports => imports::ui(ui, rect, doc, cx),
+        PanelId::Resources => resources::ui(ui, rect, doc, cx),
+        PanelId::Hex => hex::ui(ui, rect, doc, cx),
+        PanelId::Details => details::ui(ui, rect, doc, cx),
+        PanelId::Strings => strings::ui(ui, rect, doc, cx),
+        PanelId::Structure => structure::ui(ui, rect, doc, cx),
+        PanelId::Dependencies => deps::ui(ui, rect, doc, cx),
+        PanelId::Log => unreachable!(),
+    }
+}
+
+// --- shared helpers ----------------------------------------------------------
+
+/// A filter row: `/ ` prompt, the field, and a count at the right. Returns the rect below it.
+/// `/` focuses it when the panel has focus; Escape clears it.
+pub fn filter_row(
+    ui: &mut Ui,
+    rect: Rect,
+    id: Id,
+    filter: &mut String,
+    focus: &mut bool,
+    focused: bool,
+    count: &str,
+) -> Rect {
+    let p = pal(ui.ctx());
+    let row = Rect::from_min_size(
+        rect.min + Vec2::new(CW, 0.0),
+        Vec2::new(rect.width() - CW, CH),
+    );
+    let typing = ui.ctx().egui_wants_keyboard_input();
+    if focused && !typing && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Slash)) {
+        *focus = true;
+    }
+    let count_w = (count.chars().count() + 1) as f32 * CW;
+    let field = Rect::from_min_max(row.min, Pos2::new(row.max.x - count_w, row.max.y));
+    let out = input(ui, field, id, filter, "filter", "/ ", std::mem::take(focus));
+    if out.cancelled {
+        filter.clear();
+        out.response.surrender_focus();
+    }
+    if out.submitted {
+        out.response.surrender_focus();
+    }
+    Term::new(ui.painter().clone()).text_right(
+        Pos2::new(rect.max.x - CW, row.min.y),
+        count,
+        Ink::new(p.fg_muted),
+    );
+    Rect::from_min_max(Pos2::new(rect.min.x, rect.min.y + CH), rect.max)
+}
+
+pub fn hex32(v: u32) -> String {
+    format!("{v:08X}")
+}
+
+pub fn hex_sized(v: u64, bytes: u8) -> String {
+    match bytes {
+        1 => format!("{v:02X}"),
+        2 => format!("{v:04X}"),
+        8 => format!("{v:016X}"),
+        _ => format!("{v:08X}"),
+    }
+}
+
+/// `1,234,567`
+pub fn thousands(n: usize) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// `1.2 MB`
+pub fn size(n: usize) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut v = n as f64;
+    let mut u = 0;
+    while v >= 1024.0 && u < UNITS.len() - 1 {
+        v /= 1024.0;
+        u += 1;
+    }
+    if u == 0 {
+        format!("{n} B")
+    } else {
+        format!("{v:.1} {}", UNITS[u])
+    }
+}
+
+/// The export or import name to show, demangled when asked and possible.
+pub fn shown_name<'a>(
+    name: Option<&'a str>,
+    demangled: Option<&'a str>,
+    demangle: bool,
+) -> &'a str {
+    match (demangle, demangled, name) {
+        (true, Some(d), _) => d,
+        (_, _, Some(n)) => n,
+        _ => "",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers() {
+        assert_eq!(thousands(1234567), "1,234,567");
+        assert_eq!(thousands(12), "12");
+        assert_eq!(size(512), "512 B");
+        assert_eq!(size(1536), "1.5 KB");
+    }
+
+    #[test]
+    fn filtered_refreshes_on_change() {
+        let mut f = Filtered::default();
+        f.refresh(1, false, 5, |_, _| true);
+        assert_eq!(f.rows.len(), 5);
+        f.filter = "x".into();
+        f.refresh(1, false, 5, |i, _| i % 2 == 0);
+        assert_eq!(f.rows, vec![0, 2, 4]);
+    }
+}

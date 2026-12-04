@@ -1,0 +1,186 @@
+//! Finds the DLLs a module loads, the way the Windows loader would look for them,
+//! and reads their imports lazily on worker threads.
+
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Resolved {
+    File(PathBuf),
+    /// `api-ms-*` / `ext-ms-*`: a virtual name the loader maps through the API set schema.
+    ApiSet,
+    Missing,
+}
+
+#[derive(Clone, Debug)]
+pub struct Dep {
+    pub name: String,
+    pub delay: bool,
+    pub resolved: Resolved,
+}
+
+/// Where the loader looks, in order (SafeDllSearchMode, no manifest redirection).
+#[derive(Clone, Debug)]
+pub struct SearchPath {
+    pub dirs: Vec<PathBuf>,
+}
+
+impl SearchPath {
+    /// For a module at `path`, `is64` picks System32 or SysWOW64.
+    pub fn for_module(path: &Path, is64: bool) -> Self {
+        let mut dirs = Vec::new();
+        if let Some(dir) = path.parent() {
+            dirs.push(dir.to_owned());
+        }
+        let windows = std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+        let host64 = cfg!(target_pointer_width = "64");
+        let sys = if !is64 && host64 {
+            "SysWOW64"
+        } else {
+            "System32"
+        };
+        dirs.push(windows.join(sys));
+        dirs.push(windows.join("System"));
+        dirs.push(windows.clone());
+        if let Some(path_var) = std::env::var_os("PATH") {
+            dirs.extend(std::env::split_paths(&path_var));
+        }
+        dirs.dedup();
+        Self { dirs }
+    }
+
+    pub fn resolve(&self, name: &str) -> Resolved {
+        if is_api_set(name) {
+            return Resolved::ApiSet;
+        }
+        for dir in &self.dirs {
+            let p = dir.join(name);
+            if p.is_file() {
+                return Resolved::File(p);
+            }
+        }
+        Resolved::Missing
+    }
+}
+
+pub fn is_api_set(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.starts_with("api-ms-") || n.starts_with("ext-ms-")
+}
+
+/// True when `path` already appears among the ancestors (a cycle in the tree).
+pub fn is_cycle(ancestors: &[PathBuf], path: &Path) -> bool {
+    ancestors.iter().any(|a| same_file(a, path))
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
+}
+
+/// Reads only the import names of a module. Cheaper than a full parse.
+pub fn imports_of(path: &Path, search: &SearchPath) -> Result<Vec<Dep>, String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let doc = super::parse::parse(path, bytes.into()).map_err(|e| e.to_string())?;
+    let mut seen = std::collections::HashSet::new();
+    Ok(doc
+        .imports
+        .iter()
+        .filter(|m| seen.insert(m.name.to_ascii_lowercase()))
+        .map(|m| Dep {
+            name: m.name.clone(),
+            delay: m.delay,
+            resolved: search.resolve(&m.name),
+        })
+        .collect())
+}
+
+#[derive(Clone, Debug)]
+pub enum Children {
+    Loading,
+    Ready(Vec<Dep>),
+    Failed(String),
+}
+
+/// Lazily loaded dependency lists, keyed by lowercased path.
+#[derive(Clone)]
+pub struct DepCache {
+    search: Arc<SearchPath>,
+    map: Arc<Mutex<HashMap<String, Children>>>,
+}
+
+impl DepCache {
+    pub fn new(search: SearchPath) -> Self {
+        Self {
+            search: Arc::new(search),
+            map: Default::default(),
+        }
+    }
+
+    /// Children of `path`, starting a worker the first time it is asked.
+    /// `wake` is called when the worker is done (repaint).
+    pub fn children(&self, path: &Path, wake: impl FnOnce() + Send + 'static) -> Children {
+        let key = path.to_string_lossy().to_ascii_lowercase();
+        let mut map = self.map.lock().unwrap();
+        if let Some(c) = map.get(&key) {
+            return c.clone();
+        }
+        map.insert(key.clone(), Children::Loading);
+        drop(map);
+
+        let me = self.clone();
+        let path = path.to_owned();
+        std::thread::spawn(move || {
+            let result = match imports_of(&path, &me.search) {
+                Ok(deps) => Children::Ready(deps),
+                Err(e) => Children::Failed(e),
+            };
+            me.map.lock().unwrap().insert(key, result);
+            wake();
+        });
+        Children::Loading
+    }
+
+    /// Seeds the root's list from an already parsed document.
+    pub fn seed(&self, path: &Path, deps: Vec<Dep>) {
+        let key = path.to_string_lossy().to_ascii_lowercase();
+        self.map.lock().unwrap().insert(key, Children::Ready(deps));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn api_sets() {
+        assert!(is_api_set("api-ms-win-core-file-l1-1-0.dll"));
+        assert!(is_api_set("EXT-MS-win-foo.dll"));
+        assert!(!is_api_set("kernel32.dll"));
+    }
+
+    #[test]
+    fn cycles() {
+        let anc = vec![PathBuf::from(r"C:\Windows\System32\KERNEL32.dll")];
+        assert!(is_cycle(
+            &anc,
+            Path::new(r"c:\windows\system32\kernel32.dll")
+        ));
+        assert!(!is_cycle(&anc, Path::new(r"c:\windows\system32\ntdll.dll")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn finds_system_dlls() {
+        let search = SearchPath::for_module(Path::new(r"C:\nowhere\app.dll"), true);
+        match search.resolve("kernel32.dll") {
+            Resolved::File(p) => assert!(p.to_string_lossy().to_lowercase().contains("system32")),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(search.resolve("no-such-module-1234.dll"), Resolved::Missing);
+    }
+}
