@@ -22,6 +22,7 @@ pub mod hex;
 pub mod imports;
 pub mod log;
 pub mod overview;
+pub mod preview;
 pub mod resources;
 pub mod sections;
 pub mod strings;
@@ -198,6 +199,7 @@ pub struct Views {
     pub imports: TreeView,
     pub resources: TreeView,
     pub resource_preview: ListState,
+    pub previews: preview::Previews,
     pub hex: HexView,
     pub strings: Filtered,
     pub log: ListState,

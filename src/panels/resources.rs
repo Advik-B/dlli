@@ -3,7 +3,7 @@
 
 use egui::{Pos2, Rect, Stroke, Ui, Vec2};
 
-use super::{Cx, Nav, PanelId, Sel, size};
+use super::{Cx, Nav, PanelId, Sel, preview, size};
 use crate::pe::PeDoc;
 use crate::tui::codeblock::{code_view, xml};
 use crate::tui::dock::BodyOut;
@@ -129,6 +129,22 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
         Ink::new(p.accent).bold(),
     );
     let body = Rect::from_min_max(right.min + Vec2::new(0.0, CH), right.max);
+    if preview::handles(&r.kind) {
+        let header = Rect::from_min_size(right.min, Vec2::new(right.width(), CH));
+        let body = Rect::from_min_max(body.min + Vec2::new(0.0, CH), body.max);
+        preview::ui(
+            ui,
+            header,
+            body,
+            doc,
+            ri,
+            &mut cx.views.previews,
+            cx.focused,
+        );
+        return BodyOut {
+            thumb: Some(out.list.thumb),
+        };
+    }
     match r.kind.as_str() {
         "MANIFEST" => {
             let text = doc.manifest.clone().or_else(|| {

@@ -794,6 +794,7 @@ dependencies = [
  "egui",
  "msvc-demangler",
  "pelite",
+ "png",
  "raw-window-handle",
  "rfd",
  "serde",

@@ -28,6 +28,16 @@ fn main() {
     let out = env::var("OUT_DIR").unwrap();
     let out = Path::new(&out);
 
+    // Common Controls v6, so native dialog previews get themed controls
+    // (the default activation context gives the Windows 95 look).
+    if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
+        println!(
+            "cargo:rustc-link-arg-bins=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' \
+             version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'"
+        );
+    }
+
     for name in FONTS {
         let src = format!("TUI/fonts/{name}.woff2");
         println!("cargo:rerun-if-changed={src}");

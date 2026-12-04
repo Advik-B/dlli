@@ -3,6 +3,8 @@
 
 mod app;
 mod config;
+mod dlglive;
+mod dlgrender;
 mod panels;
 mod pe;
 mod tui;
