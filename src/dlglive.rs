@@ -118,7 +118,7 @@ mod imp {
         WNDCLASSEXW, WS_CLIPCHILDREN, WS_POPUP,
     };
 
-    use super::{Look, Request};
+    use super::{Look, Request, fit};
     use crate::dlgrender::sanitize_live;
     use crate::pe::res;
 
@@ -338,17 +338,7 @@ mod imp {
             // The last event, right-aligned. It says nothing real happened, so
             // it beats the file name for room, and is cut short only if it must.
             let right = close.left - cw;
-            let mut event = h.event.clone();
-            while !event.is_empty() && right - measure(dc, &event) < x + cw {
-                event.pop();
-                while event.ends_with(' ') || event.ends_with('…') {
-                    event.pop();
-                }
-                event.push('…');
-                if event == "…" {
-                    event.clear();
-                }
-            }
+            let event = fit(&h.event, right - x - cw, |s| measure(dc, s));
             let ex = right - measure(dc, &event);
             let file = format!(" · {}", h.file);
             if x + measure(dc, &file) + 2 * cw <= ex {
@@ -726,5 +716,40 @@ mod imp {
                 FreeLibrary(module);
             }
         }
+    }
+}
+
+/// `s`, cut to `max` as `width` measures it and ending in `…` when cut;
+/// empty if not even one character fits. At most one try per character.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn fit(s: &str, max: i32, width: impl Fn(&str) -> i32) -> String {
+    if width(s) <= max {
+        return s.to_owned();
+    }
+    let chars: Vec<char> = s.chars().collect();
+    for n in (1..chars.len()).rev() {
+        let head: String = chars[..n].iter().collect();
+        let cut = format!("{}…", head.trim_end());
+        if width(&cut) <= max {
+            return cut;
+        }
+    }
+    String::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fit;
+
+    #[test]
+    fn fit_cuts_and_always_ends() {
+        let w = |s: &str| s.chars().count() as i32;
+        assert_eq!(fit("no DLL code runs here", 30, w), "no DLL code runs here");
+        assert_eq!(fit("no DLL code runs here", 10, w), "no DLL co…");
+        // a cut that lands on a space doesn't leave "no …"
+        assert_eq!(fit("no DLL code", 4, w), "no…");
+        assert_eq!(fit("abc", 1, w), "");
+        assert_eq!(fit("abc", -5, w), "");
+        assert_eq!(fit("", 0, w), "");
     }
 }

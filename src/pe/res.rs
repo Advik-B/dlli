@@ -297,7 +297,6 @@ pub fn group(b: &[u8]) -> Result<Vec<GroupEntry>, String> {
         .collect()
 }
 
-
 /// A name or an ordinal, as templates write them.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NameOrId {
