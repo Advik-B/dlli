@@ -132,7 +132,7 @@ pub fn render(module: &Path, dialog: &Dialog) -> Result<Rendered, String> {
 
     use windows_sys::Win32::Foundation::{FreeLibrary, GetLastError, HWND, LPARAM, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Dwm::{
-        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmFlush, DwmSetWindowAttribute,
     };
     use windows_sys::Win32::Graphics::Gdi::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
@@ -149,14 +149,20 @@ pub fn render(module: &Path, dialog: &Dialog) -> Result<Rendered, String> {
         CreateDialogIndirectParamW, DLGTEMPLATE, DestroyWindow, DispatchMessageW, GetSystemMetrics,
         GetWindowRect, MSG, PM_REMOVE, PeekMessageW, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
         SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, ShowWindow,
-        TranslateMessage, WM_INITDIALOG,
+        TranslateMessage,
     };
 
     const PW_RENDERFULLCONTENT: u32 = 2;
 
-    unsafe extern "system" fn proc(_: HWND, msg: u32, _: WPARAM, _: LPARAM) -> isize {
-        // TRUE from WM_INITDIALOG lets Windows set focus; nothing else is handled.
-        (msg == WM_INITDIALOG) as isize
+    // One at a time, so stepping through a long list never has dozens of
+    // hidden dialogs alive at once.
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+
+    unsafe extern "system" fn proc(_: HWND, _: u32, _: WPARAM, _: LPARAM) -> isize {
+        // FALSE from WM_INITDIALOG: no control gets focus, so the snapshot has
+        // no caret or focus rectangle. Nothing else is handled.
+        0
     }
 
     let (template, placeholders) = sanitize(dialog);
@@ -281,11 +287,33 @@ pub fn render(module: &Path, dialog: &Dialog) -> Result<Rendered, String> {
             Err("couldn't make a bitmap to draw into".to_owned())
         } else {
             let old = SelectObject(dc, bmp);
-            let ok =
-                PrintWindow(hwnd, dc, PW_RENDERFULLCONTENT) != 0 || PrintWindow(hwnd, dc, 0) != 0;
-            GdiFlush();
             let n = (w * h) as usize;
             let bgra = std::slice::from_raw_parts(bits.cast::<u8>(), n * 4);
+            // DWM hands back its copy of the window. That copy can be empty
+            // (all zero) before DWM draws it, or one flat black for windows it
+            // never draws, like borderless child pages held off-screen; the call
+            // succeeds either way. A real dialog is never one flat colour, so
+            // wait a frame and retry, then have the window paint itself into our
+            // DC instead, which doesn't go through DWM.
+            let flat = || {
+                GdiFlush();
+                let px = bgra.as_chunks::<4>().0;
+                px.iter().all(|p| p[..3] == px[0][..3])
+            };
+            let mut ok = false;
+            for attempt in 1..=3 {
+                DwmFlush();
+                if PrintWindow(hwnd, dc, PW_RENDERFULLCONTENT) != 0 && !flat() {
+                    ok = true;
+                    break;
+                }
+                pump(20 * attempt);
+            }
+            if !ok {
+                // The window painted itself, so a flat result is what it is:
+                // a dialog with no controls really is one colour.
+                ok = PrintWindow(hwnd, dc, 0) != 0;
+            }
             let rgba: Vec<u8> = bgra
                 .as_chunks::<4>()
                 .0
@@ -412,5 +440,35 @@ mod tests {
             drawn += 1;
         }
         assert!(drawn > 0);
+    }
+
+    /// A page with no controls is one flat colour, which is also what a
+    /// failed capture looks like; it must still come back as a picture.
+    #[cfg(windows)]
+    #[test]
+    fn renders_an_empty_page() {
+        let d = Dialog {
+            extended: true,
+            help_id: 0,
+            ex_style: 0,
+            style: res::WS_CHILD | DS_CONTROL | res::DS_SETFONT,
+            x: 0,
+            y: 0,
+            cx: 120,
+            cy: 60,
+            menu: NameOrId::None,
+            class: NameOrId::None,
+            title: String::new(),
+            font: Some(res::Font {
+                points: 8,
+                weight: 400,
+                italic: false,
+                charset: 1,
+                face: "MS Shell Dlg".into(),
+            }),
+            controls: vec![],
+        };
+        let out = render(Path::new(r"C:\Windows\System32\comdlg32.dll"), &d).unwrap();
+        assert!(out.image.width > 0 && out.image.height > 0);
     }
 }
