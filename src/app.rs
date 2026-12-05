@@ -53,6 +53,7 @@ pub enum Cmd {
     EditorCommand(String),
     /// Help › Keys: shows the help line (? toggles it).
     ShowHelp,
+    Tour,
     /// A command asked about first (clearing recent files, resetting the
     /// layout), now confirmed.
     Confirmed(Box<Cmd>),
@@ -92,6 +93,8 @@ pub struct App {
     goto: Option<Goto>,
     settings: Option<ListState>,
     about: bool,
+    /// The first-run tour, at this step.
+    tour: Option<usize>,
     /// A command waiting for a yes (see `Cmd::Confirmed`).
     confirm: Option<Cmd>,
     gridlint: bool,
@@ -113,6 +116,7 @@ impl App {
         if let Some(h) = crate::win::hwnd(cc) {
             crate::win::install(h, ctx.clone());
         }
+        let tour = (!s.tour_done).then_some(0);
         let mut app = Self {
             s,
             config,
@@ -133,6 +137,7 @@ impl App {
             goto: None,
             settings: None,
             about: false,
+            tour,
             confirm: None,
             gridlint: false,
             title_sent: String::new(),
@@ -445,6 +450,7 @@ impl App {
         ];
         let help = vec![
             Item::new("Keys", Cmd::ShowHelp).key("?"),
+            Item::new("Tour", Cmd::Tour),
             Item::new("About dlli", Cmd::About),
         ];
         vec![
@@ -605,6 +611,7 @@ impl App {
             Cmd::ScriptTimeout(s) => self.s.script_timeout = s,
             Cmd::EditorCommand(c) => self.s.editor = c,
             Cmd::ShowHelp => self.s.help = true,
+            Cmd::Tour => self.tour = Some(0),
         }
     }
 
@@ -875,6 +882,7 @@ impl App {
             || self.settings.is_some()
             || self.about
             || self.confirm.is_some()
+            || self.tour.is_some()
     }
 
     /// Shows `dlli.toml` in Explorer, selected (writing it first, so it exists).
@@ -1576,6 +1584,8 @@ impl eframe::App for App {
         // With nothing open, the front centre tab carries the empty state.
         let mut drawn = Vec::new();
         let center_tab = self.s.layout.center.active();
+        // Where the panels the tour points at were drawn.
+        let mut bodies: Vec<(PanelId, Rect)> = Vec::new();
         let dout = dock::dock(
             ui,
             dock_r,
@@ -1583,6 +1593,7 @@ impl eframe::App for App {
             (!modal).then_some(self.focused),
             self.s.floats_stay,
             &mut |ui, panel, rect, focused| {
+                bodies.push((panel, rect));
                 if Some(panel) == center_tab && doc.is_none() && !loading {
                     let (title, help) = if failed {
                         (
@@ -1672,6 +1683,30 @@ impl eframe::App for App {
         };
 
         // Overlays.
+        if let Some(k) = self.tour {
+            let body = |ps: &[PanelId]| {
+                bodies
+                    .iter()
+                    .find(|(b, _)| ps.contains(b))
+                    .map(|(_, r)| r.expand2(Vec2::new(CW, CH)))
+            };
+            let areas = crate::tour::Areas {
+                center: center_tab.and_then(|c| body(&[c])),
+                left: body(&[PanelId::Structure, PanelId::Dependencies]),
+                bottom: body(&[PanelId::Strings, PanelId::Log]),
+                top: title_r,
+                status: Rect::from_min_max(status_r.min, screen.max),
+            };
+            match crate::tour::show(&ctx, k, &areas) {
+                crate::tour::Out::Next if k + 1 < crate::tour::LEN => self.tour = Some(k + 1),
+                crate::tour::Out::Back => self.tour = Some(k.saturating_sub(1)),
+                crate::tour::Out::Next | crate::tour::Out::Close => {
+                    self.tour = None;
+                    self.s.tour_done = true;
+                }
+                crate::tour::Out::Stay => {}
+            }
+        }
         if self.palette.open {
             let cmds = Self::commands(&menus);
             if let Some(c) = palette(&ctx, &mut self.palette, &cmds) {

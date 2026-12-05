@@ -16,6 +16,7 @@ mod pe;
 mod runner;
 mod session;
 mod sigs;
+mod tour;
 mod tui;
 mod win;
 

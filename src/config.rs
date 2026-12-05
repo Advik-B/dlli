@@ -26,6 +26,7 @@ const HEADER: &str = "\
 # demangle        show C++ names as they were declared
 # reduced_motion  no animation
 # help            the key help line under the status bar
+# tour_done       the first-run tour was seen; false shows it again
 # isolate_previews
 #                 open live dialog previews in a process of their own, so
 #                 one that hangs or crashes can't take dlli down with it
@@ -70,6 +71,8 @@ pub struct Settings {
     pub demangle: bool,
     pub reduced_motion: bool,
     pub help: bool,
+    /// The first-run tour was seen (or skipped).
+    pub tour_done: bool,
     /// Live dialog previews each run in a dlli process of their own.
     pub isolate_previews: bool,
     /// Floating panels stay on screen when dlli's window is minimised.
@@ -98,6 +101,7 @@ impl Default for Settings {
             demangle: true,
             reduced_motion: false,
             help: true,
+            tour_done: false,
             isolate_previews: true,
             floats_stay: true,
             call_timeout: 10,

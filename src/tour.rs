@@ -1,0 +1,258 @@
+//! The first-run tour: a few steps, each outlining part of the window with
+//! a card that says what it's for. It shows once (`tour_done` in
+//! dlli.toml), and again from Help › Tour.
+
+use egui::{
+    Area, Context, CornerRadius, Id, Key, LayerId, Modifiers, Order, Pos2, Rect, Sense, Stroke,
+    StrokeKind, Vec2,
+};
+
+use crate::tui::grid::{CH, CW, Ink, RADIUS_OVERLAY, STROKE_HEAVY, STROKE_LIGHT, Term, width};
+use crate::tui::theme::pal;
+use crate::tui::widgets::button;
+
+/// The parts of the window a step can point at, where they are this frame.
+pub struct Areas {
+    /// The centre panel.
+    pub center: Option<Rect>,
+    /// Structure, on the left.
+    pub left: Option<Rect>,
+    /// The bottom panels.
+    pub bottom: Option<Rect>,
+    /// The title bar with the menus.
+    pub top: Rect,
+    /// The status bar and the key help.
+    pub status: Rect,
+}
+
+#[derive(Clone, Copy)]
+enum Target {
+    Center,
+    Left,
+    Top,
+    Bottom,
+    Status,
+}
+
+struct Step {
+    target: Target,
+    title: &'static str,
+    text: &'static [&'static str],
+}
+
+const STEPS: [Step; 5] = [
+    Step {
+        target: Target::Center,
+        title: "Open a file",
+        text: &[
+            "Drop a DLL or EXE here, or press ctrl+o.",
+            "dlli only reads it: nothing in it runs",
+            "until you call it.",
+        ],
+    },
+    Step {
+        target: Target::Left,
+        title: "See what's in it",
+        text: &[
+            "Structure lists the parts of the file.",
+            "Pick one to show its panel; alt+1 to",
+            "alt+7 bring panels to the front.",
+        ],
+    },
+    Step {
+        target: Target::Top,
+        title: "Find anything",
+        text: &[
+            "ctrl+k opens the palette: every command,",
+            "by name. Go (ctrl+g) jumps to an offset,",
+            "an RVA, an export or an import.",
+        ],
+    },
+    Step {
+        target: Target::Bottom,
+        title: "Arrange the panels",
+        text: &[
+            "Drag a tab to another edge, or out of",
+            "the dock to float it. F6 goes from one",
+            "panel to the next.",
+        ],
+    },
+    Step {
+        target: Target::Status,
+        title: "Call it",
+        text: &[
+            "alt+8 opens the Call window: call an",
+            "export with arguments, declare its C",
+            "types, or script it in LuaJIT. ? shows",
+            "or hides the keys along the bottom.",
+        ],
+    },
+];
+
+pub const LEN: usize = STEPS.len();
+
+/// What the person did with the tour this frame.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Out {
+    Stay,
+    Next,
+    Back,
+    /// Done, or skipped.
+    Close,
+}
+
+const COLS: usize = 46;
+
+/// Draws step `k` over the window: the rest dimmed, its part outlined, and
+/// a card beside it. enter or → goes on, ← back, esc skips the rest.
+pub fn show(ctx: &Context, k: usize, areas: &Areas) -> Out {
+    let p = pal(ctx);
+    let screen = ctx.content_rect();
+    let step = &STEPS[k.min(LEN - 1)];
+    let target = match step.target {
+        Target::Center => areas.center,
+        Target::Left => areas.left,
+        Target::Bottom => areas.bottom,
+        Target::Top => Some(areas.top),
+        Target::Status => Some(areas.status),
+    }
+    // A part that isn't on screen: the card stands in the middle.
+    .unwrap_or_else(|| Rect::from_center_size(screen.center(), Vec2::ZERO))
+    .intersect(screen);
+
+    // Everything but the part is dimmed, and nothing under it takes a click.
+    let shade =
+        Term::new(ctx.layer_painter(LayerId::new(Order::Foreground, Id::unique("tour-shade"))));
+    for r in [
+        Rect::from_min_max(screen.min, Pos2::new(screen.max.x, target.min.y)),
+        Rect::from_min_max(Pos2::new(screen.min.x, target.max.y), screen.max),
+        Rect::from_min_max(
+            Pos2::new(screen.min.x, target.min.y),
+            Pos2::new(target.min.x, target.max.y),
+        ),
+        Rect::from_min_max(
+            Pos2::new(target.max.x, target.min.y),
+            Pos2::new(screen.max.x, target.max.y),
+        ),
+    ] {
+        if r.is_positive() {
+            shade.painter.rect_filled(r, 0.0, p.scrim);
+        }
+    }
+    if target.is_positive() {
+        shade.painter.rect_stroke(
+            // Inside: the title and status bars meet the window's edge.
+            target,
+            CornerRadius::same(RADIUS_OVERLAY as u8),
+            Stroke::new(STROKE_HEAVY, p.accent),
+            StrokeKind::Inside,
+        );
+    }
+    Area::new(Id::unique("tour-block"))
+        .order(Order::Foreground)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            ui.allocate_rect(screen, Sense::click());
+        });
+
+    // The card: beside the part if there's room, else below or above it.
+    let rows = step.text.len() + 6;
+    let size = Vec2::new(COLS as f32 * CW, rows as f32 * CH);
+    let room_right = screen.max.x - target.max.x;
+    let room_left = target.min.x - screen.min.x;
+    let mut at = if room_right >= size.x + 2.0 * CW {
+        Pos2::new(target.max.x + 2.0 * CW, target.min.y)
+    } else if room_left >= size.x + 2.0 * CW {
+        Pos2::new(target.min.x - 2.0 * CW - size.x, target.min.y)
+    } else if screen.max.y - target.max.y >= size.y + CH {
+        Pos2::new(target.min.x, target.max.y + CH)
+    } else {
+        Pos2::new(target.min.x, target.min.y - CH - size.y)
+    };
+    at.x = at.x.clamp(
+        screen.min.x + CW,
+        (screen.max.x - size.x - CW).max(screen.min.x),
+    );
+    at.y = at.y.clamp(
+        screen.min.y + CH,
+        (screen.max.y - size.y - CH).max(screen.min.y),
+    );
+    let card = Rect::from_min_size(at, size);
+
+    let mut out = Out::Stay;
+    Area::new(Id::unique("tour-card"))
+        .order(Order::Tooltip)
+        .fixed_pos(card.min)
+        .show(ctx, |ui| {
+            let t = Term::new(ui.painter().clone());
+            let radius = CornerRadius::same(RADIUS_OVERLAY as u8);
+            t.painter.rect_filled(
+                card.translate(Vec2::new(3.0, 4.0)),
+                radius,
+                p.shadow_overlay,
+            );
+            t.painter.rect(
+                card,
+                radius,
+                p.bg_raised,
+                Stroke::new(STROKE_LIGHT, p.accent),
+                StrokeKind::Inside,
+            );
+            let x = card.min.x + 2.0 * CW;
+            let mut y = card.min.y + CH;
+            let count = format!("{} of {LEN}", k + 1);
+            t.text(Pos2::new(x, y), step.title, Ink::new(p.accent).bold());
+            t.text(
+                Pos2::new(card.max.x - (width(&count) + 2) as f32 * CW, y),
+                &count,
+                Ink::new(p.fg_muted),
+            );
+            y += 2.0 * CH;
+            for line in step.text {
+                t.text(Pos2::new(x, y), line, Ink::new(p.fg));
+                y += CH;
+            }
+            y += CH;
+            let last = k + 1 >= LEN;
+            let next = button(
+                ui,
+                Pos2::new(x, y),
+                if last { "Done" } else { "Next" },
+                true,
+            );
+            let mut bx = next.rect.max.x + CW;
+            if k > 0 {
+                let back = button(ui, Pos2::new(bx, y), "Back", false);
+                bx = back.rect.max.x + CW;
+                if back.clicked() {
+                    out = Out::Back;
+                }
+            }
+            if !last {
+                let skip = button(ui, Pos2::new(bx, y), "Skip", false);
+                if skip.clicked() {
+                    out = Out::Close;
+                }
+            }
+            if next.clicked() {
+                out = Out::Next;
+            }
+        });
+
+    let (next, back, close) = ctx.input_mut(|i| {
+        (
+            i.consume_key(Modifiers::NONE, Key::Enter)
+                || i.consume_key(Modifiers::NONE, Key::ArrowRight),
+            i.consume_key(Modifiers::NONE, Key::ArrowLeft),
+            i.consume_key(Modifiers::NONE, Key::Escape),
+        )
+    });
+    if close {
+        out = Out::Close;
+    } else if next {
+        out = Out::Next;
+    } else if back && k > 0 {
+        out = Out::Back;
+    }
+    out
+}
