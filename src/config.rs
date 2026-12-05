@@ -29,6 +29,7 @@ const HEADER: &str = "\
 # isolate_previews
 #                 open live dialog previews in a process of their own, so
 #                 one that hangs or crashes can't take dlli down with it
+# floats_stay     floating panels stay on screen when dlli is minimised
 # recent          files opened lately, newest first (up to 8)
 # [window]        where the window was: position and size in points
 # [layout.*]      the dock: panels in each region, the front tab (`active`,
@@ -59,6 +60,8 @@ pub struct Settings {
     pub help: bool,
     /// Live dialog previews each run in a dlli process of their own.
     pub isolate_previews: bool,
+    /// Floating panels stay on screen when dlli's window is minimised.
+    pub floats_stay: bool,
     pub recent: Vec<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window: Option<Window>,
@@ -75,6 +78,7 @@ impl Default for Settings {
             reduced_motion: false,
             help: true,
             isolate_previews: true,
+            floats_stay: true,
             recent: Vec::new(),
             window: None,
             layout: default_layout(),

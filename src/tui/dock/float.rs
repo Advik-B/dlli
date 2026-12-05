@@ -1,9 +1,13 @@
 //! Floating panels. One that fits in dlli's window is drawn there, as an egui
 //! Area. Once any of it crosses the window's edge it gets an OS window of its
 //! own, the way Dear ImGui's multi-viewports work: an egui viewport, owned by
-//! dlli's window so it stays above it, and with no taskbar button. It stays on
-//! screen when dlli's window is minimised. Moving and resizing follow the screen cursor rather than one
-//! window's pointer, so a single drag can carry a panel out and back in.
+//! dlli's window so it stays above it, and with no taskbar button. Moving and
+//! resizing follow the screen cursor rather than one window's pointer, so a
+//! single drag can carry a panel out and back in.
+//!
+//! When dlli's window is minimised, every floating panel either gets a window
+//! of its own and stays where it was on screen, or goes away with dlli
+//! (the `floats_stay` setting).
 
 use egui::{
     Area, Color32, Context, CursorIcon, Id, Order, Pos2, Rect, Sense, Stroke, Ui, UiBuilder, Vec2,
@@ -32,17 +36,33 @@ pub(super) struct Pointer {
     /// panels can have windows of their own.
     origin: Option<Pos2>,
     ppp: f32,
+    /// dlli's window is minimised. Windows parks it far off screen then, so
+    /// `origin` is where it was before.
+    minimised: bool,
 }
 
 impl Pointer {
     pub fn read(ctx: &Context) -> Self {
         let ppp = ctx.pixels_per_point();
-        if let (Some((c, down)), Some(o)) = (win::cursor(), win::client_origin()) {
+        let minimised =
+            win::minimised() || ctx.input(|i| i.viewport().minimized == Some(true));
+        let key = Id::unique("dlli-window-origin");
+        let origin = if minimised {
+            ctx.data(|d| d.get_temp::<Pos2>(key))
+        } else {
+            let o = win::client_origin();
+            if let Some(o) = o {
+                ctx.data_mut(|d| d.insert_temp(key, o));
+            }
+            o
+        };
+        if let (Some((c, down)), Some(o)) = (win::cursor(), origin) {
             return Self {
                 pos: Some(((c - o) / ppp).to_pos2()),
                 down,
                 origin: Some(o),
                 ppp,
+                minimised,
             };
         }
         Self {
@@ -50,6 +70,7 @@ impl Pointer {
             down: ctx.input(|i| i.pointer.any_down()),
             origin: None,
             ppp,
+            minimised,
         }
     }
 }
@@ -99,14 +120,12 @@ pub(super) fn floats<P: Panel>(
     layout: &mut Layout<P>,
     focused: Option<P>,
     ptr: Pointer,
+    stay: bool,
     body: &mut dyn FnMut(&mut Ui, P, Rect, bool) -> BodyOut,
     out: &mut DockOut<P>,
 ) -> Reqs<P> {
     let content = ctx.content_rect();
-    // While dlli's window is minimised, a panel with a window of its own keeps
-    // it and the rest stay hidden with dlli: where things are in a window
-    // that isn't on screen means nothing.
-    let minimised = ctx.input(|i| i.viewport().minimized == Some(true));
+    let minimised = ptr.minimised;
     // How far dlli's window moved since the last frame, in points.
     let moved = match ptr.origin {
         Some(o) if !minimised => ctx.data_mut(|d| {
@@ -175,6 +194,7 @@ pub(super) fn floats<P: Panel>(
                     at = cells_at(fl);
                     nudge = Vec2::ZERO;
                     if let Some(c) = ptr.pos
+                        && !minimised
                         && let Target::Side(s) = super::target_at(rect, geo, c)
                     {
                         reqs.dock = Some((f.panel, s));
@@ -207,12 +227,14 @@ pub(super) fn floats<P: Panel>(
             full
         };
         let wr = Rect::from_min_size(shown, size);
-        let native = if minimised {
-            ctx.data(|d| d.get_temp(wid.with("native")))
-                .unwrap_or(false)
-        } else {
-            ptr.origin.is_some() && !content.contains_rect(wr)
-        };
+        // Minimised, dlli's window isn't on screen to draw a panel in: each
+        // one gets a window of its own, or goes away with dlli.
+        let native = ptr.origin.is_some()
+            && if minimised {
+                stay
+            } else {
+                !content.contains_rect(wr)
+            };
         ctx.data_mut(|d| d.insert_temp(wid.with("native"), native));
         let look = Look {
             front: fi + 1 == n,
@@ -290,10 +312,7 @@ pub(super) fn floats<P: Panel>(
         if w.close && f.panel.closable() {
             reqs.close = Some(f.panel);
         }
-        // Positions are kept relative to dlli's window, so none can change
-        // while it's minimised.
         if op.is_none()
-            && !minimised
             && let Some(c) = ptr.pos
         {
             let start = if w.grab_title {

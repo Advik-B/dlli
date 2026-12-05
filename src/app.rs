@@ -36,6 +36,7 @@ pub enum Cmd {
     Demangle,
     HelpLine,
     IsolatePreviews,
+    FloatsStay,
     Settings,
     ShowConfig,
     Goto,
@@ -371,6 +372,8 @@ impl App {
             Item::new("Help line", Cmd::HelpLine)
                 .key("?")
                 .checked(self.s.help),
+            Item::new("Floats stay when minimised", Cmd::FloatsStay)
+                .checked(self.s.floats_stay),
             Item::Separator,
             Item::new("Reset layout", Cmd::ResetLayout),
             Item::new("Maximize", Cmd::Fullscreen).key("f11"),
@@ -488,6 +491,7 @@ impl App {
             Cmd::Demangle => self.s.demangle = !self.s.demangle,
             Cmd::HelpLine => self.s.help = !self.s.help,
             Cmd::IsolatePreviews => self.s.isolate_previews = !self.s.isolate_previews,
+            Cmd::FloatsStay => self.s.floats_stay = !self.s.floats_stay,
             Cmd::Goto => {
                 if self.doc.is_some() {
                     self.goto = Some(Goto {
@@ -751,7 +755,7 @@ impl App {
     /// File › Settings: every setting in one list. Enter, space or a click changes
     /// the row; ←/→ step the theme. Changes apply and save straight away.
     fn settings_dialog(&mut self, ctx: &Context) {
-        const ROWS: usize = 9;
+        const ROWS: usize = 10;
         let Some(mut state) = self.settings.take() else {
             return;
         };
@@ -769,7 +773,7 @@ impl App {
             egui::Id::unique("settings"),
             "Settings",
             70,
-            16,
+            17,
             |ui, r| {
                 let p = pal(ui.ctx());
                 let list_r = Rect::from_min_size(r.min, Vec2::new(r.width(), ROWS as f32 * CH));
@@ -820,11 +824,16 @@ impl App {
                             "live previews in own process",
                         ),
                         6 => (
+                            "Floats stay up",
+                            check(s.floats_stay).into(),
+                            "when dlli is minimised",
+                        ),
+                        7 => (
                             "Recent files",
                             format!("{} kept", s.recent.len()),
                             "enter clears them",
                         ),
-                        7 => ("Layout", "reset".into(), "enter puts panels back"),
+                        8 => ("Layout", "reset".into(), "enter puts panels back"),
                         _ => ("Settings file", config::FILE_NAME.into(), "enter shows it"),
                     };
                     t.text(Pos2::new(x0, y), label, Ink::new(fg));
@@ -849,9 +858,10 @@ impl App {
                     3 if changed => run.push(Cmd::ReducedMotion),
                     4 if changed => run.push(Cmd::HelpLine),
                     5 if changed => run.push(Cmd::IsolatePreviews),
-                    6 if changed => run.push(Cmd::ClearRecent),
-                    7 if changed => run.push(Cmd::ResetLayout),
-                    8 if changed => run.push(Cmd::ShowConfig),
+                    6 if changed => run.push(Cmd::FloatsStay),
+                    7 if changed => run.push(Cmd::ClearRecent),
+                    8 if changed => run.push(Cmd::ResetLayout),
+                    9 if changed => run.push(Cmd::ShowConfig),
                     _ => {}
                 }
 
@@ -993,6 +1003,18 @@ impl eframe::App for App {
         [0.0; 4]
     }
 
+    /// Minimised, eframe skips the ui, so floating panels that should stay on
+    /// screen would never get windows of their own: ask for it to run anyway.
+    /// Once they have windows, eframe keeps it running for them.
+    fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        if self.s.floats_stay
+            && !self.s.layout.floating.is_empty()
+            && ctx.input(|i| i.viewport().minimized == Some(true))
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+        }
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let p = pal(&ctx);
@@ -1097,6 +1119,7 @@ impl eframe::App for App {
             dock_r,
             &mut self.s.layout,
             (!modal).then_some(self.focused),
+            self.s.floats_stay,
             &mut |ui, panel, rect, focused| {
                 if Some(panel) == center_tab && doc.is_none() && !loading {
                     let (title, help) = if failed {

@@ -128,6 +128,12 @@ mod imp {
         Some(Pos2::new(pt.x as f32, pt.y as f32))
     }
 
+    /// dlli's window is minimised.
+    pub fn minimised() -> bool {
+        let hwnd = HWND_VAL.load(Ordering::Relaxed) as HWND;
+        !hwnd.is_null() && unsafe { IsIconic(hwnd) } != 0
+    }
+
     /// Our top-level window titled `title`. Another dlli can have one by the
     /// same name, hence the process check.
     fn find_window(title: &str) -> Option<HWND> {
@@ -178,9 +184,15 @@ mod imp {
         }
     }
 
-    /// A window made for a floating panel: title, handle, and the shape it
-    /// was last cut to.
-    type Float = (String, isize, Vec<[i32; 4]>);
+    /// A window made for a floating panel.
+    struct Float {
+        title: String,
+        hwnd: isize,
+        /// The shape it was last cut to.
+        shaped: Vec<[i32; 4]>,
+        /// Brought back to the front since dlli's window was minimised.
+        raised: bool,
+    }
     static FLOATS: Mutex<Vec<Float>> = Mutex::new(Vec::new());
 
     /// Puts a floating panel's window at `r` (physical screen pixels), owned
@@ -194,8 +206,8 @@ mod imp {
             return;
         }
         let mut floats = FLOATS.lock().unwrap();
-        floats.retain(|(_, h, _)| unsafe { IsWindow(*h as HWND) } != 0);
-        let i = match floats.iter().position(|(t, _, _)| t == title) {
+        floats.retain(|f| unsafe { IsWindow(f.hwnd as HWND) } != 0);
+        let i = match floats.iter().position(|f| f.title == title) {
             Some(i) => i,
             None => {
                 let Some(h) = find_window(title) else { return };
@@ -227,12 +239,39 @@ mod imp {
                         std::mem::size_of_val(&none) as u32,
                     );
                 }
-                floats.push((title.to_owned(), h as isize, Vec::new()));
+                floats.push(Float {
+                    title: title.to_owned(),
+                    hwnd: h as isize,
+                    shaped: Vec::new(),
+                    raised: false,
+                });
                 floats.len() - 1
             }
         };
-        let (_, h, shaped) = &mut floats[i];
-        let hwnd = *h as HWND;
+        let Float {
+            hwnd,
+            shaped,
+            raised,
+            ..
+        } = &mut floats[i];
+        let hwnd = *hwnd as HWND;
+        // Minimising dlli's window brings up whatever is next, and that would
+        // cover the panel: once dlli is down, put the panel back in front.
+        let iconic = unsafe { IsIconic(main) } != 0;
+        if iconic && !*raised {
+            unsafe {
+                SetWindowPos(
+                    hwnd,
+                    HWND_TOP,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                )
+            };
+        }
+        *raised = iconic;
         // Whole pixels only: a pixel the fill only partly covers is blended
         // with black, and would show as a dark line along the edge.
         let whole = |r: &Rect| {
@@ -259,10 +298,6 @@ mod imp {
                 SetWindowRgn(hwnd, rgn, 1);
             }
             *shaped = shape;
-        }
-        // Minimised, dlli's window is parked far off screen, and so would this be.
-        if unsafe { IsIconic(main) } != 0 {
-            return;
         }
         let want = (
             r.min.x.round() as i32,
@@ -442,6 +477,9 @@ mod imp {
                 repaint();
                 return 0;
             }
+            // Nothing else asks for a frame once the window is minimised, and
+            // the floating panels need one to get windows of their own.
+            WM_SIZE if wparam as u32 == SIZE_MINIMIZED => repaint(),
             _ => {}
         }
         unsafe { call_original(hwnd, msg, wparam, lparam) }
@@ -450,7 +488,7 @@ mod imp {
 
 #[cfg(windows)]
 pub use imp::{
-    client_origin, cursor, install, max_hovered, max_pressed, place_float, publish, set_border,
+    client_origin, cursor, install, minimised, max_hovered, max_pressed, place_float, publish, set_border,
 };
 
 #[cfg(not(windows))]
@@ -464,6 +502,10 @@ pub fn cursor() -> Option<(egui::Pos2, bool)> {
 #[cfg(not(windows))]
 pub fn client_origin() -> Option<egui::Pos2> {
     None
+}
+#[cfg(not(windows))]
+pub fn minimised() -> bool {
+    false
 }
 #[cfg(not(windows))]
 pub fn place_float(_: &str, _: Rect, _: Rect, _: f32, _: &[Rect]) {}

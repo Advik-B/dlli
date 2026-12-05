@@ -315,6 +315,8 @@ pub fn dock<P: Panel>(
     rect: Rect,
     layout: &mut Layout<P>,
     focused: Option<P>,
+    // Floating panels stay on screen when dlli's window is minimised.
+    floats_stay: bool,
     body: &mut dyn FnMut(&mut Ui, P, Rect, bool) -> BodyOut,
 ) -> DockOut<P> {
     let ctx = ui.ctx().clone();
@@ -539,7 +541,18 @@ pub fn dock<P: Panel>(
     }
 
     // Floating windows, back to front.
-    let reqs = float::floats(&ctx, id, rect, &geo, layout, focused, ptr, body, &mut out);
+    let reqs = float::floats(
+        &ctx,
+        id,
+        rect,
+        &geo,
+        layout,
+        focused,
+        ptr,
+        floats_stay,
+        body,
+        &mut out,
+    );
     if let Some(fi) = reqs.to_front
         && fi + 1 != layout.floating.len()
     {
