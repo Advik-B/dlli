@@ -85,7 +85,9 @@ mod winmd {
         let bin = out.join("winmd.bin");
         let ver = out.join("winmd.version");
         let local = env::var_os("DLLI_WINMD");
-        if local.is_none() && bin.is_file() && ver.is_file() {
+        // An empty file is a fetch that failed: try again.
+        let have = fs::metadata(&bin).is_ok_and(|m| m.len() > 0) && ver.is_file();
+        if local.is_none() && have {
             return;
         }
         let got = match local {
