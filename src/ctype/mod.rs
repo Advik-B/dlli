@@ -185,6 +185,11 @@ pub struct TypeDb {
     /// `#define`s and enum constants.
     pub consts: HashMap<String, i64>,
     pub funcs: HashMap<String, Sig>,
+    /// What the comments say: by function, typedef or constant name, and
+    /// `struct X` / `union X` / `enum X` for tags.
+    pub docs: HashMap<String, String>,
+    /// What the comments say about fields: (record index, field name).
+    pub field_docs: HashMap<(usize, String), String>,
 }
 
 impl TypeDb {
@@ -197,6 +202,8 @@ impl TypeDb {
             tags: HashMap::new(),
             consts: HashMap::new(),
             funcs: HashMap::new(),
+            docs: HashMap::new(),
+            field_docs: HashMap::new(),
         }
     }
 

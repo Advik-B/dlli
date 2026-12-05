@@ -5,6 +5,7 @@
 //! `Mode::Cpp` reads the parameter lists of demangled C++ names: `T const&`,
 //! `ns::Class`, `std::vector<int>` (an opaque name).
 
+use std::collections::HashMap;
 use std::fmt;
 
 use super::layout::{Member, lay_out};
@@ -33,8 +34,9 @@ impl fmt::Display for Error {
 /// Parses `src` into `db`. Declarations that fail are skipped and reported;
 /// the rest still land in `db`.
 pub fn parse(db: &mut TypeDb, src: &str, mode: Mode) -> Result<(), Vec<Error>> {
-    let toks = lex(src, mode);
+    let (toks, docs) = lex_docs(src, mode);
     let mut p = P::new(db, toks, mode);
+    p.docs = docs;
     let mut errors = Vec::new();
     while !p.eof() {
         if let Err(e) = p.top() {
@@ -96,7 +98,24 @@ const PUNCTS: [&str; 33] = [
 ];
 
 fn lex(src: &str, mode: Mode) -> Vec<(Tok, u32)> {
-    let mut out = Vec::new();
+    lex_docs(src, mode).0
+}
+
+/// A comment, and where it sits among the tokens.
+struct Comment {
+    text: String,
+    start: u32,
+    end: u32,
+    /// Index of the token after it.
+    before: usize,
+    /// It follows code on its line (`int x; /**< the x */`).
+    trailing: bool,
+}
+
+/// The tokens, and the comments that document them.
+fn lex_docs(src: &str, mode: Mode) -> (Vec<(Tok, u32)>, Docs) {
+    let mut out: Vec<(Tok, u32)> = Vec::new();
+    let mut comments: Vec<Comment> = Vec::new();
     let mut line = 1u32;
     let mut at_line_start = true;
     let b: Vec<char> = src.chars().collect();
@@ -114,12 +133,21 @@ fn lex(src: &str, mode: Mode) -> Vec<(Tok, u32)> {
             continue;
         }
         if c == '/' && b.get(i + 1) == Some(&'/') {
+            let s = i;
             while i < b.len() && b[i] != '\n' {
                 i += 1;
             }
+            comments.push(Comment {
+                text: b[s..i].iter().collect(),
+                start: line,
+                end: line,
+                before: out.len(),
+                trailing: out.last().is_some_and(|t| t.1 == line),
+            });
             continue;
         }
         if c == '/' && b.get(i + 1) == Some(&'*') {
+            let (s, start) = (i, line);
             i += 2;
             while i < b.len() && !(b[i] == '*' && b.get(i + 1) == Some(&'/')) {
                 if b[i] == '\n' {
@@ -127,13 +155,22 @@ fn lex(src: &str, mode: Mode) -> Vec<(Tok, u32)> {
                 }
                 i += 1;
             }
-            i += 2;
+            i = (i + 2).min(b.len());
+            comments.push(Comment {
+                text: b[s..i].iter().collect(),
+                start,
+                end: line,
+                before: out.len(),
+                trailing: out.last().is_some_and(|t| t.1 == start),
+            });
             continue;
         }
         if c == '#' && at_line_start {
             // The directive runs to the end of the line, `\` continuing it.
             let start_line = line;
             let mut text = String::new();
+            // Comments on the line: what it says about the definition.
+            let mut notes: Vec<(String, u32)> = Vec::new();
             i += 1;
             while i < b.len() && b[i] != '\n' {
                 if b[i] == '\\' && b.get(i + 1) == Some(&'\n') {
@@ -143,16 +180,41 @@ fn lex(src: &str, mode: Mode) -> Vec<(Tok, u32)> {
                     continue;
                 }
                 if b[i] == '/' && b.get(i + 1) == Some(&'/') {
+                    let s = i;
                     while i < b.len() && b[i] != '\n' {
                         i += 1;
                     }
+                    notes.push((b[s..i].iter().collect(), line));
                     break;
+                }
+                if b[i] == '/' && b.get(i + 1) == Some(&'*') {
+                    let (s, at) = (i, line);
+                    i += 2;
+                    while i < b.len() && !(b[i] == '*' && b.get(i + 1) == Some(&'/')) {
+                        if b[i] == '\n' {
+                            line += 1;
+                        }
+                        i += 1;
+                    }
+                    i = (i + 2).min(b.len());
+                    notes.push((b[s..i].iter().collect(), at));
+                    text.push(' ');
+                    continue;
                 }
                 text.push(b[i]);
                 i += 1;
             }
             if let Some(t) = directive(&text, start_line, mode) {
                 out.push((t, start_line));
+                for (text, at) in notes {
+                    comments.push(Comment {
+                        text,
+                        start: at,
+                        end: at,
+                        before: out.len(),
+                        trailing: true,
+                    });
+                }
             }
             continue;
         }
@@ -248,7 +310,92 @@ fn lex(src: &str, mode: Mode) -> Vec<(Tok, u32)> {
         out.push((Tok::Bad(c.to_string()), line));
         i += 1;
     }
-    out
+    let docs = Docs::new(&out, &comments);
+    (out, docs)
+}
+
+/// Documentation from comments: one above a declaration (no blank line
+/// between), or one after it on the same line (`/**< ... */`).
+#[derive(Default)]
+struct Docs {
+    /// Token index -> the comment just above it.
+    lead: HashMap<usize, String>,
+    /// Line -> the comment that ends it.
+    trail: HashMap<u32, String>,
+}
+
+impl Docs {
+    fn new(toks: &[(Tok, u32)], comments: &[Comment]) -> Self {
+        let mut d = Docs::default();
+        // Each run of comments touching line to line, right above a token.
+        let mut run: Vec<&Comment> = Vec::new();
+        let flush = |run: &mut Vec<&Comment>, d: &mut Docs| {
+            if let Some(last) = run.last()
+                && let Some((_, line)) = toks.get(last.before)
+                && last.end + 1 >= *line
+            {
+                let text: Vec<String> = run.iter().map(|c| clean_comment(&c.text)).collect();
+                let text = text.join("\n").trim().to_owned();
+                if !text.is_empty() {
+                    d.lead.insert(last.before, text);
+                }
+            }
+            run.clear();
+        };
+        for c in comments {
+            if c.trailing {
+                let text = clean_comment(&c.text);
+                if !text.is_empty() {
+                    let e = d.trail.entry(c.start).or_default();
+                    if !e.is_empty() {
+                        e.push('\n');
+                    }
+                    e.push_str(&text);
+                }
+                continue;
+            }
+            if run.last().is_some_and(|p| p.before != c.before || p.end + 1 < c.start) {
+                flush(&mut run, &mut d);
+            }
+            run.push(c);
+        }
+        flush(&mut run, &mut d);
+        d
+    }
+}
+
+/// A comment's words, without `/** */`, `///<` or the `*` down its left side.
+fn clean_comment(text: &str) -> String {
+    let t = text.trim();
+    let body = if let Some(body) = t.strip_prefix("/*") {
+        let body = body.strip_suffix("*/").unwrap_or(body);
+        let body = body.trim_start_matches(['*', '!']);
+        let body = body.strip_prefix('<').unwrap_or(body);
+        let lines: Vec<&str> = body
+            .lines()
+            .map(|l| {
+                let t = l.trim_start();
+                t.strip_prefix('*').unwrap_or(l).trim_end()
+            })
+            .collect();
+        // Text indented alike (` *  text`) loses the indent it shares.
+        let indent = lines
+            .iter()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| l.len() - l.trim_start().len())
+            .min()
+            .unwrap_or(0);
+        lines
+            .iter()
+            .map(|l| l.get(indent..).unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        let body = t.trim_start_matches('/').trim_start_matches('!');
+        let body = body.strip_prefix('<').unwrap_or(body);
+        body.strip_prefix(' ').unwrap_or(body).trim_end().to_owned()
+    };
+    body.trim_matches('\n').trim().to_owned()
 }
 
 fn escape(rest: &[char]) -> (char, usize) {
@@ -369,6 +516,7 @@ struct P<'a> {
     pack: u32,
     pack_stack: Vec<u32>,
     extern_depth: u32,
+    docs: Docs,
 }
 
 fn conv_keyword(s: &str) -> Option<Conv> {
@@ -500,6 +648,7 @@ impl<'a> P<'a> {
             pack: DEFAULT_PACK,
             pack_stack: Vec::new(),
             extern_depth: 0,
+            docs: Docs::default(),
         }
     }
 
@@ -528,6 +677,26 @@ impl<'a> P<'a> {
             line: self.line(),
             msg: msg.into(),
         }
+    }
+
+    /// The doc for a declaration that started at token `start` and has just
+    /// been read: the comment above it, else the one after it on its line.
+    fn doc(&self, start: usize) -> Option<String> {
+        let line = self.toks.get(self.i.saturating_sub(1)).map(|t| t.1);
+        self.docs
+            .lead
+            .get(&start)
+            .or_else(|| line.and_then(|l| self.docs.trail.get(&l)))
+            .cloned()
+    }
+
+    /// The same for something on one line, read up to its `,` or `;`,
+    /// which may come with the comment after it.
+    fn doc_through(&self, start: usize) -> Option<String> {
+        self.doc(start).or_else(|| {
+            let next = self.toks.get(self.i).filter(|t| matches!(t.0, Tok::Punct(",") | Tok::Punct(";")))?;
+            self.docs.trail.get(&next.1).cloned()
+        })
     }
 
     fn is(&self, p: &str) -> bool {
@@ -624,8 +793,12 @@ impl<'a> P<'a> {
                 Ok(())
             }
             Some(Tok::Define(name, body)) => {
+                let start = self.i;
                 self.i += 1;
                 if let Ok(v) = self.eval_tokens(body) {
+                    if let Some(d) = self.doc(start) {
+                        self.db.docs.insert(name.clone(), d);
+                    }
                     self.db.consts.insert(name, v);
                 }
                 Ok(())
@@ -668,7 +841,20 @@ impl<'a> P<'a> {
     }
 
     fn declaration(&mut self) -> R<()> {
+        let start = self.i;
         let spec = self.specifiers()?;
+        // `struct X { ... }` or `enum E { ... }` takes the comment above it.
+        let tag = match spec.ty.bare() {
+            Type::Record(i) => self.db.records[*i].name.as_ref().map(|n| {
+                let kw = if self.db.records[*i].kind == RecordKind::Struct { "struct" } else { "union" };
+                format!("{kw} {n}")
+            }),
+            Type::Enum(i) => self.db.enums[*i].name.as_ref().map(|n| format!("enum {n}")),
+            _ => None,
+        };
+        if let (Some(tag), Some(d)) = (tag, self.docs.lead.get(&start)) {
+            self.db.docs.entry(tag).or_insert_with(|| d.clone());
+        }
         if self.eat(";") {
             return Ok(());
         }
@@ -679,6 +865,9 @@ impl<'a> P<'a> {
             let Some(name) = d.name else {
                 return Err(self.err("expected a name"));
             };
+            if let Some(d) = self.doc_through(start) {
+                self.db.docs.insert(name.clone(), d);
+            }
             if spec.typedef {
                 let t = Type::alias(&name, ty);
                 self.db.typedefs.insert(name, t);
@@ -950,6 +1139,7 @@ impl<'a> P<'a> {
             if self.eat(";") {
                 continue;
             }
+            let start = self.i;
             let spec = self.specifiers()?;
             if self.eat(";") {
                 // An anonymous struct or union lives inside this one.
@@ -986,6 +1176,11 @@ impl<'a> P<'a> {
                         name.as_deref().unwrap_or("a member")
                     )));
                 } else {
+                    if let Some(n) = &name
+                        && let Some(d) = self.doc_through(start)
+                    {
+                        self.db.field_docs.insert((idx, n.clone()), d);
+                    }
                     members.push(Member { name, ty, width });
                 }
                 if self.eat("=") {
@@ -1061,9 +1256,13 @@ impl<'a> P<'a> {
                 let Some(c) = self.ident().map(str::to_owned) else {
                     return Err(self.err(format!("expected an enum constant{}", self.found())));
                 };
+                let start = self.i;
                 self.i += 1;
                 if self.eat("=") {
                     next = self.const_expr()?;
+                }
+                if let Some(d) = self.doc_through(start) {
+                    self.db.docs.insert(c.clone(), d);
                 }
                 self.db.consts.insert(c.clone(), next);
                 self.db.enums[idx].consts.push((c, next));
@@ -1499,5 +1698,51 @@ mod tests {
             Type::Array(Box::new(Type::int(4, true)), 4)
         );
         assert!(parse_type(&mut d, "int x", Mode::C).is_err());
+    }
+
+    #[test]
+    fn comments_become_docs() {
+        let mut d = TypeDb::new(8);
+        let src = r#"
+/* License text, far above: not a doc. */
+
+/**
+ *  Initialize the SDL library.
+ *
+ *  \param flags subsystem initialization flags
+ */
+int SDL_Init(unsigned flags);
+#define SDL_INIT_VIDEO 0x00000020u  /**< SDL_INIT_VIDEO implies SDL_INIT_EVENTS */
+/// A rectangle.
+typedef struct SDL_Rect {
+    int x, y; /**< the corner */
+    // How wide.
+    int w;
+    int h;
+} SDL_Rect;
+typedef enum {
+    SDL_WINDOW_FULLSCREEN = 0x00000001,         /**< fullscreen window */
+    SDL_WINDOW_OPENGL = 0x00000002
+} SDL_WindowFlags;
+
+int Undocumented(void);
+"#;
+        parse(&mut d, src, Mode::C).unwrap();
+        assert_eq!(
+            d.docs["SDL_Init"],
+            "Initialize the SDL library.\n\n\\param flags subsystem initialization flags"
+        );
+        assert_eq!(d.docs["SDL_INIT_VIDEO"], "SDL_INIT_VIDEO implies SDL_INIT_EVENTS");
+        assert_eq!(d.docs["SDL_Rect"], "A rectangle.");
+        assert_eq!(d.docs["struct SDL_Rect"], "A rectangle.");
+        assert_eq!(d.docs["SDL_WINDOW_FULLSCREEN"], "fullscreen window");
+        assert!(!d.docs.contains_key("SDL_WINDOW_OPENGL"));
+        assert!(!d.docs.contains_key("Undocumented"));
+        let Type::Record(r) = d.tags["SDL_Rect"].clone() else { panic!() };
+        let f = |n: &str| d.field_docs.get(&(r, n.to_owned())).cloned();
+        assert_eq!(f("x").as_deref(), Some("the corner"));
+        assert_eq!(f("y").as_deref(), Some("the corner"));
+        assert_eq!(f("w").as_deref(), Some("How wide."));
+        assert_eq!(f("h"), None);
     }
 }
