@@ -117,6 +117,25 @@ mod imp {
             );
             let old = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, wndproc as *const () as _);
             ORIGINAL.store(old as isize, Ordering::SeqCst);
+            set_icons(hwnd, GetDpiForWindow(hwnd));
+        }
+    }
+
+    /// The exe's own icon (built from assets/dlli.svg) on the window, at the
+    /// sizes Windows draws it for this DPI. Windows would pick the nearest
+    /// image of a single size and scale it, which blurs pixel art.
+    fn set_icons(hwnd: HWND, dpi: u32) {
+        static ICONS: LazyLock<Mutex<HashMap<i32, isize>>> = LazyLock::new(Default::default);
+        for (which, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
+            let size = unsafe { GetSystemMetricsForDpi(metric, dpi) };
+            // One handle per size, kept for the life of the process.
+            let icon = *ICONS.lock().unwrap().entry(size).or_insert_with(|| unsafe {
+                let exe = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null());
+                LoadImageW(exe, 1 as _, IMAGE_ICON, size, size, LR_DEFAULTCOLOR) as isize
+            });
+            if icon != 0 {
+                unsafe { SendMessageW(hwnd, WM_SETICON, which as WPARAM, icon) };
+            }
         }
     }
 
@@ -502,6 +521,8 @@ mod imp {
                     return ht as LRESULT;
                 }
             }
+            // Moved to a screen of another scale: icons sized for it.
+            WM_DPICHANGED => set_icons(hwnd, (wparam >> 16) as u32 & 0xffff),
             WM_NCMOUSEMOVE => {
                 let over = wparam as u32 == HTMAXBUTTON;
                 set_hover(hwnd, over);

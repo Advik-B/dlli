@@ -37,6 +37,8 @@ fn main() -> eframe::Result {
         .with_app_id("dlli")
         .with_decorations(false)
         .with_transparent(false)
+        // None of eframe's (the egui logo): win puts the exe's own icon on.
+        .with_icon(egui::IconData::default())
         // Whole cells: 132 × 40 (fits a 1080p screen at 150%), never smaller than 80 × 24.
         .with_inner_size([132.0 * CW, 40.0 * CH])
         .with_min_inner_size([80.0 * CW, 24.0 * CH])

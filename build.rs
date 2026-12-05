@@ -24,6 +24,11 @@ const THEMES: &[(&str, &str)] = &[
     ("phosphor", "PHOSPHOR"),
 ];
 
+/// Icon sizes Windows asks for: small (16) and large (32) icons at each
+/// display scale from 100% to 300%, and Explorer's bigger views. An image
+/// of the exact size keeps the pixels square; scaled, they smear.
+const ICON_SIZES: &[usize] = &[16, 20, 24, 28, 32, 36, 40, 48, 56, 64, 72, 80, 96, 128, 256];
+
 fn main() {
     let out = env::var("OUT_DIR").unwrap();
     let out = Path::new(&out);
@@ -36,6 +41,18 @@ fn main() {
             "cargo:rustc-link-arg-bins=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' \
              version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'"
         );
+
+        // The app icon, linked in as icon resource 1 (link.exe takes a
+        // .res as it is, so no resource compiler is needed).
+        println!("cargo:rerun-if-changed=assets/dlli.svg");
+        let (side, px) = svg_pixels(&fs::read_to_string("assets/dlli.svg").unwrap());
+        let images: Vec<_> = ICON_SIZES
+            .iter()
+            .map(|&s| (s, icon_dib(&resample(&px, side, s), s)))
+            .collect();
+        let res = out.join("dlli.res");
+        fs::write(&res, icon_res(&images)).unwrap();
+        println!("cargo:rustc-link-arg-bins={}", res.display());
     }
 
     for name in FONTS {
@@ -360,4 +377,149 @@ fn resolve<'a>(colors: &'a [serde_json::Value], t: &'a serde_json::Value, key: &
         }
         None => v,
     }
+}
+
+/// `assets/dlli.svg` as premultiplied RGBA, row by row. It is pixel art and
+/// read as such: a square viewBox of one unit per pixel, and paths of
+/// 1 × 1 squares (`Mx yh1v1h-1z`), each path one flat fill, painted in order.
+fn svg_pixels(svg: &str) -> (usize, Vec<[f32; 4]>) {
+    fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+        let at = tag.find(&format!(" {name}=\""))? + name.len() + 3;
+        tag[at..].split('"').next()
+    }
+    let root = &svg[svg.find("<svg").expect("dlli.svg: no <svg>")..];
+    let view: Vec<usize> = attr(root, "viewBox")
+        .expect("dlli.svg: no viewBox")
+        .split(' ')
+        .map(|v| v.parse().expect("dlli.svg: viewBox"))
+        .collect();
+    assert!(
+        view[..2] == [0, 0] && view[2] == view[3],
+        "dlli.svg: the viewBox must be a square from 0 0"
+    );
+    let side = view[2];
+    let mut px = vec![[0.0; 4]; side * side];
+    for tag in svg.split("<path").skip(1) {
+        let tag = &tag[..tag.find('>').unwrap()];
+        let hex = attr(tag, "fill").and_then(|f| f.strip_prefix('#'));
+        let rgb = u32::from_str_radix(hex.expect("dlli.svg: a fill must be #rrggbb"), 16).unwrap();
+        let a: f32 = attr(tag, "fill-opacity").map_or(1.0, |v| v.parse().unwrap());
+        let ch = |shift: u32| ((rgb >> shift) & 255) as f32 / 255.0 * a;
+        let src = [ch(16), ch(8), ch(0), a];
+        for sq in attr(tag, "d").expect("dlli.svg: a path without d").split_terminator('z') {
+            let (x, y) = sq
+                .strip_prefix('M')
+                .and_then(|s| s.strip_suffix("h1v1h-1"))
+                .and_then(|s| s.split_once(' '))
+                .unwrap_or_else(|| panic!("dlli.svg: not a 1 × 1 square: {sq}"));
+            let (x, y): (usize, usize) = (x.parse().unwrap(), y.parse().unwrap());
+            let p = &mut px[y * side + x];
+            *p = std::array::from_fn(|i| src[i] + p[i] * (1.0 - a));
+        }
+    }
+    (side, px)
+}
+
+/// The icon at `s` × `s`. Larger than drawn, each pixel is copied whole, so
+/// edges stay crisp (the SVG asks for crispEdges); smaller, each pixel is
+/// the average of what it covers, so 1-pixel lines fade instead of vanishing.
+fn resample(px: &[[f32; 4]], side: usize, s: usize) -> Vec<[f32; 4]> {
+    let k = side as f32 / s as f32; // drawn pixels per icon pixel
+    let mut out = Vec::with_capacity(s * s);
+    for y in 0..s {
+        for x in 0..s {
+            if s >= side {
+                let at = |v: usize| ((v as f32 + 0.5) * k) as usize;
+                out.push(px[at(y) * side + at(x)]);
+                continue;
+            }
+            let (x0, y0) = (x as f32 * k, y as f32 * k);
+            let (x1, y1) = (x0 + k, y0 + k);
+            let mut sum = [0.0; 4];
+            for sy in y0 as usize..(y1.ceil() as usize).min(side) {
+                let wy = y1.min(sy as f32 + 1.0) - y0.max(sy as f32);
+                for sx in x0 as usize..(x1.ceil() as usize).min(side) {
+                    let w = wy * (x1.min(sx as f32 + 1.0) - x0.max(sx as f32));
+                    for (acc, v) in sum.iter_mut().zip(px[sy * side + sx]) {
+                        *acc += v * w;
+                    }
+                }
+            }
+            out.push(sum.map(|v| v / (k * k)));
+        }
+    }
+    out
+}
+
+/// One icon image as an icon resource holds it: a 32-bit DIB of twice the
+/// height (colour, bottom row first, then the 1-bit transparency mask).
+fn icon_dib(px: &[[f32; 4]], s: usize) -> Vec<u8> {
+    let mask_row = s.div_ceil(32) * 4;
+    let mut dib = Vec::new();
+    for v in [40, s as i32, 2 * s as i32] {
+        dib.extend(v.to_le_bytes());
+    }
+    dib.extend(1u16.to_le_bytes()); // planes
+    dib.extend(32u16.to_le_bytes()); // bits per pixel
+    dib.extend(0u32.to_le_bytes()); // BI_RGB
+    dib.extend(((s * s * 4 + s * mask_row) as u32).to_le_bytes());
+    dib.extend([0u8; 16]);
+    let byte = |v: f32| (v * 255.0).round().clamp(0.0, 255.0) as u8;
+    for row in px.chunks(s).rev() {
+        for &[r, g, b, a] in row {
+            // Icons hold straight alpha.
+            let un = |c: f32| if a > 0.0 { c / a } else { 0.0 };
+            dib.extend([byte(un(b)), byte(un(g)), byte(un(r)), byte(a)]);
+        }
+    }
+    for row in px.chunks(s).rev() {
+        let mut bits = vec![0u8; mask_row];
+        for (x, p) in row.iter().enumerate() {
+            if byte(p[3]) == 0 {
+                bits[x / 8] |= 0x80 >> (x % 8);
+            }
+        }
+        dib.extend(bits);
+    }
+    dib
+}
+
+/// A .res file holding the images as icons 1…n and, in group 1, the icon
+/// that names them all (what Explorer and `LoadImage` look up).
+fn icon_res(images: &[(usize, Vec<u8>)]) -> Vec<u8> {
+    const RT_ICON: u16 = 3;
+    const RT_GROUP_ICON: u16 = 14;
+    fn entry(res: &mut Vec<u8>, kind: u16, id: u16, flags: u16, lang: u16, data: &[u8]) {
+        res.extend((data.len() as u32).to_le_bytes());
+        res.extend(32u32.to_le_bytes()); // header size
+        for v in [0xffff, kind, 0xffff, id] {
+            res.extend(u16::to_le_bytes(v));
+        }
+        res.extend(0u32.to_le_bytes()); // data version
+        res.extend(flags.to_le_bytes());
+        res.extend(lang.to_le_bytes());
+        res.extend([0u8; 8]); // version, characteristics
+        res.extend(data);
+        res.resize(res.len().next_multiple_of(4), 0);
+    }
+    let mut res = Vec::new();
+    entry(&mut res, 0, 0, 0, 0, &[]); // every .res starts with an empty entry
+    let mut group = Vec::new();
+    for v in [0u16, 1, images.len() as u16] {
+        group.extend(v.to_le_bytes());
+    }
+    for (i, (s, dib)) in images.iter().enumerate() {
+        let id = i as u16 + 1;
+        // Moveable, discardable; English (US), as rc.exe writes.
+        entry(&mut res, RT_ICON, id, 0x1010, 0x0409, dib);
+        let side = if *s >= 256 { 0 } else { *s as u8 }; // 0 means 256
+        group.extend([side, side, 0, 0]);
+        for v in [1u16, 32] {
+            group.extend(v.to_le_bytes());
+        }
+        group.extend((dib.len() as u32).to_le_bytes());
+        group.extend(id.to_le_bytes());
+    }
+    entry(&mut res, RT_GROUP_ICON, 1, 0x1030, 0x0409, &group);
+    res
 }
