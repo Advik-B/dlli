@@ -36,15 +36,48 @@ pub fn windows_dir() -> PathBuf {
 }
 
 /// Where Windows keeps its 64-bit (`is64`) or 32-bit DLLs, as this process
-/// can reach them. A 32-bit process asking for System32 is handed SysWOW64,
-/// so it reaches the 64-bit folder by its alias, Sysnative.
+/// reaches them. A 32-bit process reaches the 64-bit folder by its alias,
+/// Sysnative (see `native`); 32-bit Windows has only System32.
 pub fn system_dir(is64: bool) -> PathBuf {
-    let sys = match (is64, cfg!(target_pointer_width = "64")) {
-        (true, true) | (false, false) => "System32",
-        (false, true) => "SysWOW64",
+    let host64 = cfg!(target_pointer_width = "64");
+    let sys = match (is64, host64) {
+        (true, true) => "System32",
         (true, false) => "Sysnative",
+        (false, true) => "SysWOW64",
+        (false, false) if wow64() => "SysWOW64",
+        (false, false) => "System32",
     };
     windows_dir().join(sys)
+}
+
+/// A 32-bit process on 64-bit Windows: the only kind that sees Sysnative.
+fn wow64() -> bool {
+    static WOW64: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *WOW64.get_or_init(|| {
+        cfg!(target_pointer_width = "32") && windows_dir().join("Sysnative").is_dir()
+    })
+}
+
+/// The path this process should read `p` by. A 32-bit process asking for
+/// anything in System32 is handed SysWOW64's copy instead; Sysnative reaches
+/// the real one. `p` itself stays what the user opened: a 64-bit helper
+/// needs it as it is. Unchanged in a 64-bit build and outside System32.
+pub fn native(p: &Path) -> PathBuf {
+    if cfg!(target_pointer_width = "64") {
+        return p.to_owned();
+    }
+    let windows = windows_dir();
+    let mut rest = p.components();
+    for want in windows.join("System32").components() {
+        match rest.next() {
+            Some(c) if c.as_os_str().eq_ignore_ascii_case(want.as_os_str()) => {}
+            _ => return p.to_owned(),
+        }
+    }
+    if !wow64() {
+        return p.to_owned();
+    }
+    windows.join("Sysnative").join(rest.as_path())
 }
 
 impl SearchPath {
@@ -71,7 +104,7 @@ impl SearchPath {
         }
         for dir in &self.dirs {
             let p = dir.join(name);
-            if p.is_file() {
+            if native(&p).is_file() {
                 return Resolved::File(p);
             }
         }
@@ -95,7 +128,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 /// Reads only the import names of a module. Cheaper than a full parse.
 pub fn imports_of(path: &Path, search: &SearchPath) -> Result<Vec<Dep>, String> {
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let bytes = std::fs::read(native(path)).map_err(|e| e.to_string())?;
     let doc = super::parse::parse(path, bytes.into()).map_err(|e| e.to_string())?;
     let mut seen = std::collections::HashSet::new();
     Ok(doc
@@ -182,6 +215,22 @@ mod tests {
             Path::new(r"c:\windows\system32\kernel32.dll")
         ));
         assert!(!is_cycle(&anc, Path::new(r"c:\windows\system32\ntdll.dll")));
+    }
+
+    /// System32 means the real one, in a 32-bit build too.
+    #[cfg(windows)]
+    #[test]
+    fn system32_is_the_real_one() {
+        let k32 = windows_dir().join("system32").join("kernel32.dll");
+        let n = native(&k32);
+        if cfg!(target_pointer_width = "64") {
+            assert_eq!(n, k32);
+        } else {
+            assert_eq!(n, windows_dir().join("Sysnative").join("kernel32.dll"));
+        }
+        let elsewhere = Path::new(r"C:\elsewhere\System32\x.dll");
+        assert_eq!(native(elsewhere), elsewhere);
+        assert!(crate::pe::parse::load(&k32).unwrap().is64);
     }
 
     #[cfg(windows)]

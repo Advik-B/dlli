@@ -438,10 +438,10 @@ mod tests32 {
     use super::wire::*;
     use super::*;
 
-    // Under WOW64, System32 is redirected to SysWOW64.
+    // The 32-bit DLLs: SysWOW64 on 64-bit Windows.
     fn call(dll: &str, export: &str, stack: Vec<Slot>, float_ret: bool) -> Outcome {
         let req = Request {
-            module: PathBuf::from(r"C:\Windows\System32").join(dll),
+            module: crate::pe::deps::system_dir(false).join(dll),
             export: Export::Name(export.into()),
             pipe: String::new(),
             plan: Plan {
@@ -542,7 +542,7 @@ mod tests_any {
         ];
         let enc = encode(&db, &sig, &args).unwrap();
         let req = Request {
-            module: PathBuf::from(r"C:\Windows\System32\msvcrt.dll"),
+            module: crate::pe::deps::system_dir(size_of::<usize>() == 8).join("msvcrt.dll"),
             export: Export::Name("sprintf".into()),
             pipe: String::new(),
             plan: enc.plan.clone(),

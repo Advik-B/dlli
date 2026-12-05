@@ -62,6 +62,8 @@ fn candidates(doc: &PeDoc) -> Vec<PathBuf> {
             out.push(cache.join(n).join(id.key()).join(n));
         }
     }
+    // Beside a module in System32: the real folder, also from a 32-bit build.
+    let mut out: Vec<PathBuf> = out.iter().map(|p| crate::pe::deps::native(p)).collect();
     let mut seen = HashSet::new();
     out.retain(|p| seen.insert(p.clone()));
     out

@@ -128,7 +128,7 @@ pub fn child_main() -> i32 {
         SetUnhandledExceptionFilter(Some(crashed));
     }
 
-    let path = wide(req.module.as_os_str());
+    let path = wide(crate::pe::deps::native(&req.module).as_os_str());
     // SAFETY: a valid wide string. This runs the module's DllMain.
     let module = unsafe {
         LoadLibraryExW(path.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH)
