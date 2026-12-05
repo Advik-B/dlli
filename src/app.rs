@@ -795,7 +795,7 @@ impl App {
     /// File › Settings: every setting in one list. Enter, space or a click changes
     /// the row; ←/→ step the theme. Changes apply and save straight away.
     fn settings_dialog(&mut self, ctx: &Context) {
-        const ROWS: usize = 12;
+        const ROWS: usize = 13;
         const TIMEOUTS: [u64; 6] = [5, 10, 30, 60, 300, 0];
         let Some(mut state) = self.settings.take() else {
             return;
@@ -813,6 +813,12 @@ impl App {
             ),
             Err(_) => ("missing".to_owned(), "see build-helpers.ps1"),
         };
+        // Windows API metadata: the one in use, and a newer one on NuGet.
+        crate::sigs::winmd::check_for_update();
+        let (winmd_value, winmd_about, winmd_update) = winmd_row();
+        if matches!(crate::sigs::winmd::download_state(), crate::sigs::winmd::Download::Running(..)) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
         let theme_step = |t: Theme, d: i32| {
             let i = Theme::ALL.iter().position(|&x| x == t).unwrap_or(0) as i32;
             Theme::ALL[(i + d).rem_euclid(Theme::ALL.len() as i32) as usize]
@@ -823,7 +829,7 @@ impl App {
             egui::Id::unique("settings"),
             "Settings",
             70,
-            19,
+            20,
             |ui, r| {
                 let p = pal(ui.ctx());
                 let list_r = Rect::from_min_size(r.min, Vec2::new(r.width(), ROWS as f32 * CH));
@@ -892,12 +898,13 @@ impl App {
                             other_helper.clone(),
                             other_about,
                         ),
-                        9 => (
+                        9 => ("Windows metadata", winmd_value.clone(), winmd_about.as_str()),
+                        10 => (
                             "Recent files",
                             format!("{} kept", s.recent.len()),
                             "enter clears them",
                         ),
-                        10 => ("Layout", "reset".into(), "enter puts panels back"),
+                        11 => ("Layout", "reset".into(), "enter puts panels back"),
                         _ => ("Settings file", config::FILE_NAME.into(), "enter shows it"),
                     };
                     t.text(Pos2::new(x0, y), label, Ink::new(fg));
@@ -928,9 +935,14 @@ impl App {
                         let n = TIMEOUTS.len() as i32;
                         run.push(Cmd::CallTimeout(TIMEOUTS[(i + step).rem_euclid(n) as usize]));
                     }
-                    9 if changed => run.push(Cmd::ClearRecent),
-                    10 if changed => run.push(Cmd::ResetLayout),
-                    11 if changed => run.push(Cmd::ShowConfig),
+                    9 if changed => {
+                        if let Some(v) = winmd_update.clone() {
+                            crate::sigs::winmd::download(v);
+                        }
+                    }
+                    10 if changed => run.push(Cmd::ClearRecent),
+                    11 if changed => run.push(Cmd::ResetLayout),
+                    12 if changed => run.push(Cmd::ShowConfig),
                     _ => {}
                 }
 
@@ -1042,6 +1054,36 @@ impl App {
 }
 
 /// `1a2b0`, `0x1a2b0`, `r 1000`, `rva 0x1000` → a file offset.
+/// The Settings row for Windows API metadata: (value, about, a newer version
+/// Enter would download).
+fn winmd_row() -> (String, String, Option<String>) {
+    use crate::sigs::winmd::{self, Download};
+    // `71.0.45-preview (built in)` → `71.0.45`, `built in`.
+    let (value, from) = match winmd::version() {
+        Some(v) => {
+            let (num, from) = v.split_once(' ').unwrap_or((&v, ""));
+            let num = num.split('-').next().unwrap_or(num).to_owned();
+            (num, from.trim_matches(['(', ')']).to_owned())
+        }
+        None => ("none".to_owned(), String::new()),
+    };
+    let update = winmd::update();
+    let about = match (winmd::download_state(), &update) {
+        (Download::Running(got, Some(total)), _) if total > 0 => {
+            format!("downloading {}%", got * 100 / total)
+        }
+        (Download::Running(got, _), _) => format!("downloading {} KB", got / 1024),
+        (Download::Failed(e), _) => format!("download failed: {e}"),
+        (Download::Done, _) => "downloaded; used from now on".into(),
+        (Download::Idle, Some(v)) => format!("{} on NuGet: enter gets it", v.split('-').next().unwrap_or(v)),
+        (Download::Idle, None) if from.is_empty() => "not built in".into(),
+        (Download::Idle, None) => format!("{from}, newest known"),
+    };
+    let update = update.filter(|_| !matches!(winmd::download_state(), Download::Running(..)));
+    // The about column is 30 cells wide.
+    (value, crate::tui::grid::truncate(&about, 30), update)
+}
+
 fn parse_goto(s: &str, doc: &PeDoc) -> Result<usize, String> {
     let s = s.trim().to_ascii_lowercase();
     let (rva, num) = if let Some(r) = s.strip_prefix("rva") {

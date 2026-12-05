@@ -38,6 +38,8 @@ const OUTPUT_LINES_MAX: usize = 40;
 
 #[derive(Default)]
 pub struct CallView {
+    /// A newer Windows metadata on NuGet has been mentioned in the log.
+    told_update: bool,
     /// The export to call (an index into the file's exports).
     pub export: Option<usize>,
     /// The `call_timeout` setting, set by the app each frame.
@@ -68,8 +70,10 @@ struct Target {
     args: Args,
     list: ListState,
     open: HashSet<Vec<usize>>,
-    /// Resolved while the PDB was still being read.
+    /// Resolved while the PDB or the Windows metadata was still being read.
     pdb_pending: bool,
+    /// The Windows metadata as it was when this was resolved.
+    winmd: sigs::winmd::Status,
     /// Why it can't be called.
     refusal: Option<String>,
 }
@@ -123,7 +127,16 @@ impl CallView {
 
     /// Takes what the running call has said; called by the app every frame.
     pub fn poll(&mut self, ctx: &Context) {
-        if self.sources.as_ref().is_some_and(|(_, s)| s.pdb_pending()) {
+        if !self.told_update
+            && let Some(v) = sigs::winmd::update()
+        {
+            self.told_update = true;
+            self.log.push((
+                Level::Info,
+                format!("Windows API metadata {v} is on NuGet: Settings › Windows metadata gets it"),
+            ));
+        }
+        if self.target.as_ref().is_some_and(|t| t.pdb_pending) {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
         let Some(p) = &mut self.running else { return };
@@ -181,10 +194,12 @@ impl CallView {
             self.sources = Some((generation, s));
             self.target = None;
         }
-        // The PDB has been read since: resolve again.
-        if self.target.as_ref().is_some_and(|t| t.pdb_pending)
-            && self.sources.as_ref().is_some_and(|(_, s)| !s.pdb_pending())
-        {
+        // The PDB or the Windows metadata has been read since: resolve again.
+        let changed = self.target.as_ref().is_some_and(|t| {
+            (t.pdb_pending && self.sources.as_ref().is_some_and(|(_, s)| !s.pdb_pending()))
+                || ((check || t.pdb_pending) && sigs::winmd::status(ptr) != t.winmd)
+        });
+        if changed {
             self.keep_args(doc);
             self.target = None;
         }
@@ -203,7 +218,9 @@ impl CallView {
         let Some((_, sources)) = &self.sources else { return };
         let e = &doc.exports[i];
         let res = sources.resolve(doc, e);
-        let pdb_pending = sources.pdb_pending();
+        let winmd = sigs::winmd::status(ptr);
+        sigs::winmd::check_for_update();
+        let pdb_pending = sources.pdb_pending() || winmd == sigs::winmd::Status::Loading;
         let names: Vec<String> = res
             .sig
             .params
@@ -248,6 +265,7 @@ impl CallView {
             open: HashSet::new(),
             refusal,
             pdb_pending,
+            winmd,
         });
         self.edit = None;
     }

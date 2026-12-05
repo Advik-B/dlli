@@ -194,16 +194,21 @@ impl Sources {
                 Err(e) => pdb_msg = Some(e),
             }
         }
-        if let Some(w) = winmd::global() {
+        // In the Windows folder: may host functions the metadata lists under another DLL.
+        let system = doc.path.to_string_lossy().to_ascii_lowercase().contains(r"\windows\");
+        if winmd::status(self.ptr) == winmd::Status::Loading {
+            pdb_msg = join(pdb_msg, Some("still indexing Windows API metadata".into()));
+        }
+        if let Some(w) = winmd::global(self.ptr) {
             let mut db = (*self.db).clone();
             for n in &names {
-                if let Some(mut sig) = w.function(&mut db, &doc.file_name, n) {
+                if let Some((mut sig, note)) = w.function(&mut db, &doc.file_name, system, n) {
                     sig.name = raw.clone();
                     return Resolved {
                         sig,
                         db: Arc::new(db),
                         source: Source::Winmd,
-                        note: pdb_msg,
+                        note: join(note, pdb_msg),
                     };
                 }
             }

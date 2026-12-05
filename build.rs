@@ -58,6 +58,125 @@ fn main() {
     let json: serde_json::Value =
         serde_json::from_str(&fs::read_to_string("TUI/tokens.json").unwrap()).unwrap();
     fs::write(out.join("tokens.rs"), tokens_rs(&json)).unwrap();
+
+    winmd::bundle(out);
+}
+
+/// Windows' API metadata, built into dlli so the Call panel knows the
+/// signatures of Windows' own DLLs from the start.
+///
+/// The newest `Microsoft.Windows.SDK.Win32Metadata` package is fetched from
+/// NuGet once and kept in OUT_DIR. `Windows.Win32.winmd` goes in as the
+/// package stores it (deflated), as `winmd.bin`, with its version in
+/// `winmd.version`. Set `DLLI_WINMD` to a `.winmd` file to build offline
+/// with that one instead. When neither works dlli builds without metadata
+/// and can download it at run time.
+mod winmd {
+    use std::io::Read;
+    use std::path::Path;
+    use std::{env, fs};
+
+    const PACKAGE: &str = "microsoft.windows.sdk.win32metadata";
+    const FLAT: &str = "https://api.nuget.org/v3-flatcontainer";
+    const FILE: &str = "Windows.Win32.winmd";
+
+    pub fn bundle(out: &Path) {
+        println!("cargo:rerun-if-env-changed=DLLI_WINMD");
+        let bin = out.join("winmd.bin");
+        let ver = out.join("winmd.version");
+        let local = env::var_os("DLLI_WINMD");
+        if local.is_none() && bin.is_file() && ver.is_file() {
+            return;
+        }
+        let got = match local {
+            // Format byte 0: the winmd as is.
+            Some(p) => fs::read(&p)
+                .map(|b| (prefixed(0, b), "local".to_owned()))
+                .map_err(|e| format!("DLLI_WINMD {}: {e}", Path::new(&p).display())),
+            None => fetch(),
+        };
+        let (data, version) = got.unwrap_or_else(|e| {
+            println!("cargo:warning=building without Windows API metadata: {e}");
+            (Vec::new(), String::new())
+        });
+        fs::write(&bin, data).unwrap();
+        fs::write(&ver, version).unwrap();
+    }
+
+    fn prefixed(kind: u8, mut b: Vec<u8>) -> Vec<u8> {
+        b.insert(0, kind);
+        b
+    }
+
+    fn agent() -> ureq::Agent {
+        let tls = ureq::tls::TlsConfig::builder()
+            .provider(ureq::tls::TlsProvider::NativeTls)
+            .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+            .build();
+        ureq::Agent::config_builder()
+            .tls_config(tls)
+            .user_agent("dlli-build")
+            .build()
+            .into()
+    }
+
+    /// Numbers of `71.0.45-preview`, for comparing.
+    fn key(v: &str) -> Vec<u64> {
+        v.split(['.', '-'])
+            .map_while(|p| p.parse().ok())
+            .collect()
+    }
+
+    fn fetch() -> Result<(Vec<u8>, String), String> {
+        let agent = agent();
+        let index: serde_json::Value = agent
+            .get(format!("{FLAT}/{PACKAGE}/index.json"))
+            .call()
+            .and_then(|mut r| r.body_mut().read_to_string())
+            .map_err(|e| e.to_string())
+            .and_then(|s| serde_json::from_str(&s).map_err(|e| e.to_string()))?;
+        let version = index["versions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str())
+            .max_by_key(|v| key(v))
+            .ok_or("NuGet lists no versions")?
+            .to_owned();
+        let url = format!("{FLAT}/{PACKAGE}/{version}/{PACKAGE}.{version}.nupkg");
+        let mut pkg = Vec::new();
+        agent
+            .get(&url)
+            .call()
+            .map_err(|e| e.to_string())?
+            .body_mut()
+            .with_config()
+            .limit(200 << 20)
+            .reader()
+            .read_to_end(&mut pkg)
+            .map_err(|e| e.to_string())?;
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(pkg)).map_err(|e| e.to_string())?;
+        let name = zip
+            .file_names()
+            .filter_map(Result::ok)
+            .find(|n| n.ends_with(FILE))
+            .map(|n| n.into_owned())
+            .ok_or("the package has no Windows.Win32.winmd")?;
+        let mut raw = zip.by_name_raw(name.as_bytes()).map_err(|e| e.to_string())?;
+        let deflated = raw.compression() == zip::CompressionMethod::Deflated;
+        let mut data = Vec::new();
+        raw.read_to_end(&mut data).map_err(|e| e.to_string())?;
+        drop(raw);
+        if deflated {
+            // Format byte 1: a raw deflate stream.
+            return Ok((prefixed(1, data), version));
+        }
+        let mut plain = Vec::new();
+        zip.by_name(&name)
+            .and_then(|mut f| Ok(f.read_to_end(&mut plain)?))
+            .map_err(|e| e.to_string())?;
+        Ok((prefixed(0, plain), version))
+    }
 }
 
 /// Rewrites an sfnt without the given tables. Checksums are left as they are;
