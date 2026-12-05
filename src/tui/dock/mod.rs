@@ -229,11 +229,14 @@ fn geometry<P: Panel>(rect: Rect, l: &Layout<P>) -> Geo {
             Side::Bottom,
             Rect::from_min_max(Pos2::new(mid_l, ymax - h), Pos2::new(mid_r, ymax)),
         ));
+        // Rows are twice as tall as columns are wide, so a handle row of its
+        // own would leave twice the gap the side handles do. The handle is
+        // the centre's bottom row instead, where its frame's border runs.
         handles.push((
             Side::Bottom,
             Rect::from_min_max(Pos2::new(mid_l, ymax - h - CH), Pos2::new(mid_r, ymax - h)),
         ));
-        center_bottom = ymax - h - CH;
+        center_bottom = ymax - h;
     }
     regions.push((
         Side::Center,
@@ -510,8 +513,20 @@ pub fn dock<P: Panel>(
         let inner = frame::inner(*r);
         match active {
             Some(panel) => {
-                let hit = ui.interact(inner, id.with(("body", *side)), Sense::hover());
-                if hit.hovered() && ctx.input(|i| i.pointer.any_pressed()) {
+                // A press anywhere in the body focuses the panel, unless a
+                // float or popup lies over that spot. The body's own widgets
+                // cover it, so ask the pointer, not a widget's hover.
+                let layer = ui.layer_id();
+                let press = ctx.input(|i| {
+                    i.pointer
+                        .any_pressed()
+                        .then_some(i.pointer.interact_pos())
+                        .flatten()
+                });
+                let pressed_here = press.is_some_and(|p| {
+                    inner.contains(p) && ctx.layer_id_at(p).is_none_or(|l| l == layer)
+                });
+                if pressed_here {
                     out.focus = Some(panel);
                 }
                 let mut child = ui.new_child(
@@ -568,7 +583,16 @@ pub fn dock<P: Panel>(
         layout.remove(panel);
     }
     if let Some((panel, x, y)) = float_req {
-        layout.float(panel, x, y, 40, 14);
+        // Near the panel, but inside dlli's window: across its edge a float
+        // becomes a window of its own, which ⊡ shouldn't do.
+        let (cols, rows) = (
+            fit_cols(rect.width()) as i32,
+            fit_rows(rect.height()) as i32,
+        );
+        let (w, h) = (40.min(cols - 2).max(20), 14.min(rows - 2).max(4));
+        let x = x.clamp(0, (cols - w).max(0));
+        let y = y.clamp(0, (rows - h).max(0));
+        layout.float(panel, x, y, w, h);
     }
     if let Some(panel) = remove_req {
         layout.remove(panel);

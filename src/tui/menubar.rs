@@ -389,12 +389,19 @@ fn dropdown<A: Clone>(
                         } else {
                             p.fg
                         };
+                        // Unavailable items say so with a mark, not only grey.
                         let mark = match checked {
                             Some(true) => "✓",
-                            Some(false) => " ",
-                            None => " ",
+                            _ if !enabled => "–",
+                            _ => " ",
                         };
-                        let mark_c = if hot { p.selection_fg } else { p.success };
+                        let mark_c = if hot {
+                            p.selection_fg
+                        } else if !enabled {
+                            p.fg_faint
+                        } else {
+                            p.success
+                        };
                         term.text(Pos2::new(r.min.x + CW, y), mark, Ink::new(mark_c));
                         term.text(Pos2::new(r.min.x + 3.0 * CW, y), label, Ink::new(fg));
                         let kc = if hot { p.selection_fg } else { p.fg_muted };

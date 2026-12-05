@@ -39,7 +39,7 @@ pub fn overlay(ctx: &Context) {
         Pos2::new(screen.max.x - 4.0, screen.max.y - 4.0),
         egui::Align2::RIGHT_BOTTOM,
         label,
-        egui::FontId::new(12.0, super::fonts::Face::Body.family()),
+        egui::FontId::new(super::grid::FINE_SIZE, super::fonts::Face::Body.family()),
         p.error,
     );
 }

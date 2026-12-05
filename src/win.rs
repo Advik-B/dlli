@@ -92,7 +92,7 @@ mod imp {
 
     /// Rounded corners and our window procedure, once per window.
     fn subclass(hwnd: HWND) {
-        let mut wins = WINS.lock().unwrap();
+        let mut wins = WINS.lock().unwrap_or_else(|e| e.into_inner());
         wins.retain(|&h, _| unsafe { IsWindow(h as HWND) } != 0);
         if wins.contains_key(&(hwnd as isize)) {
             return;
@@ -129,11 +129,16 @@ mod imp {
         for (which, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
             let size = unsafe { GetSystemMetricsForDpi(metric, dpi) };
             // One handle per size, kept for the life of the process.
-            let icon = *ICONS.lock().unwrap().entry(size).or_insert_with(|| unsafe {
-                let exe =
-                    windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null());
-                LoadImageW(exe, 1 as _, IMAGE_ICON, size, size, LR_DEFAULTCOLOR) as isize
-            });
+            let icon = *ICONS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(size)
+                .or_insert_with(|| unsafe {
+                    let exe = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(
+                        std::ptr::null(),
+                    );
+                    LoadImageW(exe, 1 as _, IMAGE_ICON, size, size, LR_DEFAULTCOLOR) as isize
+                });
             if icon != 0 {
                 unsafe { SendMessageW(hwnd, WM_SETICON, which as WPARAM, icon) };
             }
@@ -151,7 +156,7 @@ mod imp {
     pub fn set_border(hwnd: isize, c: egui::Color32) {
         let colorref = c.r() as u32 | (c.g() as u32) << 8 | (c.b() as u32) << 16;
         {
-            let mut wins = WINS.lock().unwrap();
+            let mut wins = WINS.lock().unwrap_or_else(|e| e.into_inner());
             let Some(w) = wins.get_mut(&hwnd) else { return };
             if w.border == colorref {
                 return;
@@ -196,6 +201,23 @@ mod imp {
         Some(Pos2::new(pt.x as f32, pt.y as f32))
     }
 
+    /// The primary monitor's work area (less the taskbar), in points at
+    /// the system's scale: what a first window should fit in.
+    pub fn work_area() -> Option<egui::Vec2> {
+        use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETWORKAREA, SystemParametersInfoW};
+        let mut r: RECT = unsafe { std::mem::zeroed() };
+        let ok = unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, (&raw mut r).cast(), 0) };
+        if ok == 0 {
+            return None;
+        }
+        let scale = unsafe { GetDpiForSystem() }.max(96) as f32 / 96.0;
+        Some(egui::Vec2::new(
+            (r.right - r.left) as f32 / scale,
+            (r.bottom - r.top) as f32 / scale,
+        ))
+    }
+
     /// dlli's window is minimised.
     pub fn minimised() -> bool {
         let hwnd = HWND_VAL.load(Ordering::Relaxed) as HWND;
@@ -224,7 +246,8 @@ mod imp {
         }
     }
 
-    /// winit's window procedure, the same for every window it makes.
+    /// winit's window procedure as the first floating panel had it; one
+    /// procedure serves them all, so it's kept once.
     static FLOAT_ORIGINAL: AtomicIsize = AtomicIsize::new(0);
 
     /// For a window without decorations winit moves the client area down a
@@ -273,7 +296,7 @@ mod imp {
         if main.is_null() {
             return;
         }
-        let mut floats = FLOATS.lock().unwrap();
+        let mut floats = FLOATS.lock().unwrap_or_else(|e| e.into_inner());
         floats.retain(|f| unsafe { IsWindow(f.hwnd as HWND) } != 0);
         let i = match floats.iter().position(|f| f.title == title) {
             Some(i) => i,
@@ -403,13 +426,20 @@ mod imp {
 
     /// What the title bar of `hwnd` is made of this frame.
     pub fn publish(hwnd: isize, h: Hits) {
-        if let Some(w) = WINS.lock().unwrap().get_mut(&hwnd) {
+        if let Some(w) = WINS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(&hwnd)
+        {
             w.hits = Some(h);
         }
     }
 
     fn state<T>(hwnd: isize, f: impl FnOnce(&mut WinState) -> T) -> Option<T> {
-        WINS.lock().unwrap().get_mut(&hwnd).map(f)
+        WINS.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(&hwnd)
+            .map(f)
     }
 
     pub fn max_hovered(hwnd: isize) -> bool {
@@ -499,7 +529,7 @@ mod imp {
         }
 
         let p = Pos2::new(x as f32, y as f32);
-        let wins = WINS.lock().unwrap();
+        let wins = WINS.lock().unwrap_or_else(|e| e.into_inner());
         let hits = wins.get(&(hwnd as isize))?.hits.as_ref()?;
         if hits.max_button.contains(p) {
             return Some(HTMAXBUTTON);
@@ -571,7 +601,7 @@ mod imp {
 #[cfg(windows)]
 pub use imp::{
     adopt, client_origin, cursor, install, main_window, max_hovered, max_pressed, minimised,
-    place_float, publish, set_border,
+    place_float, publish, set_border, work_area,
 };
 
 #[cfg(not(windows))]
@@ -629,4 +659,8 @@ pub fn hwnd(cc: &eframe::CreationContext<'_>) -> Option<isize> {
         let _ = cc;
         None
     }
+}
+#[cfg(not(windows))]
+pub fn work_area() -> Option<egui::Vec2> {
+    None
 }

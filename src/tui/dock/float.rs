@@ -356,7 +356,7 @@ fn window<P: Panel>(
     let term = Term::new(ui.painter().clone());
     let color = if look.busy {
         p.highlight
-    } else if look.front {
+    } else if look.focused {
         p.accent
     } else {
         p.border
@@ -372,7 +372,8 @@ fn window<P: Panel>(
         },
     );
 
-    // Title row: drag to move, double-click or ▾ to collapse, × to close.
+    // Title row: drag to move, double-click or ▾ to collapse, × to close
+    // (not on a panel that can't be closed).
     let title_r = Rect::from_min_size(wr.min, Vec2::new(wr.width(), CH));
     let tr = ui.interact(title_r, wid.with("title"), Sense::click_and_drag());
     out.collapse = tr.double_clicked();
@@ -393,26 +394,28 @@ fn window<P: Panel>(
         Pos2::new(wr.max.x - 4.0 * CW, wr.min.y),
         Vec2::new(3.0 * CW, CH),
     );
-    out.tabs = vec![
-        Rect::from_min_max(
-            wr.min + Vec2::new(2.0 * CW, 0.0),
-            Pos2::new(title_end, wr.min.y + CH),
-        ),
-        close_r,
-    ];
-    term.fill(close_r, p.bg);
-    let cr = ui.interact(close_r, wid.with("close"), Sense::click());
-    term.text(
-        close_r.min + Vec2::new(CW, 0.0),
-        "×",
-        Ink::new(if cr.hovered() { p.error } else { p.fg_muted }),
-    );
-    out.close = cr.clicked();
+    let closable = f.panel.closable();
+    out.tabs = vec![Rect::from_min_max(
+        wr.min + Vec2::new(2.0 * CW, 0.0),
+        Pos2::new(title_end, wr.min.y + CH),
+    )];
+    if closable {
+        out.tabs.push(close_r);
+        term.fill(close_r, p.bg);
+        let cr = ui.interact(close_r, wid.with("close"), Sense::click());
+        term.text(
+            close_r.min + Vec2::new(CW, 0.0),
+            "×",
+            Ink::new(if cr.hovered() { p.error } else { p.fg_muted }),
+        );
+        out.close = cr.clicked();
+    }
     let arrow_r = Rect::from_min_size(Pos2::new(wr.min.x + 3.0 * CW, wr.min.y), Vec2::new(CW, CH));
-    if ui
-        .interact(arrow_r, wid.with("collapse"), Sense::click())
-        .clicked()
-    {
+    let ar = ui.interact(arrow_r, wid.with("collapse"), Sense::click());
+    if ar.hovered() {
+        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if ar.clicked() {
         out.collapse = true;
     }
 

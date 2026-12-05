@@ -67,7 +67,9 @@ impl ListOpts {
             appear_key: 0,
             stagger: true,
             bar: p.selection_bg,
-            bar_unfocused: p.bg_raised,
+            // bg-raised is the hover fill: a selection without focus
+            // must still read as different from a row under the pointer.
+            bar_unfocused: p.bg_control,
         }
     }
     pub fn focused(mut self, f: bool) -> Self {

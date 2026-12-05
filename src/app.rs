@@ -342,7 +342,7 @@ impl App {
         file.extend(recent);
         file.extend([
             Item::Separator,
-            Item::new("Close", Cmd::Close).enabled(has_doc),
+            Item::new("Close", Cmd::Close).enabled(has_doc || self.loading.is_some()),
             Item::Separator,
             Item::new("Settings…", Cmd::Settings).key("ctrl+,"),
             Item::new("Show settings file", Cmd::ShowConfig),
@@ -500,6 +500,10 @@ impl App {
                 other => self.run(ctx, other),
             },
             Cmd::Close => {
+                // A file still loading is dropped too: its result goes nowhere.
+                if let Some((path, _)) = self.loading.take() {
+                    self.log(Level::Info, format!("stopped opening {}", path.display()));
+                }
                 if let Some(d) = self.doc.take() {
                     self.log(Level::Info, format!("closed {}", d.file_name));
                 }
@@ -1225,7 +1229,7 @@ impl App {
     }
 
     fn about_dialog(&mut self, ctx: &Context) {
-        let out = dialog(ctx, egui::Id::unique("about"), "About", 48, 9, |ui, r| {
+        let out = dialog(ctx, egui::Id::unique("about"), "About", 50, 12, |ui, r| {
             let p = pal(ui.ctx());
             let t = Term::new(ui.painter().clone());
             let x = r.min.x + CW;
@@ -1243,6 +1247,19 @@ impl App {
                 ),
                 (
                     "resources, strings, hex and dependencies.".to_owned(),
+                    Ink::new(p.fg_muted),
+                ),
+                (String::new(), Ink::new(p.fg)),
+                (
+                    "The Call window calls exports, from a form".to_owned(),
+                    Ink::new(p.fg_muted),
+                ),
+                (
+                    "or a Lua script, with your C declarations.".to_owned(),
+                    Ink::new(p.fg_muted),
+                ),
+                (
+                    "Dialogs and menus open live, safely apart.".to_owned(),
                     Ink::new(p.fg_muted),
                 ),
                 (String::new(), Ink::new(p.fg)),
@@ -1271,7 +1288,6 @@ impl App {
     }
 }
 
-/// `1a2b0`, `0x1a2b0`, `r 1000`, `rva 0x1000` → a file offset.
 /// The Settings row for Windows API metadata: (value, about, a newer version
 /// Enter would download).
 fn winmd_row() -> (String, String, Option<String>) {
@@ -1305,6 +1321,7 @@ fn winmd_row() -> (String, String, Option<String>) {
     (value, crate::tui::grid::truncate(&about, 30), update)
 }
 
+/// `1a2b0`, `0x1a2b0`, `r 1000`, `rva 0x1000` → a file offset.
 fn parse_goto(s: &str, doc: &PeDoc) -> Result<usize, String> {
     let s = s.trim().to_ascii_lowercase();
     let (rva, num) = if let Some(r) = s.strip_prefix("rva") {
@@ -1316,7 +1333,8 @@ fn parse_goto(s: &str, doc: &PeDoc) -> Result<usize, String> {
     };
     let num = num.trim();
     let num = num.strip_prefix("0x").unwrap_or(num);
-    let v = u64::from_str_radix(num, 16).map_err(|_| format!("{:?} is not a hex number", num))?;
+    let v = u64::from_str_radix(num, 16)
+        .map_err(|_| format!("not a hex number: {}", crate::tui::grid::truncate(num, 16)))?;
     let off = if rva {
         let r = u32::try_from(v).map_err(|_| "the RVA is too large".to_owned())?;
         doc.rva_to_offset(r)
@@ -1416,8 +1434,16 @@ impl eframe::App for App {
                 .filter(|p| !p.as_os_str().is_empty())
                 .collect()
         });
+        let n = dropped.len();
         if let Some(path) = dropped.into_iter().next() {
             self.open(&ctx, path);
+            if n > 1 {
+                self.toasts.push(
+                    &ctx,
+                    Level::Info,
+                    format!("opened the first of {n}: dlli shows one file at a time"),
+                );
+            }
         }
         if !self.modal() {
             self.keys(&ctx);
@@ -1575,7 +1601,6 @@ impl eframe::App for App {
             segs.push((d.format_name().to_owned(), Seg::Badge));
             segs.push((panels::size(d.bytes.len()), Seg::Accent));
         }
-        segs.truncate(3);
         const HINT_COLS: f32 = 8.0;
         let segs_x = statusbar(
             ui,

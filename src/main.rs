@@ -52,8 +52,9 @@ fn main() -> eframe::Result {
         .with_transparent(false)
         // None of eframe's (the egui logo): win puts the exe's own icon on.
         .with_icon(egui::IconData::default())
-        // Whole cells: 132 × 40 (fits a 1080p screen at 150%), never smaller than 80 × 24.
-        .with_inner_size([132.0 * CW, 40.0 * CH])
+        // Whole cells: 132 × 40, or as much of the screen's work area as
+        // fits in 90% of it; never smaller than 80 × 24.
+        .with_inner_size(first_size())
         .with_min_inner_size([80.0 * CW, 24.0 * CH])
         .with_drag_and_drop(true);
     let mut centered = true;
@@ -133,4 +134,15 @@ fn no_cpu_adapter(wgpu: &mut eframe::egui_wgpu::WgpuConfiguration) {
             .map(|(_, a)| a.clone())
             .ok_or_else(|| "no graphics card adapter".to_owned())
     }));
+}
+
+/// The window's size the first time: 132 × 40 cells, trimmed to whole cells
+/// within 90% of the screen's work area.
+fn first_size() -> [f32; 2] {
+    let (mut cols, mut rows) = (132.0, 40.0);
+    if let Some(a) = win::work_area() {
+        cols = f32::min(cols, (a.x * 0.9 / CW).floor()).max(80.0);
+        rows = f32::min(rows, (a.y * 0.9 / CH).floor()).max(24.0);
+    }
+    [cols * CW, rows * CH]
 }

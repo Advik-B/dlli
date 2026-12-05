@@ -145,6 +145,8 @@ pub fn apply(ctx: &Context, theme: Theme) {
         w.noninteractive.bg_stroke = Stroke::new(STROKE_LIGHT, p.border);
         w.hovered.bg_stroke = Stroke::new(STROKE_LIGHT, p.accent);
     });
+    // A theme change rebuilds the style: keep reduced motion in it.
+    super::motion::set_reduced(ctx, super::motion::reduced(ctx));
 }
 
 /// Mixes two colours; `t` = 0 gives `a`.

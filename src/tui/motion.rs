@@ -72,6 +72,12 @@ pub fn reduced(ctx: &Context) -> bool {
 
 pub fn set_reduced(ctx: &Context, on: bool) {
     ctx.data_mut(|d| d.insert_temp(reduced_id(), on));
+    // egui's own motion too: collapsing and scroll animation, and the
+    // text cursor's blink.
+    ctx.all_styles_mut(|s| {
+        s.animation_time = if on { 0.0 } else { tokens::DURATION_FAST };
+        s.visuals.text_cursor.blink = !on;
+    });
 }
 
 fn now(ctx: &Context) -> f64 {

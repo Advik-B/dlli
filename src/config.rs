@@ -44,6 +44,10 @@ const HEADER: &str = "\
 #                 counting from 0) and the size in cells (columns or rows).
 #                 Panels: structure dependencies overview headers sections
 #                 exports imports resources hex details strings log
+# [[layout.floating]]
+#                 a floating panel: `panel`, where it is (`x`, `y`, in cells
+#                 from the dock's top left; it may sit outside dlli's window),
+#                 its size (`cols`, `rows`) and whether it's `collapsed`
 
 ";
 
@@ -251,6 +255,13 @@ fn sanitize(mut s: Settings) -> Settings {
     l.left.size = l.left.size.clamp(8, 200);
     l.right.size = l.right.size.clamp(8, 200);
     l.bottom.size = l.bottom.size.clamp(4, 100);
+    // Floats of a size dlli would make, somewhere it could put them.
+    for f in &mut l.floating {
+        f.cols = f.cols.clamp(20, 400);
+        f.rows = f.rows.clamp(4, 200);
+        f.x = f.x.clamp(-2000, 2000);
+        f.y = f.y.clamp(-1000, 1000);
+    }
     s.recent.truncate(RECENT_MAX);
     s.window = s
         .window

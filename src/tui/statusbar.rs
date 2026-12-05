@@ -44,15 +44,21 @@ pub fn statusbar(
     tp.painter.multiply_opacity(t.clamp(0.0, 1.0));
     tp.text(mr.min, &label, Ink::new(p.on_highlight).bold());
 
+    // Segments from the right; the first ones give way when the bar is
+    // short, so put what matters least first.
     let mut right = rect.max.x;
-    for (label, seg) in items.iter().rev().take(3) {
+    for (label, seg) in items.iter().rev() {
         let (bg, fg) = match seg {
             Seg::Selection => (p.selection_bg, p.selection_fg),
             Seg::Badge => (p.badge_bg, p.badge_fg),
             Seg::Accent => (p.accent, p.on_highlight),
         };
         let s = format!(" {label} ");
-        right -= width(&s) as f32 * CW;
+        let w = width(&s) as f32 * CW;
+        if right - w < mr.max.x + (20 + reserve) as f32 * CW {
+            break;
+        }
+        right -= w;
         term.text(Pos2::new(right, rect.min.y), &s, Ink::new(fg).bg(bg));
     }
     let room = ((right - mr.max.x) / CW) as usize;

@@ -315,7 +315,7 @@ impl Toasts {
         ctx.request_repaint();
     }
 
-    /// Draws above `bottom` (the status bar), right-aligned in `area`.
+    /// Draws the current toast at the bottom right of `area`.
     pub fn show(&mut self, ctx: &Context, area: Rect) {
         let Some(t) = self.current.clone() else {
             return;
