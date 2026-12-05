@@ -513,3 +513,52 @@ fn test_helper() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::current_exe().unwrap())
 }
+
+#[cfg(all(test, windows))]
+mod tests_any {
+    use super::wire::*;
+    use super::*;
+    use crate::ctype::cparse::{Mode, parse, parse_type};
+    use crate::ctype::decode::{self, decode};
+    use crate::ctype::encode::{Pointer, Value, encode, promote};
+    use crate::ctype::{Type, TypeDb};
+
+    /// `sprintf` with extra arguments typed as the Call panel types them,
+    /// a double among them: Win64 passes it in an integer register too.
+    #[test]
+    fn variadic_extras() {
+        let mut db = TypeDb::with_prelude(size_of::<usize>() as u32);
+        parse(&mut db, "int __cdecl sprintf(char* buf, const char* fmt, ...);", Mode::C).unwrap();
+        let sig = db.funcs["sprintf"].clone();
+        let mut ty = |s: &str| promote(&parse_type(&mut db, s, Mode::C).unwrap());
+        let (float, short, string) = (ty("float"), ty("short"), ty("const char*"));
+        assert_eq!(float, Type::Double);
+        let args: Vec<(Type, Value)> = vec![
+            (sig.params[0].ty.clone(), Value::Ptr(Pointer::Buf(64))),
+            (sig.params[1].ty.clone(), Value::Ptr(Pointer::Str("%.2f %d %s".into()))),
+            (float, Value::Float(1.5)),
+            (short, Value::Int(-42)),
+            (string, Value::Ptr(Pointer::Str("hi".into()))),
+        ];
+        let enc = encode(&db, &sig, &args).unwrap();
+        let req = Request {
+            module: PathBuf::from(r"C:\Windows\System32\msvcrt.dll"),
+            export: Export::Name("sprintf".into()),
+            pipe: String::new(),
+            plan: enc.plan.clone(),
+        };
+        let run = start(test_helper(), req, Duration::from_secs(10));
+        let o = loop {
+            if let Event::Finished(o) = run.rx.recv().unwrap() {
+                break o;
+            }
+        };
+        let End::Reply(Reply::Done { regs, addrs, blocks, follows, .. }) = &o.end else {
+            panic!("{:?}", o.end)
+        };
+        let d = decode(&db, &sig, &args, &enc, decode::Reply { regs, addrs, blocks, follows });
+        assert!(d.params[0].value.ends_with("→ \"1.50 -42 hi\""), "{}", d.params[0].value);
+        assert_eq!(d.ret.value, "11");
+        assert_eq!(d.params[4].name, "arg5");
+    }
+}

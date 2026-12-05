@@ -12,7 +12,8 @@ use egui::{Color32, Context, Key, Modifiers, Pos2, Rect, Ui, Vec2};
 
 use super::{Cx, PanelId};
 use crate::ctype::decode::{self, Node};
-use crate::ctype::encode::{Encoded, default_value, encode};
+use crate::ctype::cparse;
+use crate::ctype::encode::{Encoded, default_value, encode, promote};
 use crate::ctype::{Sig, Type, TypeDb};
 use crate::pe::{Kind, PeDoc};
 use crate::runner::wire::{self, Reply, Request, Stage};
@@ -82,6 +83,20 @@ struct Edit {
     path: Vec<usize>,
     text: String,
     focus: bool,
+    /// Editing the type of an extra `...` argument, not its value.
+    ty: bool,
+}
+
+/// What each argument is called: its declared name, or `argN`.
+fn arg_names(sig: &Sig, n: usize) -> Vec<String> {
+    (0..n)
+        .map(|k| {
+            sig.params
+                .get(k)
+                .and_then(|p| p.name.clone())
+                .unwrap_or_else(|| format!("arg{}", k + 1))
+        })
+        .collect()
 }
 
 struct Pending {
@@ -221,13 +236,6 @@ impl CallView {
         let winmd = sigs::winmd::status(ptr);
         sigs::winmd::check_for_update();
         let pdb_pending = sources.pdb_pending() || winmd == sigs::winmd::Status::Loading;
-        let names: Vec<String> = res
-            .sig
-            .params
-            .iter()
-            .enumerate()
-            .map(|(k, p)| p.name.clone().unwrap_or_else(|| format!("arg{}", k + 1)))
-            .collect();
         let fresh: Args = res
             .sig
             .params
@@ -236,11 +244,15 @@ impl CallView {
             .collect();
         let key = (doc.path.clone(), res.sig.name.clone());
         let args = match self.saved.get(&key) {
+            // Extra `...` arguments stay while the declared ones still fit.
             Some(a)
-                if a.len() == fresh.len()
+                if (a.len() == fresh.len() || res.sig.variadic && a.len() > fresh.len())
                     && a.iter()
                         .zip(&fresh)
-                        .all(|((t, v), (ft, _))| t == ft && args::fits(&res.db, ft, v)) =>
+                        .all(|((t, v), (ft, _))| t == ft && args::fits(&res.db, ft, v))
+                    && a[fresh.len()..]
+                        .iter()
+                        .all(|(t, v)| extra_ok(&res.db, t) && args::fits(&res.db, t, v)) =>
             {
                 a.clone()
             }
@@ -255,6 +267,7 @@ impl CallView {
         } else {
             None
         };
+        let names = arg_names(&res.sig, args.len());
         self.target = Some(Target {
             generation,
             export: i,
@@ -416,6 +429,7 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
     let mut declare = false;
     let mut cycle_dir = 0;
     let mut fold: Option<bool> = None;
+    let (mut add, mut remove, mut retype) = (false, false, false);
     if focused {
         ui.input_mut(|i| {
             run = i.consume_key(Modifiers::NONE, Key::F5)
@@ -437,6 +451,14 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
                 }
                 if i.consume_key(Modifiers::NONE, Key::ArrowLeft) {
                     fold = Some(false);
+                }
+                if t.res.sig.variadic {
+                    add = i.consume_key(Modifiers::NONE, Key::Plus)
+                        || i.consume_key(Modifiers::NONE, Key::Equals)
+                        || i.consume_key(Modifiers::NONE, Key::Insert);
+                    remove = i.consume_key(Modifiers::NONE, Key::Minus)
+                        || i.consume_key(Modifiers::NONE, Key::Delete);
+                    retype = i.consume_key(Modifiers::NONE, Key::T);
                 }
             }
         });
@@ -491,11 +513,41 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
         notes.push(("an EXE: its entry point and C runtime start-up don't run".into(), p.fg_muted));
     }
     if t.res.sig.variadic {
-        notes.push(("takes `...`: only the declared arguments are passed".into(), p.fg_muted));
+        notes.push(("takes `...`: + adds an argument, t sets its type, - removes it".into(), p.fg_muted));
     }
     for (n, c) in notes.iter().take(3) {
         term.text(Pos2::new(x0, y), &truncate(n, cols), Ink::new(*c));
         y += CH;
+    }
+
+    // Extra `...` arguments: + adds one and asks its type, t asks again, - drops it.
+    let declared = t.res.sig.params.len();
+    let variadic = t.res.sig.variadic;
+    let extra_at = |t: &Target| {
+        let rows = args::rows(&t.res.db, &t.names, &t.args, &t.open);
+        rows.get(t.list.selected).map(|r| r.path[0]).filter(|&k| k >= declared)
+    };
+    if add {
+        let ty = Type::int(4, true);
+        t.args.push((ty.clone(), default_value(&t.res.db, &ty)));
+        t.names = arg_names(&t.res.sig, t.args.len());
+        let k = t.args.len() - 1;
+        t.list.selected = args::rows(&t.res.db, &t.names, &t.args, &t.open)
+            .iter()
+            .position(|r| r.path == [k])
+            .unwrap_or(0);
+        v.edit = Some(Edit { path: vec![k], text: "int".into(), focus: true, ty: true });
+        v.error = None;
+    } else if retype && let Some(k) = extra_at(t) {
+        let text = t.res.db.spell(&t.args[k].0, "");
+        v.edit = Some(Edit { path: vec![k], text, focus: true, ty: true });
+        v.error = None;
+    } else if remove && let Some(k) = extra_at(t) {
+        t.args.remove(k);
+        t.open.retain(|p| p[0] < k);
+        t.names = arg_names(&t.res.sig, t.args.len());
+        v.edit = None;
+        v.error = None;
     }
 
     // Arguments.
@@ -579,6 +631,7 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
                 path: r.path.clone(),
                 text: args::edit_text(&t.res.db, &ty, val).unwrap_or_default(),
                 focus: true,
+                ty: false,
             });
             v.error = None;
         } else if let Some(o) = r.open {
@@ -598,9 +651,19 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
                 let vx = rect.min.x + (label_w + 2) as f32 * CW;
                 let ry = args_r.min.y + (i - t.list.top) as f32 * CH;
                 let field = Rect::from_min_max(Pos2::new(vx, ry), Pos2::new(rect.max.x - CW, ry + CH));
-                let out = input(ui, field, id.with("edit"), &mut ed.text, "", "", std::mem::take(&mut ed.focus));
+                let prompt = if ed.ty { "type " } else { "" };
+                let out = input(ui, field, id.with("edit"), &mut ed.text, "", prompt, std::mem::take(&mut ed.focus));
                 if out.submitted || run {
-                    match args::apply(&t.res.db, &mut t.args, &ed.path, &ed.text) {
+                    let done = if ed.ty {
+                        extra_type(&mut t.res.db, &ed.text).map(|ty| {
+                            let k = ed.path[0];
+                            t.args[k] = (ty.clone(), default_value(&t.res.db, &ty));
+                            t.open.retain(|p| p[0] != k);
+                        })
+                    } else {
+                        args::apply(&t.res.db, &mut t.args, &ed.path, &ed.text)
+                    };
+                    match done {
                         Ok(()) => {
                             v.edit = None;
                             v.error = None;
@@ -677,6 +740,7 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
         } else {
             "enter edits · [ ] choose · ←/→ open · F5 runs · e declares it"
         };
+        let hint = if variadic { "enter edits · + adds a `...` argument · t its type · F5 runs" } else { hint };
         term.text(Pos2::new(x0, y), hint, Ink::new(p.fg_faint));
         return BodyOut::default();
     }
@@ -712,6 +776,28 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
 }
 
 static BLANK: Line = Vec::new();
+
+/// Whether an extra `...` argument of this type can be passed.
+fn extra_ok(db: &TypeDb, ty: &Type) -> bool {
+    match ty.bare() {
+        Type::Void | Type::Opaque(_) => false,
+        Type::Ptr(_) => true,
+        _ => db.complete(ty),
+    }
+}
+
+/// The type of an extra `...` argument, from C (`double`, `LPCWSTR`,
+/// `RECT*`), promoted as C promotes what it passes to `...`.
+fn extra_type(db: &mut Arc<TypeDb>, text: &str) -> Result<Type, String> {
+    let mut d = (**db).clone();
+    let ty = cparse::parse_type(&mut d, text, cparse::Mode::C).map_err(|e| e.to_string())?;
+    let ty = promote(&ty);
+    if !extra_ok(&d, &ty) {
+        return Err(format!("{} can't be passed: declare it first", d.spell(&ty, "")));
+    }
+    *db = Arc::new(d);
+    Ok(ty)
+}
 
 // --- what a run said -----------------------------------------------------------
 
