@@ -27,7 +27,10 @@ pub enum Value {
     /// One value per field of the struct.
     Record(Vec<Value>),
     /// One value per member; only `active` is written.
-    Union { active: usize, fields: Vec<Value> },
+    Union {
+        active: usize,
+        fields: Vec<Value>,
+    },
     Array(Vec<Value>),
     /// A `char` or `wchar_t` array, as text.
     Text(String),
@@ -174,7 +177,14 @@ impl Enc<'_> {
     }
 
     /// Writes `v` as a `ty` at `off` in `buf`.
-    fn put(&mut self, buf: &mut [u8], off: u32, ty: &Type, v: &Value, fix: &mut Fix) -> Result<(), String> {
+    fn put(
+        &mut self,
+        buf: &mut [u8],
+        off: u32,
+        ty: &Type,
+        v: &Value,
+        fix: &mut Fix,
+    ) -> Result<(), String> {
         let db = self.db;
         let size = db.size_of(ty);
         match (ty.bare(), v) {
@@ -220,22 +230,29 @@ impl Enc<'_> {
                 }
             }
             _ => {
-                return Err(format!(
-                    "{} can't hold {}",
-                    db.spell(ty, ""),
-                    describe(v)
-                ));
+                return Err(format!("{} can't hold {}", db.spell(ty, ""), describe(v)));
             }
         }
         Ok(())
     }
 
-    fn field(&mut self, buf: &mut [u8], base: u32, f: &super::Field, v: &Value, fix: &mut Fix) -> Result<(), String> {
+    fn field(
+        &mut self,
+        buf: &mut [u8],
+        base: u32,
+        f: &super::Field,
+        v: &Value,
+        fix: &mut Fix,
+    ) -> Result<(), String> {
         let off = base + f.offset;
         match (f.bits, v) {
             (Some((bit, width)), Value::Int(i)) => {
                 let unit = self.db.size_of(&f.ty);
-                let mask = if width >= 64 { u64::MAX } else { (1u64 << width) - 1 } << bit;
+                let mask = if width >= 64 {
+                    u64::MAX
+                } else {
+                    (1u64 << width) - 1
+                } << bit;
                 let old = read_le(buf, off, unit);
                 let new = (old & !mask) | ((*i as u64) << bit & mask);
                 write_le(buf, off, unit, new);
@@ -339,13 +356,12 @@ fn collect_pointers(db: &TypeDb, ty: &Type, base: u32, out: &mut Vec<(u32, Type)
                 }
             }
         }
-        Type::Array(e, n)
-            if !pointer_fields(db, e, 0).is_empty() => {
-                let es = db.size_of(e);
-                for k in 0..(*n).min(SCAN_MAX) {
-                    collect_pointers(db, e, base + k * es, out);
-                }
+        Type::Array(e, n) if !pointer_fields(db, e, 0).is_empty() => {
+            let es = db.size_of(e);
+            for k in 0..(*n).min(SCAN_MAX) {
+                collect_pointers(db, e, base + k * es, out);
             }
+        }
         _ => {}
     }
 }
@@ -422,7 +438,11 @@ pub fn encode(db: &TypeDb, sig: &Sig, args: &[(Type, Value)]) -> Result<Encoded,
         fixups: Vec::new(),
     };
     for t in std::iter::once(&sig.ret).chain(args.iter().map(|(t, _)| t)) {
-        if matches!(t.bare(), Type::Opaque(_)) || (!matches!(t.bare(), Type::Void) && !db.complete(t) && !matches!(t.bare(), Type::Ptr(_))) {
+        if matches!(t.bare(), Type::Opaque(_))
+            || (!matches!(t.bare(), Type::Void)
+                && !db.complete(t)
+                && !matches!(t.bare(), Type::Ptr(_)))
+        {
             return Err(format!(
                 "{} is passed by value but its layout isn't known: declare it",
                 db.spell(t, "")
@@ -432,7 +452,13 @@ pub fn encode(db: &TypeDb, sig: &Sig, args: &[(Type, Value)]) -> Result<Encoded,
 
     let ret_block = (!ret_in_regs(db, sig)).then(|| {
         let size = db.size_of(&sig.ret) as usize;
-        e.block(vec![0; size], db.align_of(&sig.ret), Vec::new(), sig.ret.clone(), 1)
+        e.block(
+            vec![0; size],
+            db.align_of(&sig.ret),
+            Vec::new(),
+            sig.ret.clone(),
+            1,
+        )
     });
     let mut arg_block = Vec::with_capacity(args.len());
     let mut arg_bytes = Vec::with_capacity(args.len());
@@ -496,9 +522,10 @@ pub fn encode(db: &TypeDb, sig: &Sig, args: &[(Type, Value)]) -> Result<Encoded,
         let mut it = words.into_iter();
         if let Some(h) = hidden {
             if sig.conv == Conv::Thiscall
-                && let Some(this) = it.next() {
-                    slots.extend(this);
-                }
+                && let Some(this) = it.next()
+            {
+                slots.extend(this);
+            }
             slots.push(h);
         }
         slots.extend(it.flatten());
@@ -611,7 +638,11 @@ fn as_word(bytes: &[u8], fix: &Fix, ty: &Type, word: u32) -> Result<Slot, String
             w[..n].copy_from_slice(&bytes[..n]);
             let mut v = u64::from_le_bytes(w);
             // Sign-extend small signed integers to the full word.
-            if let Type::Int { bytes: b, signed: true } = ty.bare() {
+            if let Type::Int {
+                bytes: b,
+                signed: true,
+            } = ty.bare()
+            {
                 v = super::format::extend(v, *b as u32, true) as u64;
                 if word == 4 {
                     v &= 0xFFFF_FFFF;
@@ -623,7 +654,9 @@ fn as_word(bytes: &[u8], fix: &Fix, ty: &Type, word: u32) -> Result<Slot, String
             block: *block,
             add: 0,
         }),
-        _ => Err("a struct passed by value can't hold a new object here; pass NULL or an address".into()),
+        _ => Err(
+            "a struct passed by value can't hold a new object here; pass NULL or an address".into(),
+        ),
     }
 }
 
@@ -658,10 +691,16 @@ mod tests {
         let a = args(&db, &db.funcs["CreateFileW"]);
         assert_eq!(a[0].1, Value::Ptr(Pointer::Str(String::new())));
         // A struct pointer starts as a zeroed struct whose own pointers are NULL.
-        let Value::Ptr(Pointer::To(sa)) = &a[3].1 else { panic!() };
+        let Value::Ptr(Pointer::To(sa)) = &a[3].1 else {
+            panic!()
+        };
         assert_eq!(
             **sa,
-            Value::Record(vec![Value::Int(0), Value::Ptr(Pointer::Null), Value::Int(0)])
+            Value::Record(vec![
+                Value::Int(0),
+                Value::Ptr(Pointer::Null),
+                Value::Int(0)
+            ])
         );
         assert_eq!(a[6].1, Value::Ptr(Pointer::Null));
     }
@@ -689,7 +728,15 @@ mod tests {
         assert_eq!(p.blocks[0].bytes, b"h\0i\0\0\0");
         assert_eq!(p.blocks[1].bytes.len(), 16);
         assert_eq!(&p.blocks[1].bytes[8..12], &7u32.to_le_bytes());
-        assert_eq!(p.fixups, vec![Fixup { block: 1, offset: 0, target: 0, add: 0 }]);
+        assert_eq!(
+            p.fixups,
+            vec![Fixup {
+                block: 1,
+                offset: 0,
+                target: 0,
+                add: 0
+            }]
+        );
         assert_eq!(p.blocks[2].bytes, [0xe9, 0, 0, 0]);
         let Abi::X64 { slots } = &p.abi else { panic!() };
         assert_eq!(slots[0], Slot::Addr { block: 1, add: 0 });
@@ -707,8 +754,15 @@ mod tests {
     #[test]
     fn big_returns_use_a_hidden_pointer() {
         let db = setup(8, "RECT __cdecl Get(int a); POINT __cdecl Small(void);");
-        let enc = encode(&db, &db.funcs["Get"], &[(Type::int(4, true), Value::Int(9))]).unwrap();
-        let Abi::X64 { slots } = &enc.plan.abi else { panic!() };
+        let enc = encode(
+            &db,
+            &db.funcs["Get"],
+            &[(Type::int(4, true), Value::Int(9))],
+        )
+        .unwrap();
+        let Abi::X64 { slots } = &enc.plan.abi else {
+            panic!()
+        };
         assert_eq!(slots, &vec![Slot::Addr { block: 0, add: 0 }, Slot::Word(9)]);
         assert_eq!(enc.ret_block, Some(0));
         let enc = encode(&db, &db.funcs["Small"], &[]).unwrap();
@@ -732,16 +786,32 @@ mod tests {
                 (sig.params[0].ty.clone(), Value::Int(-1)),
                 (sig.params[1].ty.clone(), Value::Int(0x1_0000_0002)),
                 (sig.params[2].ty.clone(), Value::Float(1.0)),
-                (sig.params[3].ty.clone(), Value::Record(vec![Value::Int(5), Value::Int(6)])),
+                (
+                    sig.params[3].ty.clone(),
+                    Value::Record(vec![Value::Int(5), Value::Int(6)]),
+                ),
             ],
         )
         .unwrap();
-        let Abi::X86 { stack, ecx, edx, .. } = &enc.plan.abi else { panic!() };
+        let Abi::X86 {
+            stack, ecx, edx, ..
+        } = &enc.plan.abi
+        else {
+            panic!()
+        };
         let w = |v: u64| Slot::Word(v);
         let one = 1.0f64.to_bits();
         assert_eq!(
             stack,
-            &vec![w(0xFFFF_FFFF), w(2), w(1), w(one & 0xFFFF_FFFF), w(one >> 32), w(5), w(6)]
+            &vec![
+                w(0xFFFF_FFFF),
+                w(2),
+                w(1),
+                w(one & 0xFFFF_FFFF),
+                w(one >> 32),
+                w(5),
+                w(6)
+            ]
         );
         assert_eq!((*ecx, *edx), (None, None));
         assert_eq!(enc.expected_pop, Some(28));
@@ -753,14 +823,29 @@ mod tests {
         a[2].1 = Value::Int(3);
         a[3].1 = Value::Int(4);
         let enc = encode(&db, sig, &a).unwrap();
-        let Abi::X86 { stack, ecx, edx, .. } = &enc.plan.abi else { panic!() };
+        let Abi::X86 {
+            stack, ecx, edx, ..
+        } = &enc.plan.abi
+        else {
+            panic!()
+        };
         assert_eq!((*ecx, *edx), (Some(w(1)), Some(w(3))));
         assert_eq!(stack.len(), 3);
         assert_eq!(enc.expected_pop, Some(12));
 
         let sig = &db.funcs["T"];
-        let enc = encode(&db, sig, &[(sig.params[0].ty.clone(), Value::Int(0x1000)), (sig.params[1].ty.clone(), Value::Int(2))]).unwrap();
-        let Abi::X86 { stack, ecx, .. } = &enc.plan.abi else { panic!() };
+        let enc = encode(
+            &db,
+            sig,
+            &[
+                (sig.params[0].ty.clone(), Value::Int(0x1000)),
+                (sig.params[1].ty.clone(), Value::Int(2)),
+            ],
+        )
+        .unwrap();
+        let Abi::X86 { stack, ecx, .. } = &enc.plan.abi else {
+            panic!()
+        };
         assert_eq!((*ecx, stack.clone()), (Some(w(0x1000)), vec![w(2)]));
 
         // variadic: always cdecl, the caller pops
@@ -769,7 +854,10 @@ mod tests {
             &db,
             sig,
             &[
-                (sig.params[0].ty.clone(), Value::Ptr(Pointer::Str("%d".into()))),
+                (
+                    sig.params[0].ty.clone(),
+                    Value::Ptr(Pointer::Str("%d".into())),
+                ),
                 (promote(&Type::int(2, true)), Value::Int(7)),
             ],
         )
@@ -787,7 +875,13 @@ mod tests {
         );
         let sig = &db.funcs["F"];
         let a = vec![
-            (sig.params[0].ty.clone(), Value::Ptr(Pointer::To(Box::new(Value::Record(vec![Value::Int(5), Value::Int(3)]))))),
+            (
+                sig.params[0].ty.clone(),
+                Value::Ptr(Pointer::To(Box::new(Value::Record(vec![
+                    Value::Int(5),
+                    Value::Int(3),
+                ])))),
+            ),
             (
                 sig.params[1].ty.clone(),
                 Value::Ptr(Pointer::To(Box::new(Value::Union {
@@ -816,8 +910,12 @@ mod tests {
         .unwrap_err();
         assert!(e.contains("struct Unknown"), "{e}");
         let db = setup(8, "void G(int count);");
-        let e = encode(&db, &db.funcs["G"], &[(Type::int(4, true), Value::Text("x".into()))])
-            .unwrap_err();
+        let e = encode(
+            &db,
+            &db.funcs["G"],
+            &[(Type::int(4, true), Value::Text("x".into()))],
+        )
+        .unwrap_err();
         assert!(e.starts_with("count:"), "{e}");
     }
 }

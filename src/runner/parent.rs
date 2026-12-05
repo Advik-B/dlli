@@ -11,7 +11,8 @@ use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_NO_DATA, ERROR_PIPE_CONNECTED, GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+    CloseHandle, ERROR_NO_DATA, ERROR_PIPE_CONNECTED, GENERIC_WRITE, GetLastError, HANDLE,
+    INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, OPEN_EXISTING, PIPE_ACCESS_INBOUND, ReadFile,
@@ -133,7 +134,11 @@ pub fn run(
     }
     let server = Owned(server);
     let Some(job) = job() else {
-        return finish(End::NoStart("couldn't create a job".into()), Vec::new(), Vec::new());
+        return finish(
+            End::NoStart("couldn't create a job".into()),
+            Vec::new(),
+            Vec::new(),
+        );
     };
     let json = match serde_json::to_string(&req) {
         Ok(j) => j,
@@ -148,7 +153,12 @@ pub fn run(
         // SAFETY: our pipe; blocks until the child connects (or we do, to unblock it).
         let ok = unsafe { ConnectNamedPipe(server.0, std::ptr::null_mut()) };
         // Already connected, or connected and gone (its words are still buffered).
-        if ok == 0 && !matches!(unsafe { GetLastError() }, ERROR_PIPE_CONNECTED | ERROR_NO_DATA) {
+        if ok == 0
+            && !matches!(
+                unsafe { GetLastError() },
+                ERROR_PIPE_CONNECTED | ERROR_NO_DATA
+            )
+        {
             return;
         }
         let mut pending = Vec::new();

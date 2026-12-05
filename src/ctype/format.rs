@@ -69,7 +69,9 @@ pub fn parse_float(text: &str) -> Result<f64, String> {
         "inf" | "INF" | "infinity" => Ok(f64::INFINITY),
         "-inf" | "-INF" => Ok(f64::NEG_INFINITY),
         "nan" | "NaN" | "NAN" => Ok(f64::NAN),
-        _ => t.parse().map_err(|_| format!("`{}` isn't a number", text.trim())),
+        _ => t
+            .parse()
+            .map_err(|_| format!("`{}` isn't a number", text.trim())),
     }
 }
 
@@ -203,8 +205,12 @@ mod tests {
     #[test]
     fn integers_in() {
         let mut db = TypeDb::with_prelude(8);
-        parse(&mut db, "#define GENERIC_READ 0x80000000L\nenum { A = 1, B = 4 };", Mode::C)
-            .unwrap();
+        parse(
+            &mut db,
+            "#define GENERIC_READ 0x80000000L\nenum { A = 1, B = 4 };",
+            Mode::C,
+        )
+        .unwrap();
         assert_eq!(parse_int("42", &db), Ok(42));
         assert_eq!(parse_int("-1", &db), Ok(-1));
         assert_eq!(parse_int("0x1F", &db), Ok(31));

@@ -247,7 +247,11 @@ mod tests {
 
     // More than 8 bytes come back through a hidden pointer in rcx.
     extern "system" fn ret_big(a: i32) -> Three {
-        Three { a, b: a * 2, c: a * 3 }
+        Three {
+            a,
+            b: a * 2,
+            c: a * 3,
+        }
     }
 
     fn addr<T>(f: T) -> usize
@@ -302,7 +306,6 @@ mod tests {
         assert_eq!((out.a, out.b, out.c), (5, 10, 15));
         assert_eq!(r.ret, &out as *const Three as u64);
     }
-
 }
 
 #[cfg(all(test, windows, target_arch = "x86"))]
@@ -340,11 +343,35 @@ mod tests32 {
 
     #[test]
     fn conventions_and_what_the_callee_pops() {
-        let r = unsafe { call(addr(std3 as extern "stdcall" fn(i32, i32, i32) -> i32), &[1, 2, 3], 0, 0, false) };
+        let r = unsafe {
+            call(
+                addr(std3 as extern "stdcall" fn(i32, i32, i32) -> i32),
+                &[1, 2, 3],
+                0,
+                0,
+                false,
+            )
+        };
         assert_eq!((r.ret as u32 as i32, r.popped), (123, Some(12)));
-        let r = unsafe { call(addr(cdecl3 as extern "cdecl" fn(i32, i32, i32) -> i32), &[1, 2, 3], 0, 0, false) };
+        let r = unsafe {
+            call(
+                addr(cdecl3 as extern "cdecl" fn(i32, i32, i32) -> i32),
+                &[1, 2, 3],
+                0,
+                0,
+                false,
+            )
+        };
         assert_eq!((r.ret as u32 as i32, r.popped), (123, Some(0)));
-        let r = unsafe { call(addr(fast3 as extern "fastcall" fn(i32, i32, i32) -> i32), &[3], 1, 2, false) };
+        let r = unsafe {
+            call(
+                addr(fast3 as extern "fastcall" fn(i32, i32, i32) -> i32),
+                &[3],
+                1,
+                2,
+                false,
+            )
+        };
         assert_eq!((r.ret as u32 as i32, r.popped), (123, Some(4)));
         let n = 40i32;
         let r = unsafe {
@@ -362,10 +389,26 @@ mod tests32 {
     #[test]
     fn wide_and_floating_returns() {
         let v = 0x1_0000_0001i64;
-        let r = unsafe { call(addr(wide as extern "cdecl" fn(i64) -> i64), &[v as u32, (v >> 32) as u32], 0, 0, false) };
+        let r = unsafe {
+            call(
+                addr(wide as extern "cdecl" fn(i64) -> i64),
+                &[v as u32, (v >> 32) as u32],
+                0,
+                0,
+                false,
+            )
+        };
         assert_eq!(r.ret as i64, v * 3);
         let b = 5.0f64.to_bits();
-        let r = unsafe { call(addr(half as extern "cdecl" fn(f64) -> f64), &[b as u32, (b >> 32) as u32], 0, 0, true) };
+        let r = unsafe {
+            call(
+                addr(half as extern "cdecl" fn(f64) -> f64),
+                &[b as u32, (b >> 32) as u32],
+                0,
+                0,
+                true,
+            )
+        };
         assert_eq!(f64::from_bits(r.float), 2.5);
     }
 }

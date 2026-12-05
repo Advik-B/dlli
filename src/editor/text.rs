@@ -23,7 +23,9 @@ pub struct Lines {
 
 impl Lines {
     pub fn new(text: &str) -> Self {
-        Self { rope: Rope::from_str(text) }
+        Self {
+            rope: Rope::from_str(text),
+        }
     }
 
     pub fn count(&self) -> usize {
@@ -65,7 +67,10 @@ impl Lines {
         if end > start && self.rope.byte(end - 1) == b'\n' {
             end -= 1;
         }
-        let (a, b) = (self.rope.byte_to_char_idx(start), self.rope.byte_to_char_idx(end));
+        let (a, b) = (
+            self.rope.byte_to_char_idx(start),
+            self.rope.byte_to_char_idx(end),
+        );
         a..b
     }
 
@@ -79,7 +84,10 @@ impl Lines {
         let l = self.rope.byte_to_line_idx(b, LT);
         let start = self.rope.line_to_byte_idx(l, LT);
         let col = self.rope.byte_to_utf16_idx(b) - self.rope.byte_to_utf16_idx(start);
-        Pos { line: l as u32, col: col as u32 }
+        Pos {
+            line: l as u32,
+            col: col as u32,
+        }
     }
 
     /// LSP position -> char index (clamped to the line).
@@ -89,9 +97,12 @@ impl Lines {
             return r.end;
         }
         let (start, end) = (self.byte(r.start), self.byte(r.end));
-        let u = (self.rope.byte_to_utf16_idx(start) + p.col as usize).min(self.rope.byte_to_utf16_idx(end));
+        let u = (self.rope.byte_to_utf16_idx(start) + p.col as usize)
+            .min(self.rope.byte_to_utf16_idx(end));
         // Inside a surrogate pair rounds down to the char's start.
-        let b = self.rope.floor_char_boundary(self.rope.utf16_to_byte_idx(u));
+        let b = self
+            .rope
+            .floor_char_boundary(self.rope.utf16_to_byte_idx(u));
         self.rope.byte_to_char_idx(b)
     }
 
@@ -120,7 +131,10 @@ impl Lines {
 
     /// The leading spaces and tabs of line `l`.
     pub fn indent(&self, l: usize) -> String {
-        self.line_text(l).chars().take_while(|c| *c == ' ' || *c == '\t').collect()
+        self.line_text(l)
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .collect()
     }
 }
 
@@ -141,7 +155,11 @@ mod tests {
         let d = t.chars().position(|c| c == 'd').unwrap();
         assert_eq!(l.pos(d), Pos { line: 1, col: 3 });
         assert_eq!(l.index(Pos { line: 1, col: 3 }), d);
-        assert_eq!(l.index(Pos { line: 1, col: 2 }), d - 1, "mid-pair rounds down");
+        assert_eq!(
+            l.index(Pos { line: 1, col: 2 }),
+            d - 1,
+            "mid-pair rounds down"
+        );
         assert_eq!(l.index(Pos { line: 2, col: 9 }), l.line_range(2).end);
         assert_eq!(l.line_text(1), "c😀d\r");
         assert_eq!(l.line_text(3), "end");

@@ -130,7 +130,11 @@ pub struct Regs {
 pub enum Reply {
     /// The module is loaded; the call comes next.
     Loaded { base: u64 },
-    Failed { stage: Stage, code: u32, message: String },
+    Failed {
+        stage: Stage,
+        code: u32,
+        message: String,
+    },
     Done {
         regs: Regs,
         last_error: u32,

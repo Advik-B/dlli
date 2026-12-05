@@ -39,7 +39,8 @@ pub fn pick(title: &str, filters: &[(&str, &str)], dir: Option<&Path>) -> Option
 
 unsafe fn show(title: &str, filters: &[(&str, &str)], dir: Option<&Path>) -> Option<PathBuf> {
     unsafe {
-        let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let dlg: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
         let opts = dlg.GetOptions().ok()?;
         dlg.SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST)
             .ok()?;
@@ -90,7 +91,9 @@ struct Redirect;
 
 impl IFileDialogEvents_Impl for Redirect_Impl {
     fn OnFolderChange(&self, dlg: Ref<IFileDialog>) -> windows_core::Result<()> {
-        let Some(dlg) = dlg.as_ref() else { return Ok(()) };
+        let Some(dlg) = dlg.as_ref() else {
+            return Ok(());
+        };
         let Some(at) = unsafe { dlg.GetFolder() }.ok().and_then(|f| path_of(&f)) else {
             return Ok(());
         };
@@ -106,7 +109,11 @@ impl IFileDialogEvents_Impl for Redirect_Impl {
     fn OnFileOk(&self, _: Ref<IFileDialog>) -> windows_core::Result<()> {
         Ok(())
     }
-    fn OnFolderChanging(&self, _: Ref<IFileDialog>, _: Ref<IShellItem>) -> windows_core::Result<()> {
+    fn OnFolderChanging(
+        &self,
+        _: Ref<IFileDialog>,
+        _: Ref<IShellItem>,
+    ) -> windows_core::Result<()> {
         Ok(())
     }
     fn OnSelectionChange(&self, _: Ref<IFileDialog>) -> windows_core::Result<()> {

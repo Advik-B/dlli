@@ -16,8 +16,8 @@ use std::time::SystemTime;
 use egui::text::{CCursor, CCursorRange, LayoutJob};
 use egui::text_edit::TextEditState;
 use egui::{
-    Align, Color32, Context, Event, Frame, Id, Key, Margin, Order, Pos2, Rect, Sense, Shape, Stroke, TextBuffer, Ui,
-    UiBuilder, Vec2,
+    Align, Color32, Context, Event, Frame, Id, Key, Margin, Order, Pos2, Rect, Sense, Shape,
+    Stroke, TextBuffer, Ui, UiBuilder, Vec2,
 };
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
@@ -134,7 +134,10 @@ fn read(path: &Path) -> (String, Option<SystemTime>) {
     let text = std::fs::read_to_string(path).unwrap_or_default();
     // Keep it simple for the TextEdit: one kind of line break.
     let text = text.replace("\r\n", "\n");
-    (text, std::fs::metadata(path).and_then(|m| m.modified()).ok())
+    (
+        text,
+        std::fs::metadata(path).and_then(|m| m.modified()).ok(),
+    )
 }
 
 impl Editor {
@@ -183,7 +186,9 @@ impl Editor {
         self.disk_changed = false;
         self.diags.clear();
         self.unsent = None;
-        (self.popup, self.hover, self.sig, self.def, self.bar, self.mark) = (None, None, None, None, None, None);
+        (
+            self.popup, self.hover, self.sig, self.def, self.bar, self.mark,
+        ) = (None, None, None, None, None, None);
         self.version += 1;
     }
 
@@ -221,7 +226,9 @@ impl Editor {
         }
         std::fs::write(&self.path, &self.text)?;
         self.saved = self.text.clone();
-        self.stamp = std::fs::metadata(&self.path).and_then(|m| m.modified()).ok();
+        self.stamp = std::fs::metadata(&self.path)
+            .and_then(|m| m.modified())
+            .ok();
         self.disk_changed = false;
         self.sync();
         self.service.saved(&self.text);
@@ -324,7 +331,10 @@ impl Editor {
 
     fn set_cursor(&self, ctx: &Context, sel: Range<usize>) {
         let mut st = TextEditState::load(ctx, self.id).unwrap_or_default();
-        st.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(sel.start), CCursor::new(sel.end))));
+        st.cursor.set_char_range(Some(CCursorRange::two(
+            CCursor::new(sel.start),
+            CCursor::new(sel.end),
+        )));
         st.store(ctx, self.id);
     }
 
@@ -344,7 +354,11 @@ impl Editor {
         for a in self.service.poll() {
             match a {
                 Answer::Diagnostics(d) => self.diags = d,
-                Answer::Completion { req, items, incomplete } => {
+                Answer::Completion {
+                    req,
+                    items,
+                    incomplete,
+                } => {
                     if let Some(p) = &mut self.popup
                         && p.req == req
                     {
@@ -354,7 +368,12 @@ impl Editor {
                         p.asked.clear();
                     }
                 }
-                Answer::Resolved { req, index, doc, detail } => {
+                Answer::Resolved {
+                    req,
+                    index,
+                    doc,
+                    detail,
+                } => {
                     if let Some(p) = &mut self.popup
                         && p.req == req
                         && let Some(it) = p.items.get_mut(index)
@@ -424,7 +443,11 @@ impl Editor {
     fn refilter(&mut self, cursor: usize) {
         let Some(p) = &mut self.popup else { return };
         let chars: Vec<char> = self.text.chars().collect();
-        if cursor < p.start || chars[p.start..cursor.min(chars.len())].iter().any(|c| !is_ident(*c)) {
+        if cursor < p.start
+            || chars[p.start..cursor.min(chars.len())]
+                .iter()
+                .any(|c| !is_ident(*c))
+        {
             self.popup = None;
             return;
         }
@@ -448,12 +471,19 @@ impl Editor {
             let mut idx = Vec::new();
             if query.is_empty() {
                 shown.push((i, 0, idx));
-            } else if let Some(score) = pattern.indices(Utf32Str::new(&it.filter, &mut buf), &mut self.matcher, &mut idx) {
+            } else if let Some(score) = pattern.indices(
+                Utf32Str::new(&it.filter, &mut buf),
+                &mut self.matcher,
+                &mut idx,
+            ) {
                 shown.push((i, score, idx));
             }
         }
         let items = &p.items;
-        shown.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| items[a.0].sort.cmp(&items[b.0].sort)));
+        shown.sort_by(|a, b| {
+            b.1.cmp(&a.1)
+                .then_with(|| items[a.0].sort.cmp(&items[b.0].sort))
+        });
         // Matches against the label, for drawing.
         p.shown = shown
             .into_iter()
@@ -463,7 +493,11 @@ impl Editor {
                     idx
                 } else {
                     let mut v = Vec::new();
-                    pattern.indices(Utf32Str::new(&it.label, &mut buf), &mut self.matcher, &mut v);
+                    pattern.indices(
+                        Utf32Str::new(&it.label, &mut buf),
+                        &mut self.matcher,
+                        &mut v,
+                    );
                     v
                 };
                 (i, idx)
@@ -479,17 +513,25 @@ impl Editor {
 
     fn accept(&mut self, ctx: &Context, cursor: usize) {
         let Some(p) = self.popup.take() else { return };
-        let Some(&(i, _)) = p.shown.get(p.sel) else { return };
+        let Some(&(i, _)) = p.shown.get(p.sel) else {
+            return;
+        };
         let it = &p.items[i];
         let start = match it.replace {
             Some((a, _)) => self.lines().index(a).min(cursor),
             None => p.start,
         };
-        let (text, select) = if it.snippet { edit::expand_snippet(&it.insert) } else {
+        let (text, select) = if it.snippet {
+            edit::expand_snippet(&it.insert)
+        } else {
             let n = it.insert.chars().count();
             (it.insert.clone(), n..n)
         };
-        let c = Change { range: start..cursor, text, select: start + select.start..start + select.end };
+        let c = Change {
+            range: start..cursor,
+            text,
+            select: start + select.start..start + select.end,
+        };
         self.apply(ctx, &c);
         self.sig = None;
     }
@@ -502,7 +544,12 @@ impl Editor {
         ui.input_mut(|i| {
             i.events.retain(|e| {
                 let act = match e {
-                    Event::Key { key, pressed: true, modifiers: m, .. } => {
+                    Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers: m,
+                        ..
+                    } => {
                         let ctrl = m.command && !m.alt;
                         match key {
                             Key::S if ctrl => Some(Act::Save),
@@ -552,7 +599,10 @@ impl Editor {
         let ctx = ui.ctx().clone();
         let p = pal(&ctx);
         let now = ctx.input(|i| i.time);
-        let mut out = EditorOut { open: self.take_answers(), ..Default::default() };
+        let mut out = EditorOut {
+            open: self.take_answers(),
+            ..Default::default()
+        };
 
         // The service hears of edits once typing pauses.
         if let Some(at) = &mut self.unsent {
@@ -568,7 +618,9 @@ impl Editor {
         // Changes on disk: taken when there's nothing here to lose.
         if now - self.checked > 1.0 {
             self.checked = now;
-            let stamp = std::fs::metadata(&self.path).and_then(|m| m.modified()).ok();
+            let stamp = std::fs::metadata(&self.path)
+                .and_then(|m| m.modified())
+                .ok();
             if stamp.is_some() && stamp != self.stamp {
                 if self.dirty() {
                     self.disk_changed = true;
@@ -600,15 +652,36 @@ impl Editor {
                 BarMode::Line => (" line ", "number"),
                 _ => (" find ", "text"),
             };
-            let q_rect = Rect::from_min_size(row.min, Vec2::new(if bar.mode == BarMode::Replace { half } else { row.width() - 14.0 * CW }, CH));
+            let q_rect = Rect::from_min_size(
+                row.min,
+                Vec2::new(
+                    if bar.mode == BarMode::Replace {
+                        half
+                    } else {
+                        row.width() - 14.0 * CW
+                    },
+                    CH,
+                ),
+            );
             let focus_q = bar.focus == Some(false);
             let q = input(ui, q_rect, q_id, &mut bar.query, place, prompt, focus_q);
             let mut submitted = q.submitted;
             let cancelled = q.cancelled;
             bar_focused |= q.response.has_focus();
             if bar.mode == BarMode::Replace {
-                let w_rect = Rect::from_min_max(Pos2::new(row.min.x + half, row.min.y), Pos2::new(row.max.x - 14.0 * CW, row.max.y));
-                let w = input(ui, w_rect, w_id, &mut bar.with, "replacement", " with ", bar.focus == Some(true));
+                let w_rect = Rect::from_min_max(
+                    Pos2::new(row.min.x + half, row.min.y),
+                    Pos2::new(row.max.x - 14.0 * CW, row.max.y),
+                );
+                let w = input(
+                    ui,
+                    w_rect,
+                    w_id,
+                    &mut bar.with,
+                    "replacement",
+                    " with ",
+                    bar.focus == Some(true),
+                );
                 bar_focused |= w.response.has_focus();
                 if w.submitted {
                     submitted = true;
@@ -620,9 +693,25 @@ impl Editor {
             bar.focus = None;
             if bar.mode != BarMode::Line {
                 let hits = edit::find_all(&self.text, &bar.query);
-                let k = hits.iter().position(|h| *h == cur).map(|k| k + 1).unwrap_or(0);
-                let note = if bar.query.is_empty() { String::new() } else { format!("{k}/{} ", hits.len()) };
-                term.text_right(Pos2::new(row.max.x, row.min.y), &note, Ink::new(if hits.is_empty() && !bar.query.is_empty() { p.error } else { p.fg_muted }));
+                let k = hits
+                    .iter()
+                    .position(|h| *h == cur)
+                    .map(|k| k + 1)
+                    .unwrap_or(0);
+                let note = if bar.query.is_empty() {
+                    String::new()
+                } else {
+                    format!("{k}/{} ", hits.len())
+                };
+                term.text_right(
+                    Pos2::new(row.max.x, row.min.y),
+                    &note,
+                    Ink::new(if hits.is_empty() && !bar.query.is_empty() {
+                        p.error
+                    } else {
+                        p.fg_muted
+                    }),
+                );
             }
             if cancelled {
                 bar_act = Some((false, false, false));
@@ -645,7 +734,10 @@ impl Editor {
         let escaped = self.had_focus && !bar_focused && ctx.input(|i| i.key_pressed(Key::Escape));
         if escaped {
             self.focus(&ctx);
-            if self.popup.take().is_none() && self.sig.take().is_none() && self.hover.take().is_none() {
+            if self.popup.take().is_none()
+                && self.sig.take().is_none()
+                && self.hover.take().is_none()
+            {
                 self.bar = None;
             }
         }
@@ -670,11 +762,18 @@ impl Editor {
                         out.saved = true;
                         self.problem = None;
                     }
-                    Err(e) => self.problem = Some(format!("couldn't save {}: {e}", self.path.display())),
+                    Err(e) => {
+                        self.problem = Some(format!("couldn't save {}: {e}", self.path.display()))
+                    }
                 },
                 Act::Bar(mode) => {
                     let pick = self.selection(&ctx).filter(|s| !s.contains('\n'));
-                    let bar = self.bar.get_or_insert(Bar { mode, query: String::new(), with: String::new(), focus: None });
+                    let bar = self.bar.get_or_insert(Bar {
+                        mode,
+                        query: String::new(),
+                        with: String::new(),
+                        focus: None,
+                    });
                     bar.mode = mode;
                     if let Some(s) = pick
                         && mode != BarMode::Line
@@ -721,7 +820,12 @@ impl Editor {
                     self.popup = None;
                 }
                 Act::Tab | Act::Untab => {
-                    let multi = self.text.chars().skip(sel.start).take(sel.len()).any(|c| c == '\n');
+                    let multi = self
+                        .text
+                        .chars()
+                        .skip(sel.start)
+                        .take(sel.len())
+                        .any(|c| c == '\n');
                     let c = if matches!(act, Act::Untab) || multi {
                         edit::shift_lines(&self.text, sel, matches!(act, Act::Untab))
                     } else {
@@ -748,7 +852,10 @@ impl Editor {
         let lines = self.lines().clone();
         let digits = lines.count().to_string().len().max(3);
         let gutter_cols = digits + 3;
-        let gutter = Rect::from_min_max(area.min, Pos2::new(area.min.x + gutter_cols as f32 * CW, area.max.y));
+        let gutter = Rect::from_min_max(
+            area.min,
+            Pos2::new(area.min.x + gutter_cols as f32 * CW, area.max.y),
+        );
         let body = Rect::from_min_max(Pos2::new(gutter.max.x, area.min.y), area.max);
         ui.painter().rect_filled(area, 0.0, p.bg);
 
@@ -763,7 +870,11 @@ impl Editor {
             self.set_cursor(&ctx, j.clone());
             self.focus(&ctx);
         }
-        let mut child = ui.new_child(UiBuilder::new().max_rect(body).id_salt(self.id.with("body")));
+        let mut child = ui.new_child(
+            UiBuilder::new()
+                .max_rect(body)
+                .id_salt(self.id.with("body")),
+        );
         let rows = (body.height() / CH).floor().max(1.0) as usize;
         let mut bg_idx = None;
         let mut te_out = None;
@@ -783,8 +894,14 @@ impl Editor {
                     .layouter(&mut layouter)
                     .show(ui);
                 if let Some(j) = &jump {
-                    let r = o.galley.pos_from_cursor(CCursor::new(j.start)).translate(o.galley_pos.to_vec2());
-                    ui.scroll_to_rect(r.expand2(Vec2::new(4.0 * CW, 2.0 * CH)), Some(Align::Center));
+                    let r = o
+                        .galley
+                        .pos_from_cursor(CCursor::new(j.start))
+                        .translate(o.galley_pos.to_vec2());
+                    ui.scroll_to_rect(
+                        r.expand2(Vec2::new(4.0 * CW, 2.0 * CH)),
+                        Some(Align::Center),
+                    );
                 }
                 te_out = Some(o);
             });
@@ -803,7 +920,11 @@ impl Editor {
         let galley = o.galley.clone();
         let origin = o.galley_pos;
         let clip = body;
-        let at = |idx: usize| galley.pos_from_cursor(CCursor::new(idx)).translate(origin.to_vec2());
+        let at = |idx: usize| {
+            galley
+                .pos_from_cursor(CCursor::new(idx))
+                .translate(origin.to_vec2())
+        };
         let cursor_line = lines.line_of(cursor.min(lines.len_chars()));
         let first = (((clip.min.y - origin.y) / CH).floor().max(0.0)) as usize;
         let last = ((((clip.max.y - origin.y) / CH).ceil()) as usize).min(lines.count());
@@ -811,7 +932,16 @@ impl Editor {
 
         // Behind the text: the cursor's line, the marked line, find hits.
         let mut bg: Vec<Shape> = Vec::new();
-        let full = |l: usize, c: Color32| Shape::rect_filled(Rect::from_min_size(Pos2::new(clip.min.x, line_y(l)), Vec2::new(clip.width().max(galley.size().x + 8.0), CH)), 0.0, c);
+        let full = |l: usize, c: Color32| {
+            Shape::rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(clip.min.x, line_y(l)),
+                    Vec2::new(clip.width().max(galley.size().x + 8.0), CH),
+                ),
+                0.0,
+                c,
+            )
+        };
         if focused {
             bg.push(full(cursor_line, p.bg_raised));
         }
@@ -839,7 +969,12 @@ impl Editor {
             for i in [a, b] {
                 let r = at(i);
                 let r = Rect::from_min_size(r.min, Vec2::new(CW, CH));
-                painter.rect_stroke(r, 2.0, Stroke::new(1.0, p.fg_muted), egui::StrokeKind::Inside);
+                painter.rect_stroke(
+                    r,
+                    2.0,
+                    Stroke::new(1.0, p.fg_muted),
+                    egui::StrokeKind::Inside,
+                );
             }
         }
         // Squiggles under what the service complains of.
@@ -851,9 +986,19 @@ impl Editor {
             }
             let e = e.max(s + 1).min(lines.line_range(l).end.max(s + 1));
             let (ra, rb) = (at(s), at(e));
-            let x1 = if lines.line_of(e) == l { rb.min.x } else { ra.min.x + CW };
+            let x1 = if lines.line_of(e) == l {
+                rb.min.x
+            } else {
+                ra.min.x + CW
+            };
             let color = severity_color(d.severity, &p);
-            squiggle(&painter, ra.min.x, x1.max(ra.min.x + CW * 0.5), ra.max.y - 1.5, color);
+            squiggle(
+                &painter,
+                ra.min.x,
+                x1.max(ra.min.x + CW * 0.5),
+                ra.max.y - 1.5,
+                color,
+            );
         }
 
         // The gutter: numbers, and a mark on lines with something to say.
@@ -865,7 +1010,12 @@ impl Editor {
             let num = format!("{:>digits$}", l + 1);
             let ink = Ink::new(if l == cursor_line { p.fg } else { p.fg_faint });
             term.text(Pos2::new(gutter.min.x + CW, y), &num, ink);
-            let worst = self.diags.iter().filter(|d| d.start.line as usize == l).map(|d| d.severity).min();
+            let worst = self
+                .diags
+                .iter()
+                .filter(|d| d.start.line as usize == l)
+                .map(|d| d.severity)
+                .min();
             let marked = self.mark.as_ref().is_some_and(|(m, _)| *m as usize == l);
             let sign = if marked {
                 Some(("▶", p.error))
@@ -873,7 +1023,11 @@ impl Editor {
                 worst.map(|s| ("●", severity_color(s, &p)))
             };
             if let Some((s, c)) = sign {
-                term.text(Pos2::new(gutter.min.x + (digits + 1) as f32 * CW, y), s, Ink::new(c));
+                term.text(
+                    Pos2::new(gutter.min.x + (digits + 1) as f32 * CW, y),
+                    s,
+                    Ink::new(c),
+                );
             }
         }
 
@@ -887,7 +1041,9 @@ impl Editor {
         // Typing opens completion and signature help.
         if edited && !typed.is_empty() {
             let last_ch = *typed.last().unwrap_or(&' ');
-            let in_text = self.spans.1.iter().any(|(r, k)| matches!(k, Kind::Comment | Kind::String) && r.start < cursor && cursor <= r.end);
+            let in_text = self.spans.1.iter().any(|(r, k)| {
+                matches!(k, Kind::Comment | Kind::String) && r.start < cursor && cursor <= r.end
+            });
             if !in_text {
                 if self.popup.is_none() {
                     if self.service.triggers().contains(&last_ch) {
@@ -931,7 +1087,14 @@ impl Editor {
                 top = cur_rect.max.y + 2.0;
             }
             let x = (cur_rect.min.x - 4.0 * CW).max(clip.min.x);
-            card::paint(&ctx, "sig", Pos2::new(x, top), cur_rect.min.y, &lines, screen);
+            card::paint(
+                &ctx,
+                "sig",
+                Pos2::new(x, top),
+                cur_rect.min.y,
+                &lines,
+                screen,
+            );
         }
         self.hover_card(&ctx, &p, &resp, &galley, origin, &lines, screen);
         out
@@ -955,14 +1118,25 @@ impl Editor {
                 }
                 if mode == BarMode::Replace && all {
                     for h in hits.iter().rev() {
-                        edit::apply(&mut self.text, &Change { range: h.clone(), text: with.clone(), select: 0..0 });
+                        edit::apply(
+                            &mut self.text,
+                            &Change {
+                                range: h.clone(),
+                                text: with.clone(),
+                                select: 0..0,
+                            },
+                        );
                     }
                     self.changed();
                     return;
                 }
                 let mut from = sel.clone();
                 if mode == BarMode::Replace && hits.contains(&sel) {
-                    let c = Change { range: sel.clone(), text: with.clone(), select: 0..0 };
+                    let c = Change {
+                        range: sel.clone(),
+                        text: with.clone(),
+                        select: 0..0,
+                    };
                     edit::apply(&mut self.text, &c);
                     self.changed();
                     let n = with.chars().count();
@@ -970,7 +1144,10 @@ impl Editor {
                 }
                 let hits = edit::find_all(&self.text, &query);
                 let next = if back {
-                    hits.iter().rev().find(|h| h.start < from.start).or(hits.last())
+                    hits.iter()
+                        .rev()
+                        .find(|h| h.start < from.start)
+                        .or(hits.last())
                 } else {
                     hits.iter().find(|h| h.start >= from.end).or(hits.first())
                 };
@@ -987,7 +1164,14 @@ impl Editor {
         }
     }
 
-    fn draw_popup(&mut self, ctx: &Context, p: &Palette, anchor: Rect, screen: Rect, cursor: usize) {
+    fn draw_popup(
+        &mut self,
+        ctx: &Context,
+        p: &Palette,
+        anchor: Rect,
+        screen: Rect,
+        cursor: usize,
+    ) {
         let Some(pop) = &mut self.popup else { return };
         if pop.shown.is_empty() {
             return;
@@ -997,16 +1181,38 @@ impl Editor {
         } else if pop.sel >= pop.top + ROWS {
             pop.top = pop.sel + 1 - ROWS;
         }
-        let rows: Vec<(usize, &Vec<u32>)> = pop.shown.iter().skip(pop.top).take(ROWS).map(|(i, m)| (*i, m)).collect();
-        let label_w = rows.iter().map(|(i, _)| width(&pop.items[*i].label)).max().unwrap_or(4);
-        let detail_w = rows.iter().map(|(i, _)| pop.items[*i].detail.as_deref().map_or(0, |d| width(d.lines().next().unwrap_or("")))).max().unwrap_or(0);
+        let rows: Vec<(usize, &Vec<u32>)> = pop
+            .shown
+            .iter()
+            .skip(pop.top)
+            .take(ROWS)
+            .map(|(i, m)| (*i, m))
+            .collect();
+        let label_w = rows
+            .iter()
+            .map(|(i, _)| width(&pop.items[*i].label))
+            .max()
+            .unwrap_or(4);
+        let detail_w = rows
+            .iter()
+            .map(|(i, _)| {
+                pop.items[*i]
+                    .detail
+                    .as_deref()
+                    .map_or(0, |d| width(d.lines().next().unwrap_or("")))
+            })
+            .max()
+            .unwrap_or(0);
         let cols = (2 + label_w + 2 + detail_w.min(24)).clamp(20, 52);
         let size = Vec2::new((cols + 2) as f32 * CW, rows.len() as f32 * CH + 4.0);
         let mut min = Pos2::new(anchor.min.x - 3.0 * CW, anchor.max.y + 2.0);
         if min.y + size.y > screen.max.y {
             min.y = anchor.min.y - size.y - 2.0;
         }
-        min.x = min.x.min(screen.max.x - size.x - 1.0).max(screen.min.x + 1.0);
+        min.x = min
+            .x
+            .min(screen.max.x - size.x - 1.0)
+            .max(screen.min.x + 1.0);
         let rect = Rect::from_min_size(min, size);
         let mut clicked = None;
         egui::Area::new(self.id.with("popup"))
@@ -1016,27 +1222,48 @@ impl Editor {
             .show(ctx, |ui| {
                 let (r, resp) = ui.allocate_exact_size(size, Sense::click());
                 let term = Term::new(ui.painter().clone());
-                term.painter.rect(r, 3.0, p.bg_raised, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+                term.painter.rect(
+                    r,
+                    3.0,
+                    p.bg_raised,
+                    Stroke::new(1.0, p.border),
+                    egui::StrokeKind::Inside,
+                );
                 for (k, (i, matched)) in rows.iter().enumerate() {
                     let it = &pop.items[*i];
                     let y = r.min.y + 2.0 + k as f32 * CH;
-                    let row = Rect::from_min_size(Pos2::new(r.min.x + 1.0, y), Vec2::new(r.width() - 2.0, CH));
+                    let row = Rect::from_min_size(
+                        Pos2::new(r.min.x + 1.0, y),
+                        Vec2::new(r.width() - 2.0, CH),
+                    );
                     let picked = pop.top + k == pop.sel;
                     if picked {
                         term.fill(row, p.selection_bg);
                     }
                     let fg = if picked { p.selection_fg } else { p.fg };
-                    let mut x = term.text(Pos2::new(r.min.x + CW, y), it.kind.badge(), Ink::new(kind_color(it.kind, p)));
+                    let mut x = term.text(
+                        Pos2::new(r.min.x + CW, y),
+                        it.kind.badge(),
+                        Ink::new(kind_color(it.kind, p)),
+                    );
                     for (n, ch) in it.label.chars().enumerate() {
                         let hit = matched.contains(&(n as u32));
-                        let ink = if hit { Ink::new(if picked { fg } else { p.accent }).bold() } else { Ink::new(fg) };
+                        let ink = if hit {
+                            Ink::new(if picked { fg } else { p.accent }).bold()
+                        } else {
+                            Ink::new(fg)
+                        };
                         x = term.text(Pos2::new(x, y), &ch.to_string(), ink);
                     }
                     if let Some(d) = &it.detail {
                         let room = cols.saturating_sub(2 + width(&it.label) + 2);
                         if room > 3 {
                             let d = truncate(d.lines().next().unwrap_or(""), room);
-                            term.text_right(Pos2::new(r.max.x - CW, y), &d, Ink::new(if picked { fg } else { p.fg_faint }));
+                            term.text_right(
+                                Pos2::new(r.max.x - CW, y),
+                                &d,
+                                Ink::new(if picked { fg } else { p.fg_faint }),
+                            );
                         }
                     }
                 }
@@ -1050,13 +1277,19 @@ impl Editor {
                     let dy = ui.input(|i| i.smooth_scroll_delta.y);
                     if dy.abs() > 0.5 {
                         let n = pop.shown.len();
-                        pop.sel = if dy < 0.0 { (pop.sel + 1).min(n - 1) } else { pop.sel.saturating_sub(1) };
+                        pop.sel = if dy < 0.0 {
+                            (pop.sel + 1).min(n - 1)
+                        } else {
+                            pop.sel.saturating_sub(1)
+                        };
                     }
                 }
             });
         // Docs for the pick, asked for when the list didn't bring them.
         let sel = pop.sel;
-        let Some(&(i, _)) = pop.shown.get(sel) else { return };
+        let Some(&(i, _)) = pop.shown.get(sel) else {
+            return;
+        };
         if pop.items[i].doc.is_none() && !pop.asked.contains(&i) {
             pop.asked.push(i);
             let (req, item) = (pop.req, pop.items[i].clone());
@@ -1088,8 +1321,16 @@ impl Editor {
                 let on_right = right >= left;
                 let lines = card::layout(&md, if on_right { right } else { left }, p);
                 let size = card::size(&lines);
-                let x = if on_right { rect.max.x + 4.0 } else { rect.min.x - 4.0 - size.x };
-                let y = rect.min.y.min(screen.max.y - size.y - 1.0).max(screen.min.y + 1.0);
+                let x = if on_right {
+                    rect.max.x + 4.0
+                } else {
+                    rect.min.x - 4.0 - size.x
+                };
+                let y = rect
+                    .min
+                    .y
+                    .min(screen.max.y - size.y - 1.0)
+                    .max(screen.min.y + 1.0);
                 (lines, Pos2::new(x, y))
             } else {
                 let below = screen.max.y - rect.max.y - 6.0;
@@ -1102,7 +1343,11 @@ impl Editor {
                     lines.push(vec![("…".into(), Ink::new(p.fg_faint))]);
                 }
                 let size = card::size(&lines);
-                let y = if below >= above { rect.max.y + 4.0 } else { rect.min.y - 4.0 - size.y };
+                let y = if below >= above {
+                    rect.max.y + 4.0
+                } else {
+                    rect.min.y - 4.0 - size.y
+                };
                 (lines, Pos2::new(rect.min.x, y))
             };
             card::paint(ctx, "completion-doc", at, at.y, &lines, screen);
@@ -1119,9 +1364,20 @@ impl Editor {
     /// The card for what the pointer rests on: problems there, then what
     /// the service says of the word.
     #[allow(clippy::too_many_arguments)]
-    fn hover_card(&mut self, ctx: &Context, p: &Palette, resp: &egui::Response, galley: &egui::Galley, origin: Pos2, lines: &Lines, screen: Rect) {
+    fn hover_card(
+        &mut self,
+        ctx: &Context,
+        p: &Palette,
+        resp: &egui::Response,
+        galley: &egui::Galley,
+        origin: Pos2,
+        lines: &Lines,
+        screen: Rect,
+    ) {
         let pointer = ctx.pointer_hover_pos();
-        let Some(ptr) = pointer.filter(|_| resp.hovered() && self.popup.as_ref().is_none_or(|p| p.shown.is_empty())) else {
+        let Some(ptr) = pointer
+            .filter(|_| resp.hovered() && self.popup.as_ref().is_none_or(|p| p.shown.is_empty()))
+        else {
             self.hover = None;
             return;
         };
@@ -1129,8 +1385,13 @@ impl Editor {
         let idx = galley.cursor_from_pos(rel).index.0;
         // Only over text, not the space past a line's end.
         let over = galley.pos_from_cursor(CCursor::new(idx));
-        let near = (over.min.x - rel.x).abs() <= CW * 1.2 && rel.y >= over.min.y && rel.y <= over.max.y;
-        let idx = if over.min.x > rel.x { idx.saturating_sub(1) } else { idx };
+        let near =
+            (over.min.x - rel.x).abs() <= CW * 1.2 && rel.y >= over.min.y && rel.y <= over.max.y;
+        let idx = if over.min.x > rel.x {
+            idx.saturating_sub(1)
+        } else {
+            idx
+        };
         let word = lines.word_at(idx);
         let diags: Vec<Diag> = self
             .diags
@@ -1154,8 +1415,16 @@ impl Editor {
             }
             self.sync();
             let pos = lines.pos(idx);
-            let req = if word.is_empty() { 0 } else { self.service.hover(pos) };
-            self.hover = Some(HoverCard { req, word: word.clone(), markdown: None });
+            let req = if word.is_empty() {
+                0
+            } else {
+                self.service.hover(pos)
+            };
+            self.hover = Some(HoverCard {
+                req,
+                word: word.clone(),
+                markdown: None,
+            });
         }
         let mut md = String::new();
         for d in &diags {
@@ -1182,8 +1451,17 @@ impl Editor {
             return;
         }
         let card = card::layout(&md, 72, p);
-        let r = galley.pos_from_cursor(CCursor::new(word.start.min(idx))).translate(origin.to_vec2());
-        card::paint(ctx, "hover", Pos2::new(r.min.x, r.max.y + 2.0), r.min.y - 2.0, &card, screen);
+        let r = galley
+            .pos_from_cursor(CCursor::new(word.start.min(idx)))
+            .translate(origin.to_vec2());
+        card::paint(
+            ctx,
+            "hover",
+            Pos2::new(r.min.x, r.max.y + 2.0),
+            r.min.y - 2.0,
+            &card,
+            screen,
+        );
     }
 }
 
@@ -1191,7 +1469,10 @@ impl Editor {
 fn job(text: &str, spans: &[(Range<usize>, Kind)], p: &Palette) -> LayoutJob {
     let mut job = LayoutJob::default();
     let plain = Ink::new(p.fg).format(1.0);
-    let mut chars = text.char_indices().map(|(b, _)| b).chain(std::iter::once(text.len()));
+    let mut chars = text
+        .char_indices()
+        .map(|(b, _)| b)
+        .chain(std::iter::once(text.len()));
     let mut byte_at = Vec::with_capacity(text.len() + 1);
     byte_at.extend(&mut chars);
     let b = |i: usize| byte_at[i.min(byte_at.len() - 1)];
@@ -1267,11 +1548,25 @@ fn sig_card(sig: &Signature, p: &Palette, cols: usize) -> Vec<card::Line> {
     let s = |r: Range<usize>| chars[r].iter().collect::<String>();
     let (a, b) = (a.clamp(from, to), b.clamp(from, to));
     let mut first: card::Line = vec![
-        (if from > 0 { "…".into() } else { String::new() }, Ink::new(p.fg_faint)),
+        (
+            if from > 0 {
+                "…".into()
+            } else {
+                String::new()
+            },
+            Ink::new(p.fg_faint),
+        ),
         (s(from..a), Ink::new(p.fg)),
         (s(a..b), Ink::new(p.accent).bold().underline()),
         (s(b..to), Ink::new(p.fg)),
-        (if to < chars.len() { "…".into() } else { String::new() }, Ink::new(p.fg_faint)),
+        (
+            if to < chars.len() {
+                "…".into()
+            } else {
+                String::new()
+            },
+            Ink::new(p.fg_faint),
+        ),
     ];
     first.retain(|(t, _)| !t.is_empty());
     let shown = first.iter().map(|(t, _)| width(t)).sum::<usize>();

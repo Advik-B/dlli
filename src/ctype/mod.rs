@@ -212,8 +212,7 @@ impl TypeDb {
     /// A database with the Windows types every declaration can use.
     pub fn with_prelude(ptr: u32) -> Self {
         let mut db = Self::new(ptr);
-        cparse::parse(&mut db, cparse::PRELUDE, cparse::Mode::C)
-            .expect("the prelude parses");
+        cparse::parse(&mut db, cparse::PRELUDE, cparse::Mode::C).expect("the prelude parses");
         db
     }
 

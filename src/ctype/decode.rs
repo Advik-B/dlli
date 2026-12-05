@@ -55,7 +55,13 @@ pub struct Reply<'a> {
     pub follows: &'a [Fetched],
 }
 
-pub fn decode(db: &TypeDb, sig: &Sig, args: &[(Type, Value)], enc: &Encoded, reply: Reply) -> Decoded {
+pub fn decode(
+    db: &TypeDb,
+    sig: &Sig,
+    args: &[(Type, Value)],
+    enc: &Encoded,
+    reply: Reply,
+) -> Decoded {
     let r = R {
         db,
         enc,
@@ -141,7 +147,11 @@ impl R<'_> {
                 }
             }
             Type::Ptr(_) => {
-                let p = if self.ptr() == 4 { regs.ret & 0xFFFF_FFFF } else { regs.ret };
+                let p = if self.ptr() == 4 {
+                    regs.ret & 0xFFFF_FFFF
+                } else {
+                    regs.ret
+                };
                 let fetched = self.enc.ret_follow.and_then(|i| self.follows.get(i));
                 self.pointer_node("", ty, p, self.block_of(p), fetched, 0)
             }
@@ -208,7 +218,15 @@ impl R<'_> {
             } else {
                 n.kids = (0..(*count).min(SHOW_MAX))
                     .map(|k| {
-                        self.node(&format!("[{k}]"), el, after, before, k * es, Src::Block(b), depth + 1)
+                        self.node(
+                            &format!("[{k}]"),
+                            el,
+                            after,
+                            before,
+                            k * es,
+                            Src::Block(b),
+                            depth + 1,
+                        )
                     })
                     .collect();
                 if *count > SHOW_MAX {
@@ -235,7 +253,8 @@ impl R<'_> {
                     n.value = format!("{} → \"{}\"", n.value, escape(&text_of(to, bytes)));
                 }
                 _ => {
-                    let inner = self.node("", to, bytes, None, 0, Src::Fetched(&f.then, to), depth + 1);
+                    let inner =
+                        self.node("", to, bytes, None, 0, Src::Fetched(&f.then, to), depth + 1);
                     if inner.kids.is_empty() {
                         n.value = format!("{} → {}", n.value, inner.value);
                     } else {
@@ -262,8 +281,7 @@ impl R<'_> {
         let db = self.db;
         let size = db.size_of(ty);
         let range = off as usize..(off + size) as usize;
-        let changed = before
-            .is_some_and(|b| b.get(range.clone()) != bytes.get(range.clone()));
+        let changed = before.is_some_and(|b| b.get(range.clone()) != bytes.get(range.clone()));
         let mut n = Node {
             name: name.into(),
             ty: db.spell(ty, ""),
@@ -271,12 +289,18 @@ impl R<'_> {
             ..Node::default()
         };
         match ty.bare() {
-            Type::Float => n.value = float_text(f32::from_bits(read_le(bytes, off, 4) as u32) as f64),
+            Type::Float => {
+                n.value = float_text(f32::from_bits(read_le(bytes, off, 4) as u32) as f64)
+            }
             Type::Double => n.value = float_text(f64::from_bits(read_le(bytes, off, 8))),
             Type::Ptr(_) => {
                 let p = read_le(bytes, off, self.ptr());
                 let fetched = match src {
-                    Src::Block(b) => self.enc.follow_at.get(&(b, off)).and_then(|&i| self.follows.get(i)),
+                    Src::Block(b) => self
+                        .enc
+                        .follow_at
+                        .get(&(b, off))
+                        .and_then(|&i| self.follows.get(i)),
                     Src::Fetched(then, parent) => child_follows(db, parent, 2)
                         .iter()
                         .position(|(o, _)| *o == off)
@@ -294,7 +318,17 @@ impl R<'_> {
                 } else {
                     let es = db.size_of(e);
                     n.kids = (0..(*count).min(SHOW_MAX))
-                        .map(|k| self.node(&format!("[{k}]"), e, bytes, before, off + k * es, src, depth))
+                        .map(|k| {
+                            self.node(
+                                &format!("[{k}]"),
+                                e,
+                                bytes,
+                                before,
+                                off + k * es,
+                                src,
+                                depth,
+                            )
+                        })
                         .collect();
                     n.value = format!("[{count}]");
                 }
@@ -308,10 +342,18 @@ impl R<'_> {
                         Some((bit, width)) => {
                             let unit = db.size_of(&f.ty);
                             let raw = read_le(bytes, fo, unit) >> bit;
-                            let raw = if width >= 64 { raw } else { raw & ((1u64 << width) - 1) };
+                            let raw = if width >= 64 {
+                                raw
+                            } else {
+                                raw & ((1u64 << width) - 1)
+                            };
                             let was = before.map(|b| {
                                 let r = read_le(b, fo, unit) >> bit;
-                                if width >= 64 { r } else { r & ((1u64 << width) - 1) }
+                                if width >= 64 {
+                                    r
+                                } else {
+                                    r & ((1u64 << width) - 1)
+                                }
                             });
                             n.kids.push(Node {
                                 name: fname,
@@ -326,10 +368,17 @@ impl R<'_> {
                             let inner = self.node("", &f.ty, bytes, before, fo, src, depth);
                             n.kids.extend(inner.kids);
                         }
-                        None => n.kids.push(self.node(&fname, &f.ty, bytes, before, fo, src, depth)),
+                        None => n
+                            .kids
+                            .push(self.node(&fname, &f.ty, bytes, before, fo, src, depth)),
                     }
                 }
-                n.value = if r.kind == super::RecordKind::Union { "union" } else { "struct" }.into();
+                n.value = if r.kind == super::RecordKind::Union {
+                    "union"
+                } else {
+                    "struct"
+                }
+                .into();
             }
             Type::Void | Type::Fn(_) | Type::Opaque(_) => n.value = "?".into(),
             _ => {
@@ -346,7 +395,9 @@ fn text_of(el: &Type, bytes: &[u8]) -> String {
     match el.bare() {
         Type::Char16 | Type::Int { bytes: 2, .. } => {
             let units: Vec<u16> = bytes
-                .as_chunks::<2>().0.iter()
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|c| u16::from_le_bytes([c[0], c[1]]))
                 .take_while(|&u| u != 0)
                 .collect();
@@ -430,7 +481,11 @@ mod tests {
         assert_eq!(st.kids[0].name, "wYear");
         assert_eq!(st.kids[0].value, "2026");
         assert!(st.kids[0].changed && !st.kids[1].changed);
-        assert!(d.params[1].value.ends_with("→ \"hi\""), "{}", d.params[1].value);
+        assert!(
+            d.params[1].value.ends_with("→ \"hi\""),
+            "{}",
+            d.params[1].value
+        );
         let item = &d.params[2];
         assert_eq!(item.kids[0].value, "0x0000000000005000 → \"ok\"");
         assert!(item.kids[0].changed);
@@ -444,7 +499,10 @@ mod tests {
         let mut db = TypeDb::with_prelude(4);
         parse(&mut db, "int __cdecl F(int a, int b);", Mode::C).unwrap();
         let sig = &db.funcs["F"];
-        let args = vec![(Type::int(4, true), Value::Int(1)), (Type::int(4, true), Value::Int(2))];
+        let args = vec![
+            (Type::int(4, true), Value::Int(1)),
+            (Type::int(4, true), Value::Int(2)),
+        ];
         let enc = encode(&db, sig, &args).unwrap();
         let regs = Regs {
             ret: 3,

@@ -141,9 +141,7 @@ mod winmd {
 
     /// Numbers of `71.0.45-preview`, for comparing.
     fn key(v: &str) -> Vec<u64> {
-        v.split(['.', '-'])
-            .map_while(|p| p.parse().ok())
-            .collect()
+        v.split(['.', '-']).map_while(|p| p.parse().ok()).collect()
     }
 
     fn fetch() -> Result<(Vec<u8>, String), String> {
@@ -181,7 +179,9 @@ mod winmd {
             .find(|n| n.ends_with(FILE))
             .map(|n| n.into_owned())
             .ok_or("the package has no Windows.Win32.winmd")?;
-        let mut raw = zip.by_name_raw(name.as_bytes()).map_err(|e| e.to_string())?;
+        let mut raw = zip
+            .by_name_raw(name.as_bytes())
+            .map_err(|e| e.to_string())?;
         let deflated = raw.compression() == zip::CompressionMethod::Deflated;
         let mut data = Vec::new();
         raw.read_to_end(&mut data).map_err(|e| e.to_string())?;
@@ -413,7 +413,14 @@ impl SvgIcon {
         let mut canvas = Pixmap::new(n as u32, n as u32).unwrap();
         let (w, h) = (self.tree.size().width(), self.tree.size().height());
         let k = n as f32 / w.max(h);
-        let at = Transform::from_row(k, 0.0, 0.0, k, (n as f32 - w * k) / 2.0, (n as f32 - h * k) / 2.0);
+        let at = Transform::from_row(
+            k,
+            0.0,
+            0.0,
+            k,
+            (n as f32 - w * k) / 2.0,
+            (n as f32 - h * k) / 2.0,
+        );
         resvg::render(&self.tree, at, &mut canvas.as_mut());
         let px: Vec<[f32; 4]> = canvas
             .data()

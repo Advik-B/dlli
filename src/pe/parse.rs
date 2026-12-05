@@ -24,7 +24,9 @@ impl std::fmt::Display for LoadError {
 }
 
 pub fn load(path: &Path) -> Result<PeDoc, LoadError> {
-    let bytes: Arc<[u8]> = std::fs::read(super::deps::native(path)).map_err(LoadError::Io)?.into();
+    let bytes: Arc<[u8]> = std::fs::read(super::deps::native(path))
+        .map_err(LoadError::Io)?
+        .into();
     parse(path, bytes)
 }
 

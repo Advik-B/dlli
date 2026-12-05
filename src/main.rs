@@ -86,8 +86,10 @@ fn main() -> eframe::Result {
             "dlli",
             options,
             Box::new(|cc| {
-                let (path, settings, config, problem) =
-                    state.borrow_mut().take().expect("the app is made only once");
+                let (path, settings, config, problem) = state
+                    .borrow_mut()
+                    .take()
+                    .expect("the app is made only once");
                 Ok(Box::new(app::App::new(cc, path, settings, config, problem)))
             }),
         )

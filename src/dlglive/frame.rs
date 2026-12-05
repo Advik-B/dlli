@@ -595,7 +595,11 @@ pub fn run(req: Request, opened: impl FnOnce(Result<(), String>)) {
         InitCommonControlsEx(&icc);
         // A dialog's template can name the module's own images and icons; a
         // menu's dialog is ours, so the module isn't needed for it.
-        let path: Vec<u16> = crate::pe::deps::native(&req.module).as_os_str().encode_wide().chain([0]).collect();
+        let path: Vec<u16> = crate::pe::deps::native(&req.module)
+            .as_os_str()
+            .encode_wide()
+            .chain([0])
+            .collect();
         let module = if menu.is_none() {
             LoadLibraryExW(
                 path.as_ptr(),

@@ -34,11 +34,17 @@ pub fn apply(s: &mut String, c: &Change) {
 
 /// Where line `idx` is in starts at (its first char).
 fn line_start(c: &[char], idx: usize) -> usize {
-    c[..idx.min(c.len())].iter().rposition(|&ch| ch == '\n').map_or(0, |p| p + 1)
+    c[..idx.min(c.len())]
+        .iter()
+        .rposition(|&ch| ch == '\n')
+        .map_or(0, |p| p + 1)
 }
 
 fn line_end(c: &[char], idx: usize) -> usize {
-    c[idx.min(c.len())..].iter().position(|&ch| ch == '\n').map_or(c.len(), |p| idx + p)
+    c[idx.min(c.len())..]
+        .iter()
+        .position(|&ch| ch == '\n')
+        .map_or(c.len(), |p| idx + p)
 }
 
 /// Snippet text (`${1:x}`, `$1`, `$0`) as plain text, and what to select:
@@ -87,7 +93,12 @@ pub fn expand_snippet(s: &str) -> (String, Range<usize>) {
                 let inner: String = c[j..end.min(c.len())].iter().collect();
                 let default = match inner.chars().next() {
                     Some(':') => expand_snippet(&inner[1..]).0,
-                    Some('|') => inner.trim_matches('|').split(',').next().unwrap_or("").to_owned(),
+                    Some('|') => inner
+                        .trim_matches('|')
+                        .split(',')
+                        .next()
+                        .unwrap_or("")
+                        .to_owned(),
                     _ => String::new(),
                 };
                 let len = default.chars().count();
@@ -115,14 +126,21 @@ pub fn toggle_comment(text: &str, sel: Range<usize>, prefix: &str) -> Change {
     let c = chars(text);
     let start = line_start(&c, sel.start);
     // A selection ending at a line's start leaves that line alone.
-    let last = if sel.end > sel.start && sel.end > 0 && c.get(sel.end - 1) == Some(&'\n') { sel.end - 1 } else { sel.end };
+    let last = if sel.end > sel.start && sel.end > 0 && c.get(sel.end - 1) == Some(&'\n') {
+        sel.end - 1
+    } else {
+        sel.end
+    };
     let end = line_end(&c, last.max(start));
     let block: String = c[start..end].iter().collect();
     let lines: Vec<&str> = block.split('\n').collect();
     fn code(l: &&&str) -> bool {
         !l.trim().is_empty()
     }
-    let all = lines.iter().filter(code).all(|l| l.trim_start().starts_with(prefix));
+    let all = lines
+        .iter()
+        .filter(code)
+        .all(|l| l.trim_start().starts_with(prefix));
     let indent = lines
         .iter()
         .filter(code)
@@ -147,14 +165,22 @@ pub fn toggle_comment(text: &str, sel: Range<usize>, prefix: &str) -> Change {
         .collect();
     let text = out.join("\n");
     let len = text.chars().count();
-    Change { range: start..end, select: start..start + len, text }
+    Change {
+        range: start..end,
+        select: start..start + len,
+        text,
+    }
 }
 
 /// Tab / shift+Tab over a selection of lines: indents or outdents each.
 pub fn shift_lines(text: &str, sel: Range<usize>, out: bool) -> Change {
     let c = chars(text);
     let start = line_start(&c, sel.start);
-    let last = if sel.end > sel.start && c.get(sel.end - 1) == Some(&'\n') { sel.end - 1 } else { sel.end };
+    let last = if sel.end > sel.start && c.get(sel.end - 1) == Some(&'\n') {
+        sel.end - 1
+    } else {
+        sel.end
+    };
     let end = line_end(&c, last.max(start));
     let block: String = c[start..end].iter().collect();
     let pad = " ".repeat(TAB);
@@ -174,7 +200,11 @@ pub fn shift_lines(text: &str, sel: Range<usize>, out: bool) -> Change {
         .collect();
     let text = lines.join("\n");
     let len = text.chars().count();
-    Change { range: start..end, select: start..start + len, text }
+    Change {
+        range: start..end,
+        select: start..start + len,
+        text,
+    }
 }
 
 /// Tab with no selection: spaces to the next tab stop.
@@ -182,7 +212,11 @@ pub fn tab(text: &str, at: usize) -> Change {
     let c = chars(text);
     let col = at - line_start(&c, at);
     let n = TAB - col % TAB;
-    Change { range: at..at, text: " ".repeat(n), select: at + n..at + n }
+    Change {
+        range: at..at,
+        text: " ".repeat(n),
+        select: at + n..at + n,
+    }
 }
 
 /// Does a line (up to the cursor) open a block, so the next is indented?
@@ -197,9 +231,14 @@ fn opens_block(lang: Lang, before: &str) -> bool {
     // Lua: `then`, `do`, `else`, `repeat`, or a `function(...)` header,
     // when the line isn't closed again by an `end` of its own.
     let code = t.split("--").next().unwrap_or(t).trim_end();
-    let last = code.rsplit(|c: char| !super::text::is_ident(c)).next().unwrap_or("");
+    let last = code
+        .rsplit(|c: char| !super::text::is_ident(c))
+        .next()
+        .unwrap_or("");
     let header = code.contains("function") && code.ends_with(')');
-    let closed = code.split(|c: char| !super::text::is_ident(c)).any(|w| w == "end");
+    let closed = code
+        .split(|c: char| !super::text::is_ident(c))
+        .any(|w| w == "end");
     !closed && (matches!(last, "then" | "do" | "else" | "repeat") || header)
 }
 
@@ -210,18 +249,32 @@ pub fn newline(lang: Lang, text: &str, sel: Range<usize>) -> Change {
     let at = sel.start;
     let start = line_start(&c, at);
     let before: String = c[start..at].iter().collect();
-    let indent: String = before.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+    let indent: String = before
+        .chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .collect();
     let deeper = opens_block(lang, &before);
-    let inner = if deeper { format!("{indent}{}", " ".repeat(TAB)) } else { indent.clone() };
+    let inner = if deeper {
+        format!("{indent}{}", " ".repeat(TAB))
+    } else {
+        indent.clone()
+    };
     let prev = before.trim_end().chars().last();
     let next = c.get(sel.end).copied();
-    let pair = matches!((prev, next), (Some('{'), Some('}')) | (Some('('), Some(')')) | (Some('['), Some(']')));
+    let pair = matches!(
+        (prev, next),
+        (Some('{'), Some('}')) | (Some('('), Some(')')) | (Some('['), Some(']'))
+    );
     let mut ins = format!("\n{inner}");
     let cursor = at + ins.chars().count();
     if pair {
         ins.push_str(&format!("\n{indent}"));
     }
-    Change { range: sel, text: ins, select: cursor..cursor }
+    Change {
+        range: sel,
+        text: ins,
+        select: cursor..cursor,
+    }
 }
 
 /// What typing `ch` does beyond inserting it, if anything: pairs get their
@@ -235,8 +288,14 @@ pub fn typed(text: &str, sel: Range<usize>, ch: char) -> Option<Change> {
         '{' => '}',
         '"' | '\'' => ch,
         _ => {
-            return (sel.is_empty() && matches!(ch, ')' | ']' | '}') && c.get(sel.start) == Some(&ch))
-                .then(|| Change { range: sel.start..sel.start, text: String::new(), select: sel.start + 1..sel.start + 1 });
+            return (sel.is_empty()
+                && matches!(ch, ')' | ']' | '}')
+                && c.get(sel.start) == Some(&ch))
+            .then(|| Change {
+                range: sel.start..sel.start,
+                text: String::new(),
+                select: sel.start + 1..sel.start + 1,
+            });
         }
     };
     if !sel.is_empty() {
@@ -254,7 +313,11 @@ pub fn typed(text: &str, sel: Range<usize>, ch: char) -> Option<Change> {
     if ch == close {
         // A quote: over its own closer, and not inside a word.
         if next == Some(ch) {
-            return Some(Change { range: at..at, text: String::new(), select: at + 1..at + 1 });
+            return Some(Change {
+                range: at..at,
+                text: String::new(),
+                select: at + 1..at + 1,
+            });
         }
         if prev.is_some_and(super::text::is_ident) || next.is_some_and(super::text::is_ident) {
             return None;
@@ -264,7 +327,11 @@ pub fn typed(text: &str, sel: Range<usize>, ch: char) -> Option<Change> {
     if next.is_some_and(|n| !n.is_whitespace() && !matches!(n, ')' | ']' | '}' | ',' | ';')) {
         return None;
     }
-    Some(Change { range: at..at, text: format!("{ch}{close}"), select: at + 1..at + 1 })
+    Some(Change {
+        range: at..at,
+        text: format!("{ch}{close}"),
+        select: at + 1..at + 1,
+    })
 }
 
 /// The bracket matching the one just before or at `at`: both positions.
@@ -334,10 +401,16 @@ mod tests {
 
     #[test]
     fn snippets() {
-        assert_eq!(expand_snippet("SDL_Init(${1:flags})"), ("SDL_Init(flags)".into(), 9..14));
+        assert_eq!(
+            expand_snippet("SDL_Init(${1:flags})"),
+            ("SDL_Init(flags)".into(), 9..14)
+        );
         assert_eq!(expand_snippet("f($1, $2)$0"), ("f(, )".into(), 2..2));
         assert_eq!(expand_snippet("plain"), ("plain".into(), 5..5));
-        assert_eq!(expand_snippet("for ${1:i} = ${2:1}, ${3:n} do\n\t$0\nend").0, "for i = 1, n do\n\t\nend");
+        assert_eq!(
+            expand_snippet("for ${1:i} = ${2:1}, ${3:n} do\n\t$0\nend").0,
+            "for i = 1, n do\n\t\nend"
+        );
     }
 
     #[test]
@@ -362,16 +435,25 @@ mod tests {
         let c = newline(Lang::C, "struct S {}", 10..10);
         assert_eq!(run("struct S {}", &c), "struct S {\n    \n}");
         assert_eq!(c.select, 15..15);
-        assert_eq!(run("ab\ncd", &shift_lines("ab\ncd", 0..4, false)), "    ab\n    cd");
+        assert_eq!(
+            run("ab\ncd", &shift_lines("ab\ncd", 0..4, false)),
+            "    ab\n    cd"
+        );
         assert_eq!(run("    ab", &shift_lines("    ab", 0..1, true)), "ab");
         assert_eq!(tab("ab", 2).text, "  ");
     }
 
     #[test]
     fn pairs_and_brackets() {
-        assert_eq!(typed("f", 1..1, '(').map(|c| run("f", &c)), Some("f()".into()));
+        assert_eq!(
+            typed("f", 1..1, '(').map(|c| run("f", &c)),
+            Some("f()".into())
+        );
         assert_eq!(typed("f()", 2..2, ')').map(|c| c.select), Some(3..3));
-        assert_eq!(typed("ab", 0..2, '"').map(|c| run("ab", &c)), Some("\"ab\"".into()));
+        assert_eq!(
+            typed("ab", 0..2, '"').map(|c| run("ab", &c)),
+            Some("\"ab\"".into())
+        );
         assert_eq!(typed("don", 3..3, '\''), None, "an apostrophe in a word");
         assert_eq!(typed("x", 0..0, '('), None, "nothing pulled inside");
         assert_eq!(matching_bracket("f(a[1])", 7), Some((6, 1)));

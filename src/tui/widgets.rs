@@ -388,7 +388,9 @@ struct TipShown {
 /// edge it goes on the other side of the pointer.
 pub fn tooltip(ctx: &Context, resp: &Response, text: &str) {
     let key = Id::unique("tooltip-shown");
-    let shown = ctx.data(|d| d.get_temp::<TipShown>(key)).filter(|s| s.id == resp.id);
+    let shown = ctx
+        .data(|d| d.get_temp::<TipShown>(key))
+        .filter(|s| s.id == resp.id);
     let pointer = ctx.pointer_hover_pos();
     let (true, Some(pointer)) = (resp.hovered(), pointer) else {
         if shown.is_some() {
@@ -424,7 +426,13 @@ pub fn tooltip(ctx: &Context, resp: &Response, text: &str) {
     };
     ctx.data_mut(|d| d.insert_temp(last_key, now));
     let p = pal(ctx);
-    let t = motion::progress(ctx, (now - at) as f32, 0.0, tokens::DURATION_FAST, Ease::Glide);
+    let t = motion::progress(
+        ctx,
+        (now - at) as f32,
+        0.0,
+        tokens::DURATION_FAST,
+        Ease::Glide,
+    );
     let screen = ctx.content_rect();
 
     // Padding around the text, and where the box goes from the pointer's
@@ -447,8 +455,11 @@ pub fn tooltip(ctx: &Context, resp: &Response, text: &str) {
     let mut term = Term::new(ctx.layer_painter(layer));
     term.painter.multiply_opacity(t);
     let radius = CornerRadius::same(RADIUS_ROUND as u8);
-    term.painter
-        .rect_filled(bubble.translate(Vec2::new(3.0, 4.0)), radius, p.shadow_overlay);
+    term.painter.rect_filled(
+        bubble.translate(Vec2::new(3.0, 4.0)),
+        radius,
+        p.shadow_overlay,
+    );
     term.painter.rect(
         bubble,
         radius,
@@ -456,7 +467,11 @@ pub fn tooltip(ctx: &Context, resp: &Response, text: &str) {
         egui::Stroke::new(STROKE_LIGHT, p.border),
         egui::StrokeKind::Inside,
     );
-    term.text(Pos2::new(bubble.min.x + CW, bubble.min.y + PAD), text, Ink::new(p.fg));
+    term.text(
+        Pos2::new(bubble.min.x + CW, bubble.min.y + PAD),
+        text,
+        Ink::new(p.fg),
+    );
 }
 
 pub struct DialogOut {
@@ -555,7 +570,9 @@ mod tests {
                     let resp = ui.interact(r, Id::unique(name), Sense::hover());
                     tooltip(ui.ctx(), &resp, name);
                 }
-                let shown = ui.ctx().data(|d| d.get_temp::<TipShown>(Id::unique("tooltip-shown")));
+                let shown = ui
+                    .ctx()
+                    .data(|d| d.get_temp::<TipShown>(Id::unique("tooltip-shown")));
                 out = shown.map(|s| (s.id, t - s.at));
             })
             .textures_delta

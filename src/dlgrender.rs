@@ -178,7 +178,11 @@ pub fn render(module: &Path, dialog: &Dialog) -> Result<Rendered, String> {
         )
     };
 
-    let wide: Vec<u16> = crate::pe::deps::native(module).as_os_str().encode_wide().chain([0]).collect();
+    let wide: Vec<u16> = crate::pe::deps::native(module)
+        .as_os_str()
+        .encode_wide()
+        .chain([0])
+        .collect();
     // SAFETY: plain Win32 calls on handles we own, all on this thread; every
     // handle is released before returning.
     unsafe {

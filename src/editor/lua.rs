@@ -17,14 +17,16 @@ use super::text::{Lines, Pos};
 use crate::lsp::LUA_FLAG;
 use crate::lsp::client::{Client, Id, Incoming};
 use lsp_types::{
-    CompletionItem, CompletionItemKind, CompletionResponse, CompletionTextEdit, DiagnosticSeverity, Documentation,
-    GotoDefinitionResponse, Hover, HoverContents, InsertTextFormat, MarkedString, ParameterLabel,
-    PublishDiagnosticsParams, SignatureHelp,
+    CompletionItem, CompletionItemKind, CompletionResponse, CompletionTextEdit, DiagnosticSeverity,
+    Documentation, GotoDefinitionResponse, Hover, HoverContents, InsertTextFormat, MarkedString,
+    ParameterLabel, PublishDiagnosticsParams, SignatureHelp,
 };
 
 /// `scripts` beside dlli.exe.
 pub fn scripts_dir() -> Option<PathBuf> {
-    std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("scripts")))
+    std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|d| d.join("scripts")))
 }
 
 /// Writes the files the server reads: the settings, the `dlli` API, and
@@ -40,7 +42,10 @@ pub fn set_up(dir: &Path, stub: &str) -> std::io::Result<Vec<PathBuf>> {
         "diagnostics": {"globals": ["dlli", "ffi"]},
     });
     let files = [
-        (dir.join(".emmyrc.json"), serde_json::to_string_pretty(&rc).unwrap_or_default()),
+        (
+            dir.join(".emmyrc.json"),
+            serde_json::to_string_pretty(&rc).unwrap_or_default(),
+        ),
         (lib.join("dlli.lua"), crate::session::API_META.to_owned()),
         (lib.join("lib.lua"), stub.to_owned()),
     ];
@@ -55,11 +60,16 @@ pub fn set_up(dir: &Path, stub: &str) -> std::io::Result<Vec<PathBuf>> {
 }
 
 fn uri(p: &Path) -> String {
-    lsp_types::Uri::parse_from_file_path(p).map(|u| u.as_str().to_owned()).unwrap_or_default()
+    lsp_types::Uri::parse_from_file_path(p)
+        .map(|u| u.as_str().to_owned())
+        .unwrap_or_default()
 }
 
 fn pos(p: lsp_types::Position) -> Pos {
-    Pos { line: p.line, col: p.character }
+    Pos {
+        line: p.line,
+        col: p.character,
+    }
 }
 
 fn lsp_pos(p: Pos) -> Value {
@@ -117,8 +127,12 @@ fn item(it: CompletionItem) -> Item {
     let data = serde_json::to_value(&it).ok();
     let label = it.label;
     let (insert, replace) = match it.text_edit {
-        Some(CompletionTextEdit::Edit(e)) => (e.new_text, Some((pos(e.range.start), pos(e.range.end)))),
-        Some(CompletionTextEdit::InsertAndReplace(e)) => (e.new_text, Some((pos(e.replace.start), pos(e.replace.end)))),
+        Some(CompletionTextEdit::Edit(e)) => {
+            (e.new_text, Some((pos(e.range.start), pos(e.range.end))))
+        }
+        Some(CompletionTextEdit::InsertAndReplace(e)) => {
+            (e.new_text, Some((pos(e.replace.start), pos(e.replace.end))))
+        }
         None => (it.insert_text.unwrap_or_else(|| label.clone()), None),
     };
     let details = it.label_details.unwrap_or_default();
@@ -140,7 +154,11 @@ fn signature(h: SignatureHelp) -> Option<Signature> {
     let k = h.active_signature.unwrap_or(0) as usize;
     let active_top = h.active_parameter;
     let mut sigs = h.signatures;
-    let s = if k < sigs.len() { sigs.swap_remove(k) } else { sigs.into_iter().next()? };
+    let s = if k < sigs.len() {
+        sigs.swap_remove(k)
+    } else {
+        sigs.into_iter().next()?
+    };
     let label = s.label;
     // Offsets are UTF-16 units into the label.
     let units = Lines::new(&label);
@@ -164,7 +182,13 @@ fn signature(h: SignatureHelp) -> Option<Signature> {
         param_docs.push(doc(p.documentation));
     }
     let active = s.active_parameter.or(active_top).unwrap_or(0) as usize;
-    Some(Signature { label, params, param_docs, active, doc: doc(s.documentation) })
+    Some(Signature {
+        label,
+        params,
+        param_docs,
+        active,
+        doc: doc(s.documentation),
+    })
 }
 
 fn target(r: GotoDefinitionResponse) -> Option<Target> {
@@ -179,7 +203,10 @@ fn target(r: GotoDefinitionResponse) -> Option<Target> {
             (l.target_uri, l.target_selection_range.start)
         }
     };
-    Some(Target { path: uri.get_file_path()?, pos: pos(at) })
+    Some(Target {
+        path: uri.get_file_path()?,
+        pos: pos(at),
+    })
 }
 
 fn diags(p: PublishDiagnosticsParams) -> Vec<Diag> {
@@ -208,13 +235,17 @@ enum Want {
     Definition,
 }
 
+/// A message held back until the server has answered `initialize`:
+/// (method, params, and for a request, ours and what it's for).
+type Queued = (String, Value, Option<(u64, Want)>);
+
 pub struct LuaService {
     client: Option<Client>,
     /// Requests sent, by the server's number: (ours, what).
     sent: Vec<(Id, u64, Want)>,
     /// Waiting for the server to answer `initialize`.
     init: Option<Id>,
-    queued: VecDeque<(String, Value, Option<(u64, Want)>)>,
+    queued: VecDeque<Queued>,
     next: u64,
     uri: String,
     version: i64,
@@ -316,7 +347,6 @@ impl LuaService {
         json!({"textDocument": {"uri": self.uri}, "position": lsp_pos(p)})
     }
 
-
     fn take(&mut self, m: Incoming) {
         match m {
             Incoming::Reply { id, result } if self.init.as_ref() == Some(&id) => {
@@ -333,7 +363,9 @@ impl LuaService {
                 }
             }
             Incoming::Reply { id, result } => {
-                let Some(k) = self.sent.iter().position(|s| s.0 == id) else { return };
+                let Some(k) = self.sent.iter().position(|s| s.0 == id) else {
+                    return;
+                };
                 let (_, req, want) = self.sent.remove(k);
                 let v = result.unwrap_or(Value::Null);
                 self.out.push(match want {
@@ -343,20 +375,42 @@ impl LuaService {
                             Some(CompletionResponse::List(l)) => (l.items, l.is_incomplete),
                             None => (Vec::new(), false),
                         };
-                        Answer::Completion { req, items: items.into_iter().map(item).collect(), incomplete }
+                        Answer::Completion {
+                            req,
+                            items: items.into_iter().map(item).collect(),
+                            incomplete,
+                        }
                     }
                     Want::Resolve(of, index) => {
                         let it: Option<CompletionItem> = typed(v);
-                        let (doc, detail) = it.map(|i| (doc(i.documentation), i.detail)).unwrap_or_default();
-                        Answer::Resolved { req: of, index, doc, detail }
+                        let (doc, detail) = it
+                            .map(|i| (doc(i.documentation), i.detail))
+                            .unwrap_or_default();
+                        Answer::Resolved {
+                            req: of,
+                            index,
+                            doc,
+                            detail,
+                        }
                     }
-                    Want::Hover => Answer::Hover { req, markdown: typed(v).and_then(hover) },
-                    Want::Signature => Answer::Signature { req, sig: typed(v).and_then(signature) },
-                    Want::Definition => Answer::Definition { req, target: typed(v).and_then(target) },
+                    Want::Hover => Answer::Hover {
+                        req,
+                        markdown: typed(v).and_then(hover),
+                    },
+                    Want::Signature => Answer::Signature {
+                        req,
+                        sig: typed(v).and_then(signature),
+                    },
+                    Want::Definition => Answer::Definition {
+                        req,
+                        target: typed(v).and_then(target),
+                    },
                 });
             }
             Incoming::Notify { method, params } if method == "textDocument/publishDiagnostics" => {
-                let Some(p) = typed::<PublishDiagnosticsParams>(params) else { return };
+                let Some(p) = typed::<PublishDiagnosticsParams>(params) else {
+                    return;
+                };
                 if p.uri.as_str() == self.uri {
                     self.out.push(Answer::Diagnostics(diags(p)));
                 }
@@ -374,7 +428,11 @@ impl Service for LuaService {
     fn open(&mut self, path: &Path, text: &str) {
         if !self.uri.is_empty() {
             let old = std::mem::take(&mut self.uri);
-            self.send("textDocument/didClose", json!({"textDocument": {"uri": old}}), None);
+            self.send(
+                "textDocument/didClose",
+                json!({"textDocument": {"uri": old}}),
+                None,
+            );
         }
         self.uri = uri(path);
         self.version = 1;
@@ -426,7 +484,11 @@ impl Service for LuaService {
     }
 
     fn saved(&mut self, text: &str) {
-        self.send("textDocument/didSave", json!({"textDocument": {"uri": self.uri}, "text": text}), None);
+        self.send(
+            "textDocument/didSave",
+            json!({"textDocument": {"uri": self.uri}, "text": text}),
+            None,
+        );
     }
 
     /// The stubs in `.dlli` were written again.
@@ -434,8 +496,15 @@ impl Service for LuaService {
         if paths.is_empty() {
             return;
         }
-        let changes: Vec<Value> = paths.iter().map(|p| json!({"uri": uri(p), "type": 2})).collect();
-        self.send("workspace/didChangeWatchedFiles", json!({"changes": changes}), None);
+        let changes: Vec<Value> = paths
+            .iter()
+            .map(|p| json!({"uri": uri(p), "type": 2}))
+            .collect();
+        self.send(
+            "workspace/didChangeWatchedFiles",
+            json!({"changes": changes}),
+            None,
+        );
     }
 
     fn triggers(&self) -> &'static [char] {
@@ -446,7 +515,9 @@ impl Service for LuaService {
         if let Some(e) = &self.error {
             return Some(e.clone());
         }
-        self.init.as_ref().map(|_| "starting the Lua language server".to_owned())
+        self.init
+            .as_ref()
+            .map(|_| "starting the Lua language server".to_owned())
     }
 }
 
@@ -475,12 +546,22 @@ mod tests {
     #[test]
     fn completes_from_the_stub() {
         let mut db = TypeDb::with_prelude(8);
-        cparse::parse(&mut db, include_str!("../../examples/sdl2/SDL2.dll.h"), Mode::C).unwrap();
+        cparse::parse(
+            &mut db,
+            include_str!("../../examples/sdl2/SDL2.dll.h"),
+            Mode::C,
+        )
+        .unwrap();
         let dir = std::env::temp_dir().join(format!("dlli-lua-svc-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let changed = set_up(&dir, &crate::ctype::luameta::stub(&db, "SDL2.dll")).unwrap();
         assert_eq!(changed.len(), 3);
-        assert!(set_up(&dir, &crate::ctype::luameta::stub(&db, "SDL2.dll")).unwrap().is_empty(), "nothing rewritten");
+        assert!(
+            set_up(&dir, &crate::ctype::luameta::stub(&db, "SDL2.dll"))
+                .unwrap()
+                .is_empty(),
+            "nothing rewritten"
+        );
 
         let file = dir.join("SDL2.dll.lua");
         let text = "local sdl = dlli.load()\nsdl.SDL_Cr\nlocal r = ffi.new('SDL_Rect')\n";
@@ -500,9 +581,15 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(200));
         };
-        let w = items.iter().find(|i| i.label == "SDL_CreateWindow").unwrap();
+        let w = items
+            .iter()
+            .find(|i| i.label == "SDL_CreateWindow")
+            .unwrap();
         let req = s.complete(Pos { line: 1, col: 10 });
-        let k = items.iter().position(|i| i.label == "SDL_CreateWindow").unwrap();
+        let k = items
+            .iter()
+            .position(|i| i.label == "SDL_CreateWindow")
+            .unwrap();
         let doc = match &w.doc {
             Some(d) => d.clone(),
             None => {
@@ -513,7 +600,10 @@ mod tests {
                 })
             }
         };
-        assert!(doc.contains("Create a window with the specified position"), "{doc}");
+        assert!(
+            doc.contains("Create a window with the specified position"),
+            "{doc}"
+        );
 
         let req = s.hover(Pos { line: 0, col: 18 });
         let md = wait(&mut s, |a| match a {
@@ -521,7 +611,10 @@ mod tests {
             _ => None,
         });
         let md = md.unwrap_or_default();
-        assert!(md.contains("declares everything to LuaJIT"), "dlli.load's doc: {md}");
+        assert!(
+            md.contains("declares everything to LuaJIT"),
+            "dlli.load's doc: {md}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

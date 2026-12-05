@@ -44,7 +44,11 @@ pub fn parse(db: &mut TypeDb, src: &str, mode: Mode) -> Result<(), Vec<Error>> {
             p.recover();
         }
     }
-    if errors.is_empty() { Ok(()) } else { Err(errors) }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
 }
 
 /// One type name, such as `const wchar_t*` or `struct _RECT[4]`.
@@ -93,8 +97,8 @@ enum PackOp {
 }
 
 const PUNCTS: [&str; 33] = [
-    "...", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "->", "{", "}", "(", ")", "[", "]",
-    ";", ",", "*", "&", "=", ":", "+", "-", "/", "%", "~", "!", "<", ">", "|", "^", "?",
+    "...", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "->", "{", "}", "(", ")", "[", "]", ";",
+    ",", "*", "&", "=", ":", "+", "-", "/", "%", "~", "!", "<", ">", "|", "^", "?",
 ];
 
 fn lex(src: &str, mode: Mode) -> Vec<(Tok, u32)> {
@@ -272,7 +276,8 @@ fn lex_docs(src: &str, mode: Mode) -> (Vec<(Tok, u32)>, Docs) {
                     }
                     if b.get(j) == Some(&':')
                         && b.get(j + 1) == Some(&':')
-                        && b.get(j + 2).is_some_and(|c| c.is_ascii_alphabetic() || *c == '_' || *c == '~')
+                        && b.get(j + 2)
+                            .is_some_and(|c| c.is_ascii_alphabetic() || *c == '_' || *c == '~')
                     {
                         s.push_str("::");
                         j += 2;
@@ -356,7 +361,10 @@ impl Docs {
                 }
                 continue;
             }
-            if run.last().is_some_and(|p| p.before != c.before || p.end + 1 < c.start) {
+            if run
+                .last()
+                .is_some_and(|p| p.before != c.before || p.end + 1 < c.start)
+            {
                 flush(&mut run, &mut d);
             }
             run.push(c);
@@ -583,20 +591,65 @@ fn ignorable(s: &str) -> bool {
 /// SAL annotations: `_In_`, `_Out_writes_(n)`, `__in_opt` ...
 fn sal(s: &str) -> bool {
     const PREFIXES: &[&str] = &[
-        "_In_", "_Inout_", "_Out_", "_Outptr_", "_Outref_", "_Ret_", "_Success_",
-        "_Check_return_", "_Field_", "_Pre_", "_Post_", "_Printf_", "_Reserved_", "_When_",
-        "_Use_decl_", "_Must_inspect", "_Null_", "_NullNull_", "_Frees_", "_Deref_",
-        "_Maybenull_", "_Notnull_", "_At_", "_Always_", "_Struct_size_", "_Analysis_",
-        "_Readable_", "_Writable_", "_Interlocked_", "_Kernel_", "_IRQL_", "_Function_class_",
-        "_Guarded_by_", "_Requires_", "_Acquires_", "_Releases_", "_Strict_", "_Literal_",
-        "_Scanf_", "__drv_", "_Points_to_data_", "_Inexpressible_",
+        "_In_",
+        "_Inout_",
+        "_Out_",
+        "_Outptr_",
+        "_Outref_",
+        "_Ret_",
+        "_Success_",
+        "_Check_return_",
+        "_Field_",
+        "_Pre_",
+        "_Post_",
+        "_Printf_",
+        "_Reserved_",
+        "_When_",
+        "_Use_decl_",
+        "_Must_inspect",
+        "_Null_",
+        "_NullNull_",
+        "_Frees_",
+        "_Deref_",
+        "_Maybenull_",
+        "_Notnull_",
+        "_At_",
+        "_Always_",
+        "_Struct_size_",
+        "_Analysis_",
+        "_Readable_",
+        "_Writable_",
+        "_Interlocked_",
+        "_Kernel_",
+        "_IRQL_",
+        "_Function_class_",
+        "_Guarded_by_",
+        "_Requires_",
+        "_Acquires_",
+        "_Releases_",
+        "_Strict_",
+        "_Literal_",
+        "_Scanf_",
+        "__drv_",
+        "_Points_to_data_",
+        "_Inexpressible_",
     ];
     const OLD: &[&str] = &[
-        "__in", "__out", "__inout", "__deref", "__reserved", "__nullterminated", "__success",
-        "__checkReturn", "__callback", "__field_",
+        "__in",
+        "__out",
+        "__inout",
+        "__deref",
+        "__reserved",
+        "__nullterminated",
+        "__success",
+        "__checkReturn",
+        "__callback",
+        "__field_",
     ];
     PREFIXES.iter().any(|p| s.starts_with(p))
-        || OLD.iter().any(|p| s.starts_with(p) && !s.starts_with("__int") && s != "__inline")
+        || OLD
+            .iter()
+            .any(|p| s.starts_with(p) && !s.starts_with("__int") && s != "__inline")
 }
 
 fn decay(t: Type) -> Type {
@@ -834,7 +887,9 @@ impl<'a> P<'a> {
                 self.extern_depth -= 1;
                 Ok(())
             }
-            Some(Tok::Ident(s)) if s == "extern" && matches!(self.peek_at(1), Some(Tok::Str(_))) => {
+            Some(Tok::Ident(s))
+                if s == "extern" && matches!(self.peek_at(1), Some(Tok::Str(_))) =>
+            {
                 self.i += 2;
                 if self.eat("{") {
                     self.extern_depth += 1;
@@ -867,11 +922,17 @@ impl<'a> P<'a> {
         let spec = self.specifiers()?;
         // `struct X { ... }` or `enum E { ... }` takes the comment above it;
         // a declaration that only uses one doesn't.
-        let body = self.toks[start..self.i].iter().any(|t| t.0 == Tok::Punct("{"));
+        let body = self.toks[start..self.i]
+            .iter()
+            .any(|t| t.0 == Tok::Punct("{"));
         let tag = match &spec.ty {
             _ if !body => None,
             Type::Record(i) => self.db.records[*i].name.as_ref().map(|n| {
-                let kw = if self.db.records[*i].kind == RecordKind::Struct { "struct" } else { "union" };
+                let kw = if self.db.records[*i].kind == RecordKind::Struct {
+                    "struct"
+                } else {
+                    "union"
+                };
                 format!("{kw} {n}")
             }),
             Type::Enum(i) => self.db.enums[*i].name.as_ref().map(|n| format!("enum {n}")),
@@ -1085,7 +1146,9 @@ impl<'a> P<'a> {
                     Some("__int3264") => int(ptr),
                     _ if short > 0 => int(2),
                     _ if long >= 2 => int(8),
-                    Some("int") | None if short + long > 0 || signed || unsigned || base.is_some() => {
+                    Some("int") | None
+                        if short + long > 0 || signed || unsigned || base.is_some() =>
+                    {
                         int(4)
                     }
                     _ => return Err(self.err(format!("expected a type{}", self.found()))),
@@ -1155,8 +1218,10 @@ impl<'a> P<'a> {
                 self.apply_pack(op);
                 continue;
             }
-            if matches!(self.ident(), Some("public") | Some("private") | Some("protected"))
-                && matches!(self.peek_at(1), Some(Tok::Punct(":")))
+            if matches!(
+                self.ident(),
+                Some("public") | Some("private") | Some("protected")
+            ) && matches!(self.peek_at(1), Some(Tok::Punct(":")))
             {
                 self.i += 2;
                 continue;
@@ -1263,9 +1328,10 @@ impl<'a> P<'a> {
             base = self.specifiers()?.ty;
         }
         if !self.is("{")
-            && let Some(t) = name.as_ref().and_then(|n| self.db.tags.get(n)) {
-                return Ok(t.clone());
-            }
+            && let Some(t) = name.as_ref().and_then(|n| self.db.tags.get(n))
+        {
+            return Ok(t.clone());
+        }
         let idx = self.db.enums.len();
         self.db.enums.push(Enum {
             name: name.clone(),
@@ -1305,8 +1371,11 @@ impl<'a> P<'a> {
     /// After a `(`: is this a nested declarator rather than a parameter list?
     fn nested_ahead(&self) -> bool {
         match self.peek_at(1) {
-            Some(Tok::Punct("*")) | Some(Tok::Punct("&")) | Some(Tok::Punct("&&"))
-            | Some(Tok::Punct("(")) | Some(Tok::Punct("[")) => true,
+            Some(Tok::Punct("*"))
+            | Some(Tok::Punct("&"))
+            | Some(Tok::Punct("&&"))
+            | Some(Tok::Punct("("))
+            | Some(Tok::Punct("[")) => true,
             Some(Tok::Ident(s)) => conv_keyword(s).is_some() || !self.starts_type(s),
             _ => false,
         }
@@ -1623,7 +1692,10 @@ mod tests {
         let p = &d.funcs["printf"];
         assert!(p.variadic);
         assert_eq!(p.conv, Conv::Cdecl);
-        assert_eq!(p.params[0].ty, Type::ptr(Type::Const(Box::new(Type::Char8))));
+        assert_eq!(
+            p.params[0].ty,
+            Type::ptr(Type::Const(Box::new(Type::Char8)))
+        );
         let f = &d.funcs["Fill"];
         assert_eq!(f.conv, Conv::Stdcall);
         assert_eq!(f.params[1].ty, Type::ptr(Type::int(4, true)));
@@ -1706,7 +1778,9 @@ mod tests {
         assert!(!v);
         assert_eq!(p.len(), 4);
         assert_eq!(p[0].ty, Type::ptr(Type::Const(Box::new(Type::Char8))));
-        assert!(matches!(p[1].ty.pointee().map(Type::bare), Some(Type::Opaque(n)) if n.starts_with("std::basic_string")));
+        assert!(
+            matches!(p[1].ty.pointee().map(Type::bare), Some(Type::Opaque(n)) if n.starts_with("std::basic_string"))
+        );
         assert_eq!(p[2].ty, Type::int(8, false));
         assert_eq!(p[3].ty, Type::ptr(Type::Opaque("ns::Widget".into())));
     }
@@ -1757,13 +1831,18 @@ int Undocumented(void);
             d.docs["SDL_Init"],
             "Initialize the SDL library.\n\n\\param flags subsystem initialization flags"
         );
-        assert_eq!(d.docs["SDL_INIT_VIDEO"], "SDL_INIT_VIDEO implies SDL_INIT_EVENTS");
+        assert_eq!(
+            d.docs["SDL_INIT_VIDEO"],
+            "SDL_INIT_VIDEO implies SDL_INIT_EVENTS"
+        );
         assert_eq!(d.docs["SDL_Rect"], "A rectangle.");
         assert_eq!(d.docs["struct SDL_Rect"], "A rectangle.");
         assert_eq!(d.docs["SDL_WINDOW_FULLSCREEN"], "fullscreen window");
         assert!(!d.docs.contains_key("SDL_WINDOW_OPENGL"));
         assert!(!d.docs.contains_key("Undocumented"));
-        let Type::Record(r) = d.tags["SDL_Rect"].clone() else { panic!() };
+        let Type::Record(r) = d.tags["SDL_Rect"].clone() else {
+            panic!()
+        };
         let f = |n: &str| d.field_docs.get(&(r, n.to_owned())).cloned();
         assert_eq!(f("x").as_deref(), Some("the corner"));
         assert_eq!(f("y").as_deref(), Some("the corner"));

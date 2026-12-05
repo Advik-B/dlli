@@ -42,7 +42,10 @@ fn err(e: pdb2::Error) -> String {
 fn candidates(doc: &PeDoc) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let dir = doc.path.parent().map(Path::to_path_buf).unwrap_or_default();
-    let stem = doc.path.file_stem().map(|s| s.to_string_lossy().into_owned());
+    let stem = doc
+        .path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned());
     let name = doc
         .pdb
         .as_deref()
@@ -156,7 +159,9 @@ impl Lookup {
         };
         let mut other = None;
         for path in self.candidates {
-            let Ok(file) = File::open(&path) else { continue };
+            let Ok(file) = File::open(&path) else {
+                continue;
+            };
             let mut pdb = match PDB::open(file) {
                 Ok(p) => p,
                 Err(e) => {
@@ -192,8 +197,12 @@ impl Symbols {
         let mut procs = HashMap::new();
         let mut modules = dbi.modules().map_err(err)?;
         while let Some(m) = modules.next().map_err(err)? {
-            let Ok(Some(info)) = pdb.module_info(&m) else { continue };
-            let Ok(mut syms) = info.symbols() else { continue };
+            let Ok(Some(info)) = pdb.module_info(&m) else {
+                continue;
+            };
+            let Ok(mut syms) = info.symbols() else {
+                continue;
+            };
             // The procedure whose parameters are being read.
             let mut cur: Option<u32> = None;
             while let Ok(Some(s)) = syms.next() {
@@ -247,14 +256,17 @@ impl Symbols {
             let (fwd, name, unique) = match &d {
                 TypeData::Class(c) => (c.properties.forward_reference(), c.name, c.unique_name),
                 TypeData::Union(u) => (u.properties.forward_reference(), u.name, u.unique_name),
-                TypeData::Enumeration(e) => (e.properties.forward_reference(), e.name, e.unique_name),
+                TypeData::Enumeration(e) => {
+                    (e.properties.forward_reference(), e.name, e.unique_name)
+                }
                 _ => continue,
             };
             if fwd {
                 continue;
             }
             for n in unique.into_iter().chain([name]) {
-                defs.entry(n.to_string().into_owned()).or_insert(item.index());
+                defs.entry(n.to_string().into_owned())
+                    .or_insert(item.index());
             }
         }
         Ok(Self {
@@ -269,7 +281,10 @@ impl Symbols {
 
     /// Whether the file on disk is still the one that was read.
     pub fn current(&self) -> bool {
-        std::fs::metadata(&self.path).and_then(|m| m.modified()).ok() == self.modified
+        std::fs::metadata(&self.path)
+            .and_then(|m| m.modified())
+            .ok()
+            == self.modified
     }
 
     /// The function at `rva`, its types added to `db`.
@@ -312,7 +327,10 @@ struct Convert<'a, 't> {
 }
 
 fn anonymous(name: &str) -> bool {
-    name.is_empty() || name.starts_with('<') || name.contains("<unnamed") || name.contains("__unnamed")
+    name.is_empty()
+        || name.starts_with('<')
+        || name.contains("<unnamed")
+        || name.contains("__unnamed")
 }
 
 fn conv(cc: u8) -> Conv {
@@ -355,15 +373,35 @@ impl<'t> Convert<'_, 't> {
             }
             TypeData::Modifier(m) => {
                 let t = self.ty(m.underlying_type)?;
-                if m.constant { Type::Const(Box::new(t)) } else { t }
+                if m.constant {
+                    Type::Const(Box::new(t))
+                } else {
+                    t
+                }
             }
             TypeData::Class(c) => {
                 let fwd = c.properties.forward_reference();
-                self.record(i, RecordKind::Struct, fwd, c.fields, c.size, c.name, c.unique_name)?
+                self.record(
+                    i,
+                    RecordKind::Struct,
+                    fwd,
+                    c.fields,
+                    c.size,
+                    c.name,
+                    c.unique_name,
+                )?
             }
             TypeData::Union(u) => {
                 let fwd = u.properties.forward_reference();
-                self.record(i, RecordKind::Union, fwd, Some(u.fields), u.size, u.name, u.unique_name)?
+                self.record(
+                    i,
+                    RecordKind::Union,
+                    fwd,
+                    Some(u.fields),
+                    u.size,
+                    u.name,
+                    u.unique_name,
+                )?
             }
             TypeData::Enumeration(e) => self.enumeration(i, e)?,
             TypeData::Array(a) => {
@@ -378,11 +416,21 @@ impl<'t> Convert<'_, 't> {
                 t
             }
             TypeData::Procedure(p) => {
-                let sig = self.sig(p.return_type, p.attributes.calling_convention(), p.argument_list, None)?;
+                let sig = self.sig(
+                    p.return_type,
+                    p.attributes.calling_convention(),
+                    p.argument_list,
+                    None,
+                )?;
                 Type::Fn(Box::new(sig))
             }
             TypeData::MemberFunction(m) => {
-                let sig = self.sig(Some(m.return_type), 0x0b, m.argument_list, m.this_pointer_type)?;
+                let sig = self.sig(
+                    Some(m.return_type),
+                    0x0b,
+                    m.argument_list,
+                    m.this_pointer_type,
+                )?;
                 Type::Fn(Box::new(sig))
             }
             TypeData::Bitfield(b) => self.ty(b.underlying_type)?,
@@ -474,12 +522,16 @@ impl<'t> Convert<'_, 't> {
         let mut out = Vec::new();
         let mut list = fields;
         while let Some(l) = list {
-            let TypeData::FieldList(fl) = self.data(l)? else { break };
+            let TypeData::FieldList(fl) = self.data(l)? else {
+                break;
+            };
             for f in fl.fields {
                 match f {
                     TypeData::Member(m) => {
                         let (ty, bits) = match self.data(m.field_type)? {
-                            TypeData::Bitfield(b) => (self.ty(b.underlying_type)?, Some((b.position, b.length))),
+                            TypeData::Bitfield(b) => {
+                                (self.ty(b.underlying_type)?, Some((b.position, b.length)))
+                            }
                             _ => (self.ty(m.field_type)?, None),
                         };
                         out.push(Field {
@@ -547,7 +599,9 @@ impl<'t> Convert<'_, 't> {
         let mut consts = Vec::new();
         let mut list = Some(e.fields);
         while let Some(l) = list {
-            let TypeData::FieldList(fl) = self.data(l)? else { break };
+            let TypeData::FieldList(fl) = self.data(l)? else {
+                break;
+            };
             for f in fl.fields {
                 if let TypeData::Enumerate(c) = f {
                     use pdb2::Variant as V;
@@ -616,7 +670,11 @@ impl<'t> Convert<'_, 't> {
         };
         Ok(Sig {
             name: String::new(),
-            conv: if this.is_some() { Conv::Thiscall } else { conv(cc) },
+            conv: if this.is_some() {
+                Conv::Thiscall
+            } else {
+                conv(cc)
+            },
             ret,
             params,
             variadic,
@@ -673,11 +731,18 @@ mod tests {
         let pdb = PDB::open(file).unwrap();
         let s = Symbols::read(pdb_path, pdb, HashSet::from([rva]), HashMap::new()).unwrap();
         let mut db = TypeDb::with_prelude(size_of::<usize>() as u32);
-        let sig = s.function(&mut db, rva).unwrap().expect("the probe is in the PDB");
+        let sig = s
+            .function(&mut db, rva)
+            .unwrap()
+            .expect("the probe is in the PDB");
 
         assert_eq!(sig.ret, Type::int(4, false));
         assert_eq!(sig.params.len(), 3);
-        let names: Vec<_> = sig.params.iter().map(|p| p.name.as_deref().unwrap_or("")).collect();
+        let names: Vec<_> = sig
+            .params
+            .iter()
+            .map(|p| p.name.as_deref().unwrap_or(""))
+            .collect();
         // LLVM doesn't mark a struct passed by reference as a parameter.
         assert_eq!(names[..2], ["node", "count"]);
         assert_eq!(sig.params[1].ty, Type::int(4, true));
@@ -688,7 +753,11 @@ mod tests {
         let r = db.record(node).unwrap().clone();
         assert!(r.complete);
         assert_eq!(r.size as usize, size_of::<Node>());
-        let offs: Vec<_> = r.fields.iter().map(|f| (f.name.clone().unwrap(), f.offset)).collect();
+        let offs: Vec<_> = r
+            .fields
+            .iter()
+            .map(|f| (f.name.clone().unwrap(), f.offset))
+            .collect();
         let at = |o: usize| o as u32;
         assert_eq!(
             offs,

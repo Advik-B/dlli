@@ -164,7 +164,10 @@ impl Winmd {
                 && let Some(map) = m.impl_map()
             {
                 let module = map.import_scope().name().to_ascii_lowercase();
-                funcs.entry(m.name().to_owned()).or_default().push((module, m));
+                funcs
+                    .entry(m.name().to_owned())
+                    .or_default()
+                    .push((module, m));
             }
         }
         Ok(Self { index, funcs })
@@ -183,9 +186,9 @@ impl Winmd {
         let found = self.funcs.get(name)?;
         let file = file.to_ascii_lowercase();
         let stem = file.rsplit_once('.').map_or(file.as_str(), |(s, _)| s);
-        let exact = found.iter().find(|(m, _)| {
-            m == &file || m.rsplit_once('.').map_or(m.as_str(), |(s, _)| s) == stem
-        });
+        let exact = found
+            .iter()
+            .find(|(m, _)| m == &file || m.rsplit_once('.').map_or(m.as_str(), |(s, _)| s) == stem);
         let (method, note) = match exact {
             Some((_, method)) => (method, None),
             None => {
@@ -242,7 +245,8 @@ impl Convert<'_> {
             .params()
             .filter(|p| p.sequence() > 0)
             .map(|p| {
-                let input = p.direction() == ParamDirection::Input || p.has_attribute("ConstAttribute");
+                let input =
+                    p.direction() == ParamDirection::Input || p.has_attribute("ConstAttribute");
                 (p.sequence(), p.name().to_owned(), input)
             })
             .collect();
@@ -629,38 +633,60 @@ mod tests {
         assert_eq!(s.params[1].ty, Type::ptr(Type::int(4, false)));
 
         // A struct the prelude already has is used as is.
-        let (s, _) = w.function(&mut db, "kernel32.dll", true, "GetSystemTime").unwrap();
+        let (s, _) = w
+            .function(&mut db, "kernel32.dll", true, "GetSystemTime")
+            .unwrap();
         let st = s.params[0].ty.pointee().unwrap();
         assert_eq!(db.size_of(st), 16);
 
         // A struct only the metadata has, laid out from it.
-        let (s, _) = w.function(&mut db, "user32.dll", true, "GetWindowPlacement").unwrap();
+        let (s, _) = w
+            .function(&mut db, "user32.dll", true, "GetWindowPlacement")
+            .unwrap();
         let wp = db.record(s.params[1].ty.pointee().unwrap()).unwrap();
         assert_eq!(wp.size, 44);
 
         // An input-only string is const, so it gets a text box, not a buffer.
-        let (s, _) = w.function(&mut db, "kernel32.dll", true, "AddAtomW").unwrap();
+        let (s, _) = w
+            .function(&mut db, "kernel32.dll", true, "AddAtomW")
+            .unwrap();
         assert!(s.params[0].ty.is_alias("PCWSTR"));
-        let (s, _) = w.function(&mut db, "kernel32.dll", true, "GetSystemTime").unwrap();
+        let (s, _) = w
+            .function(&mut db, "kernel32.dll", true, "GetSystemTime")
+            .unwrap();
         assert!(!s.params[0].ty.pointee().unwrap().is_const());
 
         // wsprintfW is cdecl and variadic.
-        let (s, _) = w.function(&mut db, "user32.dll", true, "wsprintfW").unwrap();
+        let (s, _) = w
+            .function(&mut db, "user32.dll", true, "wsprintfW")
+            .unwrap();
         assert_eq!((s.conv, s.variadic), (Conv::Cdecl, true));
 
         // An API set entry counts for any DLL; another DLL's name only for
         // files in the Windows folder.
-        assert!(w.function(&mut db, "mine.dll", false, "MessageBoxW").is_none());
-        assert!(w.function(&mut db, "mine.dll", true, "MessageBoxW").unwrap().1.is_some());
+        assert!(
+            w.function(&mut db, "mine.dll", false, "MessageBoxW")
+                .is_none()
+        );
+        assert!(
+            w.function(&mut db, "mine.dll", true, "MessageBoxW")
+                .unwrap()
+                .1
+                .is_some()
+        );
     }
 
     #[test]
     fn x86_structs_differ() {
         let Some(w) = built_in(4) else { return };
         let mut db = TypeDb::with_prelude(4);
-        let (s, _) = w.function(&mut db, "user32.dll", true, "GetWindowPlacement").unwrap();
+        let (s, _) = w
+            .function(&mut db, "user32.dll", true, "GetWindowPlacement")
+            .unwrap();
         assert_eq!(db.size_of(s.params[1].ty.pointee().unwrap()), 44);
-        let (s, _) = w.function(&mut db, "kernel32.dll", true, "CreateFileW").unwrap();
+        let (s, _) = w
+            .function(&mut db, "kernel32.dll", true, "CreateFileW")
+            .unwrap();
         let sa = db.record(s.params[3].ty.pointee().unwrap()).unwrap();
         assert_eq!(sa.size, 12);
     }

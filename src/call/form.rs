@@ -3,7 +3,10 @@
 //! choices, ▸ to open it), Run / Stop / Declare, and the runs so far.
 //! Keys are shortcuts only; the hint row lists them.
 
-use egui::{CursorIcon, FocusDirection, Id, Key, LayerId, Modifiers, Order, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+use egui::{
+    CursorIcon, FocusDirection, Id, Key, LayerId, Modifiers, Order, Pos2, Rect, Sense, Stroke, Ui,
+    Vec2,
+};
 
 use super::args::{self, Row};
 use super::runs::{Line, Role};
@@ -37,11 +40,23 @@ enum Act {
 fn section(ui: &Ui, rect: Rect, y: f32, label: &str) {
     let p = pal(ui.ctx());
     let term = Term::new(ui.painter().clone());
-    term.hline(rect.min.x, rect.max.x, y, Stroke::new(STROKE_LIGHT, p.border));
+    term.hline(
+        rect.min.x,
+        rect.max.x,
+        y,
+        Stroke::new(STROKE_LIGHT, p.border),
+    );
     if !label.is_empty() {
         let w = (width(label) + 2) as f32 * CW;
-        term.fill(Rect::from_min_size(Pos2::new(rect.min.x + CW, y), Vec2::new(w, CH)), p.bg);
-        term.text(Pos2::new(rect.min.x + 2.0 * CW, y), label, Ink::new(p.fg_muted));
+        term.fill(
+            Rect::from_min_size(Pos2::new(rect.min.x + CW, y), Vec2::new(w, CH)),
+            p.bg,
+        );
+        term.text(
+            Pos2::new(rect.min.x + 2.0 * CW, y),
+            label,
+            Ink::new(p.fg_muted),
+        );
     }
 }
 
@@ -90,7 +105,11 @@ pub(super) fn ui(
     let cols = ((rect.width() / CW) as usize).saturating_sub(2);
 
     let Some(doc) = doc else {
-        term.text_center(rect, "Open a DLL in dlli to call what it exports.", Ink::new(p.fg_muted));
+        term.text_center(
+            rect,
+            "Open a DLL in dlli to call what it exports.",
+            Ink::new(p.fg_muted),
+        );
         return Vec::new();
     };
     if runner::ptr_size(doc.machine).is_none() {
@@ -114,17 +133,36 @@ pub(super) fn ui(
     let name_of = |i: usize| {
         let e = &doc.exports[i];
         let n = shown_name(e.name.as_deref(), e.demangled.as_deref(), demangle);
-        if n.is_empty() { format!("#{}", e.ordinal) } else { n.to_owned() }
+        if n.is_empty() {
+            format!("#{}", e.ordinal)
+        } else {
+            n.to_owned()
+        }
     };
     let picking_export = matches!(v.pick, Some(Pick::Export(_)));
     let fr = ui.interact(field, id.with("export"), Sense::click());
-    term.fill(field, if fr.hovered() || picking_export { p.bg_raised } else { p.bg_control });
+    term.fill(
+        field,
+        if fr.hovered() || picking_export {
+            p.bg_raised
+        } else {
+            p.bg_control
+        },
+    );
     let (shown, ink) = match current {
         Some(i) => (name_of(i), Ink::new(p.fg).bold()),
         None => ("pick an export".to_owned(), Ink::new(p.fg_faint)),
     };
-    term.text(field.min + Vec2::new(CW, 0.0), &truncate(&shown, field_cols.saturating_sub(4)), ink);
-    term.text(Pos2::new(field.max.x - 2.0 * CW, y), "▾", Ink::new(p.accent));
+    term.text(
+        field.min + Vec2::new(CW, 0.0),
+        &truncate(&shown, field_cols.saturating_sub(4)),
+        ink,
+    );
+    term.text(
+        Pos2::new(field.max.x - 2.0 * CW, y),
+        "▾",
+        Ink::new(p.accent),
+    );
     if fr.hovered() {
         ctx.set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -155,7 +193,16 @@ pub(super) fn ui(
                 })
                 .collect();
             let at = current.and_then(|c| found.iter().position(|f| f.1 == c));
-            match pick(&ctx, id.with("export-pick"), field, &items, at, st, true, 16) {
+            match pick(
+                &ctx,
+                id.with("export-pick"),
+                field,
+                &items,
+                at,
+                st,
+                true,
+                16,
+            ) {
                 PickOut::Chose(k) => picked_export = Some(found[k].1),
                 PickOut::Close => close_pick = true,
                 PickOut::Stay => {}
@@ -164,10 +211,21 @@ pub(super) fn ui(
         Some(Pick::Choice(path, anchor, st)) => match &mut v.target {
             Some(t) => match args::at(&t.res.db, &mut t.args, path) {
                 Some((ty, val)) => {
-                    let items: Vec<PickItem> =
-                        args::choices(&t.res.db, &ty, val).into_iter().map(PickItem::new).collect();
+                    let items: Vec<PickItem> = args::choices(&t.res.db, &ty, val)
+                        .into_iter()
+                        .map(PickItem::new)
+                        .collect();
                     let at = args::chosen(&t.res.db, &ty, val);
-                    match pick(&ctx, id.with(("choice-pick", path.clone())), *anchor, &items, at, st, false, 12) {
+                    match pick(
+                        &ctx,
+                        id.with(("choice-pick", path.clone())),
+                        *anchor,
+                        &items,
+                        at,
+                        st,
+                        false,
+                        12,
+                    ) {
                         PickOut::Chose(k) => picked_choice = Some((path.clone(), k)),
                         PickOut::Close => close_pick = true,
                         PickOut::Stay => {}
@@ -215,7 +273,11 @@ pub(super) fn ui(
         _ => Tone::Badge,
     };
     x = badge(&term, &ctx, Pos2::new(x, y), t.res.source.label(), tone) + CW;
-    let conv = if t.res.db.ptr == 8 { "x64" } else { t.res.sig.conv.keyword().trim_start_matches('_') };
+    let conv = if t.res.db.ptr == 8 {
+        "x64"
+    } else {
+        t.res.sig.conv.keyword().trim_start_matches('_')
+    };
     x = badge(&term, &ctx, Pos2::new(x, y), conv, Tone::Muted) + CW;
     let warn = "runs this module's code";
     if x + (width(warn) + 1) as f32 * CW < rect.max.x {
@@ -225,7 +287,11 @@ pub(super) fn ui(
 
     // The declaration, then anything worth knowing about it.
     let proto = t.res.db.prototype(&t.res.sig);
-    term.text(Pos2::new(x0, y), &truncate(&proto, cols), Ink::new(p.fg_muted).plain());
+    term.text(
+        Pos2::new(x0, y),
+        &truncate(&proto, cols),
+        Ink::new(p.fg_muted).plain(),
+    );
     y += CH;
     let mut notes: Vec<(String, egui::Color32)> = Vec::new();
     if let Some(r) = &t.refusal {
@@ -240,14 +306,24 @@ pub(super) fn ui(
     if let Some((_, s)) = &v.sources
         && let Some(first) = s.errors.first()
     {
-        let more = if s.errors.len() > 1 { format!(" (+{} more in the Log)", s.errors.len() - 1) } else { String::new() };
+        let more = if s.errors.len() > 1 {
+            format!(" (+{} more in the Log)", s.errors.len() - 1)
+        } else {
+            String::new()
+        };
         notes.push((format!("{first}{more}"), p.warning));
     }
     if doc.kind == Kind::Exe {
-        notes.push(("an EXE: its entry point and C runtime start-up don't run".into(), p.fg_muted));
+        notes.push((
+            "an EXE: its entry point and C runtime start-up don't run".into(),
+            p.fg_muted,
+        ));
     }
     if e.name.is_none() {
-        notes.push((format!("exported by ordinal {} only", e.ordinal), p.fg_muted));
+        notes.push((
+            format!("exported by ordinal {} only", e.ordinal),
+            p.fg_muted,
+        ));
     }
     for (n, c) in notes.iter().take(3) {
         term.text(Pos2::new(x0, y), &truncate(n, cols), Ink::new(*c));
@@ -269,7 +345,8 @@ pub(super) fn ui(
         if picking {
             return;
         }
-        run = i.consume_key(Modifiers::NONE, Key::F5) || i.consume_key(Modifiers::COMMAND, Key::Enter);
+        run = i.consume_key(Modifiers::NONE, Key::F5)
+            || i.consume_key(Modifiers::COMMAND, Key::Enter);
         back_tab = i.consume_key(Modifiers::SHIFT, Key::Tab);
         tab = i.consume_key(Modifiers::NONE, Key::Tab);
         if typing {
@@ -341,16 +418,31 @@ pub(super) fn ui(
     }
     let rows = args::rows(&t.res.db, &t.names, &t.args, &t.open);
     let room = ((rect.max.y - y) / CH).floor() as usize;
-    let arg_rows = if rows.is_empty() { 1 } else { rows.len().min(room.saturating_sub(10).max(3)) };
-    let args_r = Rect::from_min_size(Pos2::new(rect.min.x, y), Vec2::new(rect.width(), arg_rows as f32 * CH));
+    let arg_rows = if rows.is_empty() {
+        1
+    } else {
+        rows.len().min(room.saturating_sub(10).max(3))
+    };
+    let args_r = Rect::from_min_size(
+        Pos2::new(rect.min.x, y),
+        Vec2::new(rect.width(), arg_rows as f32 * CH),
+    );
     let label_w = (cols / 2).clamp(16, 44);
     let value_x = (label_w + 2) as f32 * CW;
-    let editing_row = v.edit.as_ref().and_then(|e| rows.iter().position(|r| r.path == e.path));
+    let editing_row = v
+        .edit
+        .as_ref()
+        .and_then(|e| rows.iter().position(|r| r.path == e.path));
     let is_extra = |r: &Row| r.depth == 0 && r.path[0] >= declared;
     // Where the value and its ▾ go in a row.
     let cells = |r: &Row, row: Rect| {
         let right = row.max.x - if is_extra(r) { 4.0 * CW } else { CW };
-        let drop = r.choices.then(|| Rect::from_min_max(Pos2::new(right - 3.0 * CW, row.min.y), Pos2::new(right, row.max.y)));
+        let drop = r.choices.then(|| {
+            Rect::from_min_max(
+                Pos2::new(right - 3.0 * CW, row.min.y),
+                Pos2::new(right, row.max.y),
+            )
+        });
         let value = Rect::from_min_max(
             Pos2::new(row.min.x + value_x, row.min.y),
             Pos2::new(drop.map_or(right, |d| d.min.x), row.max.y),
@@ -366,41 +458,68 @@ pub(super) fn ui(
         term.text(Pos2::new(x0, y), "(no arguments)", Ink::new(p.fg_faint));
         None
     } else {
-        let opts = ListOpts::new(ui, id.with("args")).focused(!editing && !picking).no_stagger();
-        Some(list(ui, args_r, rows.len(), &mut t.list, opts, |term, r, st| {
-            shown.push((st.index, r));
-            let row = &rows[st.index];
-            let (fg, muted, accent) = if st.lit {
-                (p.selection_fg, p.selection_fg, p.selection_fg)
-            } else {
-                (p.fg, p.fg_muted, p.accent)
-            };
-            let marker = match row.open {
-                Some(true) => "▾ ",
-                Some(false) => "▸ ",
-                None => "  ",
-            };
-            let head = format!("{}{marker}{}", "  ".repeat(row.depth), row.name);
-            let x = term.text(Pos2::new(r.min.x + CW, r.min.y), &truncate(&head, label_w), Ink::new(fg));
-            let room = label_w.saturating_sub(width(&head) + 1);
-            if room > 3 && !(editing_row == Some(st.index) && v.edit.as_ref().is_some_and(|e| e.ty)) {
-                let ink = if is_extra(row) { Ink::new(accent).plain() } else { Ink::new(muted).plain() };
-                term.text(Pos2::new(x + CW, r.min.y), &truncate(&row.ty, room), ink);
-            }
-            if is_extra(row) {
-                term.text(Pos2::new(r.max.x - 3.0 * CW, r.min.y), "×", Ink::new(muted));
-            }
-            let (value_r, drop_r) = cells(row, r);
-            if let Some(d) = drop_r {
-                term.text(Pos2::new(d.min.x + CW, r.min.y), "▾", Ink::new(accent));
-            }
-            if editing_row == Some(st.index) && v.edit.as_ref().is_some_and(|e| !e.ty) {
-                return;
-            }
-            let vroom = (value_r.width() / CW) as usize;
-            let ink = if row.editable || row.choices { Ink::new(fg).bold() } else { Ink::new(muted) };
-            term.text(value_r.min, &truncate(&row.value, vroom.saturating_sub(1)), ink);
-        }))
+        let opts = ListOpts::new(ui, id.with("args"))
+            .focused(!editing && !picking)
+            .no_stagger();
+        Some(list(
+            ui,
+            args_r,
+            rows.len(),
+            &mut t.list,
+            opts,
+            |term, r, st| {
+                shown.push((st.index, r));
+                let row = &rows[st.index];
+                let (fg, muted, accent) = if st.lit {
+                    (p.selection_fg, p.selection_fg, p.selection_fg)
+                } else {
+                    (p.fg, p.fg_muted, p.accent)
+                };
+                let marker = match row.open {
+                    Some(true) => "▾ ",
+                    Some(false) => "▸ ",
+                    None => "  ",
+                };
+                let head = format!("{}{marker}{}", "  ".repeat(row.depth), row.name);
+                let x = term.text(
+                    Pos2::new(r.min.x + CW, r.min.y),
+                    &truncate(&head, label_w),
+                    Ink::new(fg),
+                );
+                let room = label_w.saturating_sub(width(&head) + 1);
+                if room > 3
+                    && !(editing_row == Some(st.index) && v.edit.as_ref().is_some_and(|e| e.ty))
+                {
+                    let ink = if is_extra(row) {
+                        Ink::new(accent).plain()
+                    } else {
+                        Ink::new(muted).plain()
+                    };
+                    term.text(Pos2::new(x + CW, r.min.y), &truncate(&row.ty, room), ink);
+                }
+                if is_extra(row) {
+                    term.text(Pos2::new(r.max.x - 3.0 * CW, r.min.y), "×", Ink::new(muted));
+                }
+                let (value_r, drop_r) = cells(row, r);
+                if let Some(d) = drop_r {
+                    term.text(Pos2::new(d.min.x + CW, r.min.y), "▾", Ink::new(accent));
+                }
+                if editing_row == Some(st.index) && v.edit.as_ref().is_some_and(|e| !e.ty) {
+                    return;
+                }
+                let vroom = (value_r.width() / CW) as usize;
+                let ink = if row.editable || row.choices {
+                    Ink::new(fg).bold()
+                } else {
+                    Ink::new(muted)
+                };
+                term.text(
+                    value_r.min,
+                    &truncate(&row.value, vroom.saturating_sub(1)),
+                    ink,
+                );
+            },
+        ))
     };
     if let Some(lo) = &lo
         && let Some(i) = lo.activated
@@ -414,7 +533,10 @@ pub(super) fn ui(
             && let Some(&(_, row)) = shown.iter().find(|s| s.0 == i)
         {
             let (value, drop) = cells(r, row);
-            acts.push(Act::Choose(r.path.clone(), drop.map_or(value, |d| value.union(d))));
+            acts.push(Act::Choose(
+                r.path.clone(),
+                drop.map_or(value, |d| value.union(d)),
+            ));
         }
     }
 
@@ -443,8 +565,17 @@ pub(super) fn ui(
                     if focus {
                         select_all(&ctx, fid, &ed.text);
                     }
-                    let out = input(ui, fr, fid, &mut ed.text, "", if ed.ty { "type " } else { "" }, focus);
-                    let clicked_away = out.response.lost_focus() && !out.submitted && !tab && !back_tab;
+                    let out = input(
+                        ui,
+                        fr,
+                        fid,
+                        &mut ed.text,
+                        "",
+                        if ed.ty { "type " } else { "" },
+                        focus,
+                    );
+                    let clicked_away =
+                        out.response.lost_focus() && !out.submitted && !tab && !back_tab;
                     if out.cancelled {
                         keep = false;
                         v.field_error = None;
@@ -464,17 +595,27 @@ pub(super) fn ui(
                                 v.field_error = None;
                                 if tab || back_tab {
                                     let rows = args::rows(&t.res.db, &t.names, &t.args, &t.open);
-                                    let here = rows.iter().position(|r| r.path == ed.path).unwrap_or(i);
-                                    moved_to = next_editable(&rows, here, back_tab).map(|k| rows[k].path.clone());
+                                    let here =
+                                        rows.iter().position(|r| r.path == ed.path).unwrap_or(i);
+                                    moved_to = next_editable(&rows, here, back_tab)
+                                        .map(|k| rows[k].path.clone());
                                 }
                             }
                             // Clicked elsewhere with something that doesn't fit: keep the old value.
                             Err(err) if clicked_away => {
                                 keep = false;
-                                v.field_error = Some(FieldError { path: ed.path.clone(), ty: ed.ty, text: format!("{err}: kept the value it had") });
+                                v.field_error = Some(FieldError {
+                                    path: ed.path.clone(),
+                                    ty: ed.ty,
+                                    text: format!("{err}: kept the value it had"),
+                                });
                             }
                             Err(err) => {
-                                v.field_error = Some(FieldError { path: ed.path.clone(), ty: ed.ty, text: err });
+                                v.field_error = Some(FieldError {
+                                    path: ed.path.clone(),
+                                    ty: ed.ty,
+                                    text: err,
+                                });
                                 ed.focus = true;
                                 run = false;
                             }
@@ -504,9 +645,16 @@ pub(super) fn ui(
         let label_r = Rect::from_min_max(row.min, Pos2::new(row.min.x + value_x - CW, row.max.y));
         let mut hit = false;
         if is_extra(r) {
-            let marker = Rect::from_min_size(Pos2::new(row.min.x + indent, row.min.y), Vec2::new(2.0 * CW, CH));
+            let marker = Rect::from_min_size(
+                Pos2::new(row.min.x + indent, row.min.y),
+                Vec2::new(2.0 * CW, CH),
+            );
             let ty_r = Rect::from_min_max(Pos2::new(marker.max.x, row.min.y), label_r.max);
-            if r.open.is_some() && ui.interact(marker, id.with(("fold", i)), Sense::click()).clicked() {
+            if r.open.is_some()
+                && ui
+                    .interact(marker, id.with(("fold", i)), Sense::click())
+                    .clicked()
+            {
                 acts.push(Act::Fold(r.path.clone()));
                 hit = true;
             }
@@ -519,7 +667,10 @@ pub(super) fn ui(
                 acts.push(Act::Retype(r.path[0]));
                 hit = true;
             }
-            let x_r = Rect::from_min_size(Pos2::new(row.max.x - 3.0 * CW, row.min.y), Vec2::new(CW, CH));
+            let x_r = Rect::from_min_size(
+                Pos2::new(row.max.x - 3.0 * CW, row.min.y),
+                Vec2::new(CW, CH),
+            );
             let xr = ui.interact(x_r, id.with(("remove", i)), Sense::click());
             if xr.hovered() {
                 ctx.set_cursor_icon(CursorIcon::PointingHand);
@@ -544,15 +695,26 @@ pub(super) fn ui(
         let vr = ui.interact(value_r, id.with(("value", i)), Sense::click());
         if vr.hovered() && (r.editable || r.choices || r.open.is_some()) {
             let w = (width(&r.value).min((value_r.width() / CW) as usize) as f32 * CW).max(CW);
-            term.painter.hline(value_r.min.x..=value_r.min.x + w, value_r.max.y - 1.0, Stroke::new(1.0, p.accent));
-            ctx.set_cursor_icon(if r.editable { CursorIcon::Text } else { CursorIcon::PointingHand });
+            term.painter.hline(
+                value_r.min.x..=value_r.min.x + w,
+                value_r.max.y - 1.0,
+                Stroke::new(1.0, p.accent),
+            );
+            ctx.set_cursor_icon(if r.editable {
+                CursorIcon::Text
+            } else {
+                CursorIcon::PointingHand
+            });
         }
         if vr.clicked() {
             hit = true;
             if r.editable {
                 acts.push(Act::Edit(r.path.clone()));
             } else if r.choices {
-                acts.push(Act::Choose(r.path.clone(), drop_r.map_or(value_r, |d| value_r.union(d))));
+                acts.push(Act::Choose(
+                    r.path.clone(),
+                    drop_r.map_or(value_r, |d| value_r.union(d)),
+                ));
             } else if r.open.is_some() {
                 acts.push(Act::Fold(r.path.clone()));
             }
@@ -579,18 +741,30 @@ pub(super) fn ui(
         && let Some(i) = rows.iter().position(|r| r.path == fe.path)
         && let Some(&(_, row)) = shown.iter().find(|s| s.0 == i)
     {
-        let x = if fe.ty { type_x(&rows[i], row) } else { row.min.x + value_x };
+        let x = if fe.ty {
+            type_x(&rows[i], row)
+        } else {
+            row.min.x + value_x
+        };
         let room = ((rect.max.x - CW - x) / CW) as usize;
         let text = truncate(&fe.text, room.saturating_sub(2).max(8));
         let strip = Rect::from_min_size(
             Pos2::new(x - CW, row.max.y),
             Vec2::new((width(&text) + 2) as f32 * CW, CH),
         );
-        let et = Term::new(ctx.layer_painter(LayerId::new(Order::Foreground, id.with("field-error"))));
+        let et =
+            Term::new(ctx.layer_painter(LayerId::new(Order::Foreground, id.with("field-error"))));
         et.fill(strip, p.bg_raised);
-        et.painter
-            .vline(strip.min.x + 1.5, strip.y_range(), Stroke::new(STROKE_HEAVY, p.error));
-        et.text(Pos2::new(strip.min.x + CW, strip.min.y), &text, Ink::new(p.error));
+        et.painter.vline(
+            strip.min.x + 1.5,
+            strip.y_range(),
+            Stroke::new(STROKE_HEAVY, p.error),
+        );
+        et.text(
+            Pos2::new(strip.min.x + CW, strip.min.y),
+            &text,
+            Ink::new(p.error),
+        );
     }
 
     // Anything else done to the arguments makes an old complaint moot.
@@ -691,11 +865,19 @@ pub(super) fn ui(
                 (Some(d), Some(f)) => format!("{}\\{}", d.to_string_lossy(), f.to_string_lossy()),
                 _ => path.display().to_string(),
             };
-            tooltip(&ctx, &d, &format!("add its declaration to {short} in the Declarations tab"));
+            tooltip(
+                &ctx,
+                &d,
+                &format!("add its declaration to {short} in the Declarations tab"),
+            );
         }
         declare = d.clicked();
         let sc = button(ui, d.rect.max + Vec2::new(CW, -CH), "→ Script", false);
-        tooltip(&ctx, &sc, "add this call, with these arguments, to the script");
+        tooltip(
+            &ctx,
+            &sc,
+            "add this call, with these arguments, to the script",
+        );
         to_script = sc.clicked();
         let sx = sc.rect.max.x + 2.0 * CW;
         let room = ((rect.max.x - sx) / CW) as usize;
@@ -714,7 +896,11 @@ pub(super) fn ui(
     }
     y += CH;
     if let Some(err) = &v.error {
-        term.text(Pos2::new(x0, y), &truncate(&format!("error: {err}"), cols), Ink::new(p.error));
+        term.text(
+            Pos2::new(x0, y),
+            &truncate(&format!("error: {err}"), cols),
+            Ink::new(p.error),
+        );
         y += CH;
     }
 
@@ -752,7 +938,11 @@ pub(super) fn ui(
     }
     let res_r = Rect::from_min_max(Pos2::new(rect.min.x, y), rect.max);
     if lines.is_empty() {
-        let hint = if v.running.is_some() { "" } else { "Runs show here, newest first." };
+        let hint = if v.running.is_some() {
+            ""
+        } else {
+            "Runs show here, newest first."
+        };
         term.text(Pos2::new(x0, y), hint, Ink::new(p.fg_faint));
     } else {
         let ink = |r: Role| match r {
@@ -769,23 +959,30 @@ pub(super) fn ui(
             .focused(false)
             .no_stagger()
             .bar(egui::Color32::TRANSPARENT, egui::Color32::TRANSPARENT);
-        let out = list(ui, res_r, lines.len(), &mut v.results, opts, |term, r, st| {
-            let (k, head, line) = lines[st.index];
-            let mut x = r.min.x + CW;
-            if head {
-                let mark = if runs[k].open { "▾ " } else { "▸ " };
-                x = term.text(Pos2::new(x, r.min.y), mark, Ink::new(p.fg_muted));
-            }
-            let mut room = ((r.max.x - x) / CW) as usize;
-            for (s, role) in line {
-                if room == 0 {
-                    break;
+        let out = list(
+            ui,
+            res_r,
+            lines.len(),
+            &mut v.results,
+            opts,
+            |term, r, st| {
+                let (k, head, line) = lines[st.index];
+                let mut x = r.min.x + CW;
+                if head {
+                    let mark = if runs[k].open { "▾ " } else { "▸ " };
+                    x = term.text(Pos2::new(x, r.min.y), mark, Ink::new(p.fg_muted));
                 }
-                let s = truncate(s, room);
-                room -= width(&s);
-                x = term.text(Pos2::new(x, r.min.y), &s, ink(*role));
-            }
-        });
+                let mut room = ((r.max.x - x) / CW) as usize;
+                for (s, role) in line {
+                    if room == 0 {
+                        break;
+                    }
+                    let s = truncate(s, room);
+                    room -= width(&s);
+                    x = term.text(Pos2::new(x, r.min.y), &s, ink(*role));
+                }
+            },
+        );
         if let Some(i) = out.clicked.or(out.activated)
             && let (k, true, _) = lines[i]
         {
@@ -814,7 +1011,13 @@ pub(super) fn ui(
     } else if v.confirm {
         hints.extend([("enter", "run it"), ("esc", "don't")]);
     } else {
-        hints.extend([("↑↓", "move"), ("enter", "edit"), ("[ ]", "choose"), ("←/→", "fold"), ("tab", "next field")]);
+        hints.extend([
+            ("↑↓", "move"),
+            ("enter", "edit"),
+            ("[ ]", "choose"),
+            ("←/→", "fold"),
+            ("tab", "next field"),
+        ]);
     }
     hints.push(("ctrl+enter", "run"));
     if v.running.is_some() {

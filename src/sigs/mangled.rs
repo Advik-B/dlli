@@ -9,7 +9,11 @@ use crate::ctype::cparse::{Mode, parse_params};
 use crate::ctype::{Conv, Param, Sig, Type, TypeDb};
 
 /// The signature in `name`, and a note when part of it is unknown.
-pub fn signature(db: &mut TypeDb, name: &str, demangled: Option<&str>) -> Option<(Sig, Option<String>)> {
+pub fn signature(
+    db: &mut TypeDb,
+    name: &str,
+    demangled: Option<&str>,
+) -> Option<(Sig, Option<String>)> {
     let sig = if name.starts_with('?') {
         msvc(db, name)?
     } else {
@@ -202,6 +206,9 @@ mod tests {
         let mut db = TypeDb::with_prelude(8);
         let (s, _) = signature(&mut db, "_Z3fooiPKc", Some("foo(int, char const*)")).unwrap();
         assert_eq!(s.params.len(), 2);
-        assert_eq!(s.params[1].ty, Type::ptr(Type::Const(Box::new(Type::Char8))));
+        assert_eq!(
+            s.params[1].ty,
+            Type::ptr(Type::Const(Box::new(Type::Char8)))
+        );
     }
 }

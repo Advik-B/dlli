@@ -48,7 +48,13 @@ pub fn tabs(ui: &mut Ui, rect: Rect, id: Id, labels: &[&str], active: &mut usize
             changed = true;
         }
         let on = *active == k;
-        let open = motion::tween(&ctx, id.with(("open", k)), if on { 1.0 } else { 0.0 }, DURATION_BASE, Ease::Glide);
+        let open = motion::tween(
+            &ctx,
+            id.with(("open", k)),
+            if on { 1.0 } else { 0.0 },
+            DURATION_BASE,
+            Ease::Glide,
+        );
         // The frame: up each side, round over the top.
         let (xa, xb) = (x0 + CW / 2.0, x1 - CW / 2.0);
         let mut pts = vec![Pos2::new(xa, base), Pos2::new(xa, top + r)];
@@ -64,7 +70,11 @@ pub fn tabs(ui: &mut Ui, rect: Rect, id: Id, labels: &[&str], active: &mut usize
         term.painter.add(Shape::line(pts, line));
         let hover = if resp.hovered() && !on { 0.35 } else { 0.0 };
         let fg = mix(p.fg_muted, p.fg, open.max(hover));
-        term.text(Pos2::new(x0 + 2.0 * CW, rect.min.y + CH), labels[k], Ink::new(fg));
+        term.text(
+            Pos2::new(x0 + 2.0 * CW, rect.min.y + CH),
+            labels[k],
+            Ink::new(fg),
+        );
         // The baseline parts from the middle of the active tab.
         let half = (xb - xa) / 2.0 * open;
         gaps.push(((xa + xb) / 2.0 - half, (xa + xb) / 2.0 + half));
@@ -73,11 +83,13 @@ pub fn tabs(ui: &mut Ui, rect: Rect, id: Id, labels: &[&str], active: &mut usize
     let mut x = rect.min.x;
     for (a, b) in gaps {
         if b - a > 0.5 {
-            term.painter.line_segment([Pos2::new(x, base), Pos2::new(a, base)], accent);
+            term.painter
+                .line_segment([Pos2::new(x, base), Pos2::new(a, base)], accent);
             x = b;
         }
     }
-    term.painter.line_segment([Pos2::new(x, base), Pos2::new(rect.max.x, base)], accent);
+    term.painter
+        .line_segment([Pos2::new(x, base), Pos2::new(rect.max.x, base)], accent);
     if changed {
         ctx.request_repaint();
     }

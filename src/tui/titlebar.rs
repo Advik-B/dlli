@@ -150,11 +150,14 @@ pub fn titlebar<A: Clone>(
     if bar.open {
         no_drag.push(phys(rect));
     }
-    win::publish(hwnd, win::Hits {
-        caption: phys(rect),
-        max_button: phys(max_r),
-        no_drag,
-    });
+    win::publish(
+        hwnd,
+        win::Hits {
+            caption: phys(rect),
+            max_button: phys(max_r),
+            no_drag,
+        },
+    );
     win::set_border(hwnd, if focused { p.accent } else { p.border });
 
     TitleOut { action: bar.action }

@@ -247,7 +247,10 @@ mod tests {
         // And back, for what the Open dialog picks there.
         let real = windows_dir().join("System32").join("kernel32.dll");
         assert_eq!(shown(&native(&real)), real);
-        assert_eq!(shown(&windows_dir().join("sysnative").join("x.dll")), windows_dir().join("System32").join("x.dll"));
+        assert_eq!(
+            shown(&windows_dir().join("sysnative").join("x.dll")),
+            windows_dir().join("System32").join("x.dll")
+        );
         assert_eq!(shown(elsewhere), elsewhere);
         assert!(crate::pe::parse::load(&k32).unwrap().is64);
     }

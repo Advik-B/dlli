@@ -14,8 +14,14 @@ pub use lsp_server::RequestId as Id;
 
 #[derive(Debug)]
 pub enum Incoming {
-    Reply { id: RequestId, result: Result<Value, String> },
-    Notify { method: String, params: Value },
+    Reply {
+        id: RequestId,
+        result: Result<Value, String>,
+    },
+    Notify {
+        method: String,
+        params: Value,
+    },
     /// The server is gone: it exited, or its output stopped making sense.
     Gone(String),
 }
@@ -78,10 +84,16 @@ impl Client {
                     Err(e) => Incoming::Gone(e.to_string()),
                     // The server asks us something.
                     Ok(Some(Message::Request(req))) => {
-                        let _ = replies.send(Message::Response(Response::new_ok(req.id.clone(), answer(&req))));
+                        let _ = replies.send(Message::Response(Response::new_ok(
+                            req.id.clone(),
+                            answer(&req),
+                        )));
                         continue;
                     }
-                    Ok(Some(Message::Notification(n))) => Incoming::Notify { method: n.method, params: n.params },
+                    Ok(Some(Message::Notification(n))) => Incoming::Notify {
+                        method: n.method,
+                        params: n.params,
+                    },
                     Ok(Some(Message::Response(r))) => Incoming::Reply {
                         id: r.id,
                         result: match r.error {
@@ -98,19 +110,31 @@ impl Client {
             }
         });
 
-        Ok(Self { out, next: 1, rx, child })
+        Ok(Self {
+            out,
+            next: 1,
+            rx,
+            child,
+        })
     }
 
     /// Sends a request; its reply comes back with the id returned.
     pub fn request(&mut self, method: &str, params: impl serde::Serialize) -> RequestId {
         let id = RequestId::from(self.next);
         self.next += 1;
-        let _ = self.out.send(Message::Request(Request::new(id.clone(), method.to_owned(), params)));
+        let _ = self.out.send(Message::Request(Request::new(
+            id.clone(),
+            method.to_owned(),
+            params,
+        )));
         id
     }
 
     pub fn notify(&self, method: &str, params: impl serde::Serialize) {
-        let _ = self.out.send(Message::Notification(Notification::new(method.to_owned(), params)));
+        let _ = self.out.send(Message::Notification(Notification::new(
+            method.to_owned(),
+            params,
+        )));
     }
 }
 

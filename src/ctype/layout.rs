@@ -69,7 +69,8 @@ pub fn lay_out(
             }
             Some(w) => {
                 let w32 = w as u32;
-                let fits = unit.filter(|&(_, usize_, used)| usize_ == size && used + w32 <= size * 8);
+                let fits =
+                    unit.filter(|&(_, usize_, used)| usize_ == size && used + w32 <= size * 8);
                 let (off, bit) = match fits {
                     Some((off, s, used)) => {
                         unit = Some((off, s, used + w32));
@@ -131,7 +132,10 @@ mod tests {
         // a pointer between DWORDs pads on x64 but not on x86
         let sa = |ptr| {
             let d = db(ptr, "");
-            let r = d.record(&d.typedefs["SECURITY_ATTRIBUTES"]).unwrap().clone();
+            let r = d
+                .record(&d.typedefs["SECURITY_ATTRIBUTES"])
+                .unwrap()
+                .clone();
             (r.size, r.fields[1].offset)
         };
         assert_eq!(sa(8), (24, 8));
@@ -153,13 +157,24 @@ mod tests {
         let d = db(8, src);
         assert_eq!(
             layout(&d, "a"),
-            (24, 8, vec![("c".into(), 0), ("d".into(), 8), ("s".into(), 16)])
+            (
+                24,
+                8,
+                vec![("c".into(), 0), ("d".into(), 8), ("s".into(), 16)]
+            )
         );
         assert_eq!(
             layout(&d, "b"),
-            (11, 1, vec![("c".into(), 0), ("d".into(), 1), ("s".into(), 9)])
+            (
+                11,
+                1,
+                vec![("c".into(), 0), ("d".into(), 1), ("s".into(), 9)]
+            )
         );
-        assert_eq!(layout(&d, "c"), (12, 4, vec![("c".into(), 0), ("d".into(), 4)]));
+        assert_eq!(
+            layout(&d, "c"),
+            (12, 4, vec![("c".into(), 0), ("d".into(), 4)])
+        );
         assert_eq!(layout(&d, "d").0, 32);
     }
 

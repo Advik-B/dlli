@@ -97,16 +97,16 @@ impl Sources {
     pub fn load(doc: &PeDoc, ptr: u32, prev: Option<&Sources>) -> Self {
         let mut db = TypeDb::with_prelude(ptr);
         let mut errors = Vec::new();
-        let files = [
-            decls_dir().map(|d| d.join("common.h")),
-            decl_path(doc),
-        ];
+        let files = [decls_dir().map(|d| d.join("common.h")), decl_path(doc)];
         for f in files.iter().flatten() {
             let Ok(text) = std::fs::read_to_string(f) else {
                 continue;
             };
             if let Err(es) = cparse::parse(&mut db, &text, Mode::C) {
-                let name = f.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
+                let name = f
+                    .file_name()
+                    .map(|n| n.to_string_lossy())
+                    .unwrap_or_default();
                 errors.extend(es.iter().map(|e| format!("{name} {e}")));
             }
         }
@@ -195,7 +195,11 @@ impl Sources {
             }
         }
         // In the Windows folder: may host functions the metadata lists under another DLL.
-        let system = doc.path.to_string_lossy().to_ascii_lowercase().contains(r"\windows\");
+        let system = doc
+            .path
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .contains(r"\windows\");
         if winmd::status(self.ptr) == winmd::Status::Loading {
             pdb_msg = join(pdb_msg, Some("still indexing Windows API metadata".into()));
         }
@@ -215,7 +219,8 @@ impl Sources {
         }
         if let Some(name) = &e.name {
             let mut db = (*self.db).clone();
-            if let Some((mut sig, note)) = mangled::signature(&mut db, name, e.demangled.as_deref()) {
+            if let Some((mut sig, note)) = mangled::signature(&mut db, name, e.demangled.as_deref())
+            {
                 sig.name = raw.clone();
                 return Resolved {
                     sig,
@@ -281,7 +286,11 @@ pub fn guess(raw: &str, ptr: u32) -> Sig {
         .and_then(|(_, b)| b.parse::<u32>().ok());
     let (conv, params) = match stack {
         Some(bytes) if ptr == 4 => (
-            if raw.starts_with('@') { Conv::Fastcall } else { Conv::Stdcall },
+            if raw.starts_with('@') {
+                Conv::Fastcall
+            } else {
+                Conv::Stdcall
+            },
             (0..bytes / 4)
                 .map(|i| Param {
                     name: Some(format!("arg{}", i + 1)),
@@ -311,8 +320,16 @@ pub fn template_header(doc: &PeDoc) -> String {
 }
 
 /// A starting point for `decls/<file>.h`, with `sig` in it when it isn't yet.
-pub fn template(doc: &PeDoc, existing: Option<&str>, db: &TypeDb, sig: &Sig, undecorated: &str) -> String {
-    let mut text = existing.map(str::to_owned).unwrap_or_else(|| template_header(doc));
+pub fn template(
+    doc: &PeDoc,
+    existing: Option<&str>,
+    db: &TypeDb,
+    sig: &Sig,
+    undecorated: &str,
+) -> String {
+    let mut text = existing
+        .map(str::to_owned)
+        .unwrap_or_else(|| template_header(doc));
     let declared = text.contains(&format!("{undecorated}("));
     if !declared {
         let mut s = sig.clone();

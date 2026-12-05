@@ -70,7 +70,10 @@ fn node_lines(n: &Node, depth: usize, out: &mut Vec<Line>) {
     }
     if !n.value.is_empty() {
         line.push(("  ".into(), Role::Fg));
-        line.push((n.value.clone(), if n.changed { Role::Changed } else { Role::Fg }));
+        line.push((
+            n.value.clone(),
+            if n.changed { Role::Changed } else { Role::Fg },
+        ));
     }
     out.push(line);
     for k in &n.kids {
@@ -146,7 +149,10 @@ pub(super) fn run_lines(p: &Pending, o: &Outcome) -> (Vec<Line>, Level, String) 
                 head.push(("  → ".into(), Role::Muted));
                 head.push((d.ret.value.clone(), Role::Good));
             }
-            head.push((format!("   {}", duration(Duration::from_micros(*micros))), Role::Faint));
+            head.push((
+                format!("   {}", duration(Duration::from_micros(*micros))),
+                Role::Faint,
+            ));
             lines.push(head);
             for k in &d.ret.kids {
                 node_lines(k, 1, &mut lines);
@@ -157,7 +163,10 @@ pub(super) fn run_lines(p: &Pending, o: &Outcome) -> (Vec<Line>, Level, String) 
                 vec![
                     ("  GetLastError  ".into(), Role::Muted),
                     (format!("{last_error} (0x{last_error:X})"), Role::Warn),
-                    (format!("  {}", runner::error_text(*last_error)), Role::Muted),
+                    (
+                        format!("  {}", runner::error_text(*last_error)),
+                        Role::Muted,
+                    ),
                 ]
             };
             lines.push(le);
@@ -257,9 +266,10 @@ pub(super) fn run_lines(p: &Pending, o: &Outcome) -> (Vec<Line>, Level, String) 
         }
     }
     if !matches!(&o.end, End::Reply(Reply::Done { .. }))
-        && let Some(l) = lines.first_mut() {
-            l.push((format!("   {}", duration(o.wall)), Role::Faint));
-        }
+        && let Some(l) = lines.first_mut()
+    {
+        l.push((format!("   {}", duration(o.wall)), Role::Faint));
+    }
     output_lines("out", &o.stdout, &mut lines);
     output_lines("err", &o.stderr, &mut lines);
     (lines, level, summary)

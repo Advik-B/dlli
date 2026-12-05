@@ -131,7 +131,11 @@ pub fn child_main() -> i32 {
     let path = wide(crate::pe::deps::native(&req.module).as_os_str());
     // SAFETY: a valid wide string. This runs the module's DllMain.
     let module = unsafe {
-        LoadLibraryExW(path.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH)
+        LoadLibraryExW(
+            path.as_ptr(),
+            std::ptr::null_mut(),
+            LOAD_WITH_ALTERED_SEARCH_PATH,
+        )
     };
     if module.is_null() {
         let code = unsafe { GetLastError() };
@@ -190,9 +194,10 @@ pub fn child_main() -> i32 {
     let slot = |s: &Slot| -> u64 {
         match *s {
             Slot::Word(w) => w,
-            Slot::Addr { block, add } => {
-                addrs.get(block).map(|a| (*a + add as usize) as u64).unwrap_or(0)
-            }
+            Slot::Addr { block, add } => addrs
+                .get(block)
+                .map(|a| (*a + add as usize) as u64)
+                .unwrap_or(0),
         }
     };
 
@@ -226,7 +231,13 @@ pub fn child_main() -> i32 {
             }
         }
         #[allow(unreachable_patterns)]
-        _ => return fail(Stage::Request, 0, "the call was laid out for another architecture"),
+        _ => {
+            return fail(
+                Stage::Request,
+                0,
+                "the call was laid out for another architecture",
+            );
+        }
     };
     let micros = t0.elapsed().as_micros() as u64;
 
@@ -236,7 +247,11 @@ pub fn child_main() -> i32 {
         .zip(&addrs)
         .map(|(b, &a)| read(a as u64, b.bytes.len()).unwrap_or_default())
         .collect();
-    let ret = if ptr == 4 { raw.ret & 0xFFFF_FFFF } else { raw.ret };
+    let ret = if ptr == 4 {
+        raw.ret & 0xFFFF_FFFF
+    } else {
+        raw.ret
+    };
     let follows = plan
         .follows
         .iter()

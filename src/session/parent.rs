@@ -17,8 +17,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, OPEN_EXISTING, PIPE_ACCESS_INBOUND, ReadFile,
 };
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
-    PIPE_WAIT,
+    ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
+    PIPE_TYPE_BYTE, PIPE_WAIT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 
@@ -53,9 +53,15 @@ pub struct Inner {
 impl Inner {
     pub fn send(&mut self, r: &Request) {
         let Some(stdin) = &mut self.stdin else { return };
-        let Ok(mut line) = serde_json::to_string(r) else { return };
+        let Ok(mut line) = serde_json::to_string(r) else {
+            return;
+        };
         line.push('\n');
-        if stdin.write_all(line.as_bytes()).and_then(|_| stdin.flush()).is_err() {
+        if stdin
+            .write_all(line.as_bytes())
+            .and_then(|_| stdin.flush())
+            .is_err()
+        {
             self.stdin = None;
         }
     }
@@ -76,7 +82,12 @@ impl Drop for Inner {
 }
 
 /// Text from the module's stdout or stderr, as it comes.
-fn drain(mut r: impl Read + Send + 'static, err: bool, tx: Sender<Event>, wake: Arc<dyn Fn() + Send + Sync>) {
+fn drain(
+    mut r: impl Read + Send + 'static,
+    err: bool,
+    tx: Sender<Event>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+) {
     std::thread::spawn(move || {
         let mut buf = [0u8; 4096];
         loop {
@@ -95,7 +106,12 @@ fn drain(mut r: impl Read + Send + 'static, err: bool, tx: Sender<Event>, wake: 
 }
 
 /// How a crash reads: `access violation reading 0x0 in SDL2.dll+0x1a2b`.
-fn crash_text(code: u32, addr: u64, module: Option<(String, u64)>, access: Option<(u64, u64)>) -> String {
+fn crash_text(
+    code: u32,
+    addr: u64,
+    module: Option<(String, u64)>,
+    access: Option<(u64, u64)>,
+) -> String {
     let mut s = format!("{} (0x{code:08X})", crate::call::runs::exception_name(code));
     if let Some((kind, at)) = access {
         let verb = match kind {
@@ -122,7 +138,11 @@ pub fn start(
 ) -> Result<(Inner, Receiver<Event>), String> {
     static N: AtomicU64 = AtomicU64::new(0);
     let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
-    let name = format!(r"\\.\pipe\dlli-session-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst));
+    let name = format!(
+        r"\\.\pipe\dlli-session-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    );
     let wname = wide(&name);
     // SAFETY: a valid name; the handle is owned below.
     let server = unsafe {
@@ -139,13 +159,19 @@ pub fn start(
     };
     if server == INVALID_HANDLE_VALUE {
         let code = unsafe { GetLastError() };
-        return Err(format!("couldn't open a pipe: {}", crate::runner::error_text(code)));
+        return Err(format!(
+            "couldn't open a pipe: {}",
+            crate::runner::error_text(code)
+        ));
     }
     let server = Owned(server);
     let job = Job::new().ok_or("couldn't create a job")?;
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let folder = module.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
+    let folder = module
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
     let mut child = Command::new(helper)
         .arg(CHILD_FLAG)
         .stdin(Stdio::piped())
@@ -168,11 +194,22 @@ pub fn start(
     }
     let stdin = child.stdin.take();
     let child = Arc::new(Mutex::new(child));
-    let mut inner = Inner { stdin, child: child.clone(), job: Some(job) };
-    let hello = Hello { module: module.to_path_buf(), pipe: name, cdef: cdef.to_owned(), consts };
+    let mut inner = Inner {
+        stdin,
+        child: child.clone(),
+        job: Some(job),
+    };
+    let hello = Hello {
+        module: module.to_path_buf(),
+        pipe: name,
+        cdef: cdef.to_owned(),
+        consts,
+    };
     if let Some(stdin) = &mut inner.stdin {
         let line = serde_json::to_string(&hello).map_err(|e| e.to_string())? + "\n";
-        stdin.write_all(line.as_bytes()).map_err(|e| format!("couldn't start the session: {e}"))?;
+        stdin
+            .write_all(line.as_bytes())
+            .map_err(|e| format!("couldn't start the session: {e}"))?;
     }
 
     // Replies, a line at a time, then the end and why.
@@ -181,28 +218,52 @@ pub fn start(
         let mut last_words: Option<String> = None;
         // SAFETY: our pipe; blocks until the child connects or exits.
         let ok = unsafe { ConnectNamedPipe(server.0, std::ptr::null_mut()) };
-        let connected = ok != 0 || matches!(unsafe { GetLastError() }, ERROR_PIPE_CONNECTED | ERROR_NO_DATA);
+        let connected = ok != 0
+            || matches!(
+                unsafe { GetLastError() },
+                ERROR_PIPE_CONNECTED | ERROR_NO_DATA
+            );
         if connected {
             let mut pending = Vec::new();
             let mut buf = [0u8; 1 << 16];
             loop {
                 let mut n = 0u32;
                 // SAFETY: the buffer is ours and the length is its size.
-                let ok = unsafe { ReadFile(server.0, buf.as_mut_ptr(), buf.len() as u32, &mut n, std::ptr::null_mut()) };
+                let ok = unsafe {
+                    ReadFile(
+                        server.0,
+                        buf.as_mut_ptr(),
+                        buf.len() as u32,
+                        &mut n,
+                        std::ptr::null_mut(),
+                    )
+                };
                 if ok == 0 || n == 0 {
                     break;
                 }
                 pending.extend_from_slice(&buf[..n as usize]);
                 while let Some(i) = pending.iter().position(|&b| b == b'\n') {
                     let line: Vec<u8> = pending.drain(..=i).collect();
-                    let Ok(r) = serde_json::from_slice::<Reply>(&line) else { continue };
+                    let Ok(r) = serde_json::from_slice::<Reply>(&line) else {
+                        continue;
+                    };
                     let e = match r {
                         Reply::Ready { pid } => Event::Ready { pid },
                         Reply::Print { id, text } => Event::Print { id, text },
                         Reply::Done { id, values, micros } => Event::Done { id, values, micros },
-                        Reply::Error { id, message, traceback, line, micros } => {
-                            Event::Error { id, message, traceback, line, micros }
-                        }
+                        Reply::Error {
+                            id,
+                            message,
+                            traceback,
+                            line,
+                            micros,
+                        } => Event::Error {
+                            id,
+                            message,
+                            traceback,
+                            line,
+                            micros,
+                        },
                         Reply::LoadFailed { code, message } => {
                             last_words = Some(if code != 0 {
                                 format!("couldn't load the module: {message} (error {code})")
@@ -211,8 +272,16 @@ pub fn start(
                             });
                             continue;
                         }
-                        Reply::Crashed { code, addr, module, access } => {
-                            last_words = Some(format!("it crashed: {}", crash_text(code, addr, module, access)));
+                        Reply::Crashed {
+                            code,
+                            addr,
+                            module,
+                            access,
+                        } => {
+                            last_words = Some(format!(
+                                "it crashed: {}",
+                                crash_text(code, addr, module, access)
+                            ));
                             continue;
                         }
                     };
@@ -252,7 +321,15 @@ pub fn start(
         }
         // SAFETY: a valid name; the handle is closed at once.
         unsafe {
-            let h = CreateFileW(wname.as_ptr(), GENERIC_WRITE, 0, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut());
+            let h = CreateFileW(
+                wname.as_ptr(),
+                GENERIC_WRITE,
+                0,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                0,
+                std::ptr::null_mut(),
+            );
             if h != INVALID_HANDLE_VALUE {
                 CloseHandle(h);
             }

@@ -341,10 +341,15 @@ impl App {
             })
             .collect();
         // After Hex, where the Call panel was.
-        let at = PanelId::ALL.iter().position(|&p| p == PanelId::Hex).map_or(view.len(), |i| i + 1);
+        let at = PanelId::ALL
+            .iter()
+            .position(|&p| p == PanelId::Hex)
+            .map_or(view.len(), |i| i + 1);
         view.insert(
             at,
-            Item::new("Call window", Cmd::CallWindow).key("alt+8").checked(self.call.open),
+            Item::new("Call window", Cmd::CallWindow)
+                .key("alt+8")
+                .checked(self.call.open),
         );
         view.push(Item::Separator);
         view.extend(Theme::ALL.iter().map(|&t| {
@@ -360,8 +365,7 @@ impl App {
             Item::new("Help line", Cmd::HelpLine)
                 .key("?")
                 .checked(self.s.help),
-            Item::new("Floats stay when minimised", Cmd::FloatsStay)
-                .checked(self.s.floats_stay),
+            Item::new("Floats stay when minimised", Cmd::FloatsStay).checked(self.s.floats_stay),
             Item::Separator,
             Item::new("Reset layout", Cmd::ResetLayout),
             Item::new("Maximize", Cmd::Fullscreen).key("f11"),
@@ -781,18 +785,31 @@ impl App {
         let path = self.config.path.clone();
         let error = self.config.error.clone();
         // The build of dlli that calls into modules of the other bitness.
-        let other: u16 = if crate::runner::own_machine() == 0x8664 { 0x014c } else { 0x8664 };
+        let other: u16 = if crate::runner::own_machine() == 0x8664 {
+            0x014c
+        } else {
+            0x8664
+        };
         let (other_helper, other_about) = match crate::runner::helper(other) {
             Ok(p) => (
-                p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-                if other == 0x014c { "calls 32-bit modules" } else { "calls 64-bit modules" },
+                p.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                if other == 0x014c {
+                    "calls 32-bit modules"
+                } else {
+                    "calls 64-bit modules"
+                },
             ),
             Err(_) => ("missing".to_owned(), "see build-helpers.ps1"),
         };
         // Windows API metadata: the one in use, and a newer one on NuGet.
         crate::sigs::winmd::check_for_update();
         let (winmd_value, winmd_about, winmd_update) = winmd_row();
-        if matches!(crate::sigs::winmd::download_state(), crate::sigs::winmd::Download::Running(..)) {
+        if matches!(
+            crate::sigs::winmd::download_state(),
+            crate::sigs::winmd::Download::Running(..)
+        ) {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
         let theme_step = |t: Theme, d: i32| {
@@ -869,12 +886,12 @@ impl App {
                             },
                             "a called function is stopped",
                         ),
-                        8 => (
-                            "Other-bit helper",
-                            other_helper.clone(),
-                            other_about,
+                        8 => ("Other-bit helper", other_helper.clone(), other_about),
+                        9 => (
+                            "Windows metadata",
+                            winmd_value.clone(),
+                            winmd_about.as_str(),
                         ),
-                        9 => ("Windows metadata", winmd_value.clone(), winmd_about.as_str()),
                         10 => (
                             "Recent files",
                             format!("{} kept", s.recent.len()),
@@ -890,14 +907,15 @@ impl App {
 
                 let row = state.selected;
                 let changed = lo.activated.or(lo.clicked).is_some() || (space && row != 0);
-                let step =
-                    if right || ((row == 0 || row == 7) && (space || lo.activated.or(lo.clicked).is_some())) {
-                        1
-                    } else if left {
-                        -1
-                    } else {
-                        0
-                    };
+                let step = if right
+                    || ((row == 0 || row == 7) && (space || lo.activated.or(lo.clicked).is_some()))
+                {
+                    1
+                } else if left {
+                    -1
+                } else {
+                    0
+                };
                 match row {
                     0 if step != 0 => run.push(Cmd::Theme(theme_step(s.theme, step))),
                     1 if changed => run.push(Cmd::Ligatures),
@@ -907,9 +925,14 @@ impl App {
                     5 if changed => run.push(Cmd::IsolatePreviews),
                     6 if changed => run.push(Cmd::FloatsStay),
                     7 if step != 0 => {
-                        let i = TIMEOUTS.iter().position(|&t| t == s.call_timeout).unwrap_or(1) as i32;
+                        let i = TIMEOUTS
+                            .iter()
+                            .position(|&t| t == s.call_timeout)
+                            .unwrap_or(1) as i32;
                         let n = TIMEOUTS.len() as i32;
-                        run.push(Cmd::CallTimeout(TIMEOUTS[(i + step).rem_euclid(n) as usize]));
+                        run.push(Cmd::CallTimeout(
+                            TIMEOUTS[(i + step).rem_euclid(n) as usize],
+                        ));
                     }
                     9 if changed => {
                         if let Some(v) = winmd_update.clone() {
@@ -1051,7 +1074,10 @@ fn winmd_row() -> (String, String, Option<String>) {
         (Download::Running(got, _), _) => format!("downloading {} KB", got / 1024),
         (Download::Failed(e), _) => format!("download failed: {e}"),
         (Download::Done, _) => "downloaded; used from now on".into(),
-        (Download::Idle, Some(v)) => format!("{} on NuGet: enter gets it", v.split('-').next().unwrap_or(v)),
+        (Download::Idle, Some(v)) => format!(
+            "{} on NuGet: enter gets it",
+            v.split('-').next().unwrap_or(v)
+        ),
         (Download::Idle, None) if from.is_empty() => "not built in".into(),
         (Download::Idle, None) => format!("{from}, newest known"),
     };
@@ -1209,7 +1235,14 @@ impl eframe::App for App {
             .as_ref()
             .map(|d| format!("{} — {}", d.file_name, d.machine_name()))
             .unwrap_or_default();
-        let tout = titlebar(ui, title_r, crate::win::main_window(), "dlli", &menus, &shown_title);
+        let tout = titlebar(
+            ui,
+            title_r,
+            crate::win::main_window(),
+            "dlli",
+            &menus,
+            &shown_title,
+        );
         if let Some(c) = tout.action {
             self.run(&ctx, c);
         }

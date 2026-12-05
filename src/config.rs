@@ -397,7 +397,8 @@ impl<'de> Deserialize<'de> for Known {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         use serde::de::IntoDeserializer;
         let name = String::deserialize(d)?;
-        let de: serde::de::value::StrDeserializer<'_, serde::de::value::Error> = name.as_str().into_deserializer();
+        let de: serde::de::value::StrDeserializer<'_, serde::de::value::Error> =
+            name.as_str().into_deserializer();
         Ok(Known(PanelId::deserialize(de).ok()))
     }
 }
@@ -550,7 +551,10 @@ height = 600
              [[layout.floating]]\npanel = \"log\"\nx = 2\ny = 2\ncols = 40\nrows = 10\n",
         )
         .unwrap();
-        assert_eq!(s.layout.center.panels, vec![PanelId::Overview, PanelId::Hex]);
+        assert_eq!(
+            s.layout.center.panels,
+            vec![PanelId::Overview, PanelId::Hex]
+        );
         assert_eq!(s.layout.floating.len(), 1);
         assert_eq!(s.layout.floating[0].panel, PanelId::Log);
     }
@@ -580,7 +584,9 @@ pub fn editor_command(cmd: &str, path: &Path, line: u32, col: u32) -> Option<Str
         return None;
     }
     let file = format!("\"{}\"", path.display());
-    let mut s = cmd.replace("{line}", &line.to_string()).replace("{col}", &col.to_string());
+    let mut s = cmd
+        .replace("{line}", &line.to_string())
+        .replace("{col}", &col.to_string());
     if s.contains("{file}") {
         s = s.replace("{file}", &file);
     } else {
@@ -599,7 +605,8 @@ pub fn open_in_editor(cmd: &str, path: &Path, line: u32, col: u32) -> Result<(),
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             // cmd reads the line as Windows does: quoting and all.
             let mut c = std::process::Command::new("cmd");
-            c.raw_arg(format!("/C {s}")).creation_flags(CREATE_NO_WINDOW);
+            c.raw_arg(format!("/C {s}"))
+                .creation_flags(CREATE_NO_WINDOW);
             c
         }
         #[cfg(not(windows))]
@@ -614,7 +621,9 @@ pub fn open_in_editor(cmd: &str, path: &Path, line: u32, col: u32) -> Result<(),
             c
         }
     };
-    c.spawn().map(drop).map_err(|e| format!("can't open {}: {e}", path.display()))
+    c.spawn()
+        .map(drop)
+        .map_err(|e| format!("can't open {}: {e}", path.display()))
 }
 
 #[cfg(test)]
@@ -628,7 +637,10 @@ mod editor_tests {
             editor_command("code -g {file}:{line}:{col}", p, 12, 3).as_deref(),
             Some(r#"code -g "C:\dlli\decls\SDL2.dll.h":12:3"#)
         );
-        assert_eq!(editor_command("notepad", p, 1, 1).as_deref(), Some(r#"notepad "C:\dlli\decls\SDL2.dll.h""#));
+        assert_eq!(
+            editor_command("notepad", p, 1, 1).as_deref(),
+            Some(r#"notepad "C:\dlli\decls\SDL2.dll.h""#)
+        );
         assert_eq!(editor_command("  ", p, 1, 1), None);
     }
 }

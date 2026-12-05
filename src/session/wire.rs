@@ -23,7 +23,11 @@ pub struct Hello {
 pub enum Request {
     /// Run a chunk of Lua. `name` is the file it came from (`SDL2.dll.lua`),
     /// for error messages.
-    Run { id: u64, name: String, chunk: String },
+    Run {
+        id: u64,
+        name: String,
+        chunk: String,
+    },
     /// Stop the run under way.
     Stop,
 }
@@ -37,9 +41,19 @@ pub enum Reply {
     /// `print(...)` from a script.
     Print { id: u64, text: String },
     /// A run ended; what it returned, as text.
-    Done { id: u64, values: Vec<String>, micros: u64 },
+    Done {
+        id: u64,
+        values: Vec<String>,
+        micros: u64,
+    },
     /// A run failed. `line` is where in the chunk, when known.
-    Error { id: u64, message: String, traceback: String, line: Option<u32>, micros: u64 },
+    Error {
+        id: u64,
+        message: String,
+        traceback: String,
+        line: Option<u32>,
+        micros: u64,
+    },
     /// An exception nobody caught; the process is going.
     Crashed {
         code: u32,

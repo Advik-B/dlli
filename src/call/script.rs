@@ -78,10 +78,12 @@ impl ScriptTab {
     fn new(ctx: &Context, doc: &PeDoc, db: &TypeDb) -> Result<Self, String> {
         let dir = lua::scripts_dir().ok_or("can't find dlli.exe's folder")?;
         // The server reads these as it starts.
-        lua::set_up(&dir, &luameta::stub(db, &doc.file_name)).map_err(|e| format!("can't write {}: {e}", dir.display()))?;
+        lua::set_up(&dir, &luameta::stub(db, &doc.file_name))
+            .map_err(|e| format!("can't write {}: {e}", dir.display()))?;
         let path = dir.join(format!("{}.lua", doc.file_name));
         if !path.exists() {
-            std::fs::write(&path, starter(doc)).map_err(|e| format!("can't write {}: {e}", path.display()))?;
+            std::fs::write(&path, starter(doc))
+                .map_err(|e| format!("can't write {}: {e}", path.display()))?;
         }
         let c = ctx.clone();
         let service = LuaService::start(&dir, move || c.request_repaint());
@@ -157,19 +159,33 @@ impl ScriptTab {
         }
         for e in events {
             match e {
-                Event::Ready { pid } => self.say(Out::Info, &format!("session started (process {pid})")),
+                Event::Ready { pid } => {
+                    self.say(Out::Info, &format!("session started (process {pid})"))
+                }
                 Event::Print { text, .. } => self.say(Out::Print, &text),
-                Event::Output { err, text } => self.say(if err { Out::Stderr } else { Out::Stdout }, &text),
+                Event::Output { err, text } => {
+                    self.say(if err { Out::Stderr } else { Out::Stdout }, &text)
+                }
                 Event::Done { id, values, micros } => {
                     if self.run.as_ref().is_some_and(|r| r.id != id) {
                         continue;
                     }
                     let took = took(micros);
-                    let line = if values.is_empty() { format!("done  {took}") } else { format!("→ {}  {took}", values.join(", ")) };
+                    let line = if values.is_empty() {
+                        format!("done  {took}")
+                    } else {
+                        format!("→ {}  {took}", values.join(", "))
+                    };
                     self.say(Out::Result, &line);
                     self.run = None;
                 }
-                Event::Error { id, message, traceback, line, micros } => {
+                Event::Error {
+                    id,
+                    message,
+                    traceback,
+                    line,
+                    micros,
+                } => {
                     if self.run.as_ref().is_some_and(|r| r.id != id) {
                         continue;
                     }
@@ -177,11 +193,18 @@ impl ScriptTab {
                     // dlli's own frames (the runtime's xpcall) say nothing useful.
                     let trace: Vec<&str> = traceback
                         .lines()
-                        .filter(|l| !l.contains("dlli/runtime.lua") && !l.contains("in function 'xpcall'"))
+                        .filter(|l| {
+                            !l.contains("dlli/runtime.lua") && !l.contains("in function 'xpcall'")
+                        })
                         .collect();
                     if trace.len() > 1 {
-                        self.say(Out::Trace, &trace.join("
-"));
+                        self.say(
+                            Out::Trace,
+                            &trace.join(
+                                "
+",
+                            ),
+                        );
                     }
                     if let (Some(l), Some(r)) = (line, &self.run) {
                         let at = r.offset + l.saturating_sub(1);
@@ -198,12 +221,22 @@ impl ScriptTab {
             }
         }
         // Stop wasn't heard: native code. End the session.
-        if self.run.as_ref().and_then(|r| r.stop_at).is_some_and(|t| t.elapsed() > STOP_GRACE) {
+        if self
+            .run
+            .as_ref()
+            .and_then(|r| r.stop_at)
+            .is_some_and(|t| t.elapsed() > STOP_GRACE)
+        {
             self.end_session("the script didn't stop within 2 s (stuck in native code?)");
         }
     }
 
-    fn run(&mut self, ctx: &Context, doc: &PeDoc, confirmed: &mut std::collections::HashSet<PathBuf>) {
+    fn run(
+        &mut self,
+        ctx: &Context,
+        doc: &PeDoc,
+        confirmed: &mut std::collections::HashSet<PathBuf>,
+    ) {
         if self.run.is_some() {
             return;
         }
@@ -224,7 +257,13 @@ impl ScriptTab {
                 Err(e) => return self.say(Out::Error, &e),
             };
             let c = ctx.clone();
-            match Session::start(helper, doc.path.clone(), self.cdef.clone(), self.consts.clone(), move || c.request_repaint()) {
+            match Session::start(
+                helper,
+                doc.path.clone(),
+                self.cdef.clone(),
+                self.consts.clone(),
+                move || c.request_repaint(),
+            ) {
                 Ok(s) => self.session = Some(s),
                 Err(e) => return self.say(Out::Error, &format!("the session didn't start: {e}")),
             }
@@ -238,13 +277,27 @@ impl ScriptTab {
             }
             None => (self.editor.text().to_owned(), 0),
         };
-        let name = self.editor.path().file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = self
+            .editor
+            .path()
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
         self.editor.clear_mark();
-        let what = if offset > 0 || chunk.len() < self.editor.text().len() { "the selection" } else { name.as_str() };
+        let what = if offset > 0 || chunk.len() < self.editor.text().len() {
+            "the selection"
+        } else {
+            name.as_str()
+        };
         self.say(Out::Info, &format!("── running {what}"));
         let Some(s) = &mut self.session else { return };
         let id = s.run(&name, &chunk);
-        self.run = Some(RunNow { id, offset, started: Instant::now(), stop_at: None });
+        self.run = Some(RunNow {
+            id,
+            offset,
+            started: Instant::now(),
+            stop_at: None,
+        });
     }
 
     fn stop(&mut self) {
@@ -274,7 +327,11 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
     let x0 = rect.min.x + CW;
     let cols = ((rect.width() / CW) as usize).saturating_sub(2);
     let Some(doc) = doc else {
-        term.text_center(rect, "Open a DLL in dlli to script it.", Ink::new(p.fg_muted));
+        term.text_center(
+            rect,
+            "Open a DLL in dlli to script it.",
+            Ink::new(p.fg_muted),
+        );
         return Vec::new();
     };
     let Some(db) = v.sources.as_ref().map(|(_, s)| s.db.clone()) else {
@@ -293,7 +350,9 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
     let editor_cmd = v.editor_cmd.clone();
     let add = v.to_script.take();
     let confirmed = &mut v.confirmed;
-    let Some(s) = &mut v.script else { return Vec::new() };
+    let Some(s) = &mut v.script else {
+        return Vec::new();
+    };
     s.follow(doc, &db);
     s.poll();
     if let Some(line) = add {
@@ -316,8 +375,15 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
     let mut restart = restart_key;
     let mut x;
     if s.confirm {
-        let msg = format!("This runs {}'s own code (DllMain, then your script) in a new process.", doc.file_name);
-        let w = term.text(Pos2::new(x0, y), &truncate(&msg, cols.saturating_sub(36)), Ink::new(p.warning));
+        let msg = format!(
+            "This runs {}'s own code (DllMain, then your script) in a new process.",
+            doc.file_name
+        );
+        let w = term.text(
+            Pos2::new(x0, y),
+            &truncate(&msg, cols.saturating_sub(36)),
+            Ink::new(p.warning),
+        );
         let yes = button(ui, Pos2::new(w + CW, y), "Run it", true);
         let no = button(ui, yes.rect.max + Vec2::new(CW, -CH), "Cancel", false);
         run |= yes.clicked();
@@ -328,26 +394,52 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
     } else {
         let main = if s.run.is_some() {
             let b = button(ui, Pos2::new(x0, y), "Stop", false);
-            tooltip(&ctx, &b, "ctrl+. — ends the session if the script doesn't stop in 2 s");
+            tooltip(
+                &ctx,
+                &b,
+                "ctrl+. — ends the session if the script doesn't stop in 2 s",
+            );
             stop |= b.clicked();
             b
         } else {
             let b = button(ui, Pos2::new(x0, y), "Run", true);
-            tooltip(&ctx, &b, "ctrl+enter — runs the selection, or the whole script");
+            tooltip(
+                &ctx,
+                &b,
+                "ctrl+enter — runs the selection, or the whole script",
+            );
             run |= b.clicked();
             b
         };
         let r = button(ui, main.rect.max + Vec2::new(CW, -CH), "Restart", false);
-        tooltip(&ctx, &r, "ctrl+shift+r — a new session: state and declarations start over");
+        tooltip(
+            &ctx,
+            &r,
+            "ctrl+shift+r — a new session: state and declarations start over",
+        );
         restart |= r.clicked();
         x = r.rect.max.x + 2.0 * CW;
         let (note, ink) = match (&s.session, &s.run) {
             (_, Some(r)) => {
-                let what = if r.stop_at.is_some() { "stopping" } else { "running" };
+                let what = if r.stop_at.is_some() {
+                    "stopping"
+                } else {
+                    "running"
+                };
                 ctx.request_repaint_after(Duration::from_millis(100));
-                (format!("{} {what} {:.1} s", spinner(&ctx), r.started.elapsed().as_secs_f32()), Ink::new(p.info))
+                (
+                    format!(
+                        "{} {what} {:.1} s",
+                        spinner(&ctx),
+                        r.started.elapsed().as_secs_f32()
+                    ),
+                    Ink::new(p.info),
+                )
             }
-            (Some(se), None) if se.cdef != s.cdef => ("declarations changed: Restart to use them".into(), Ink::new(p.warning)),
+            (Some(se), None) if se.cdef != s.cdef => (
+                "declarations changed: Restart to use them".into(),
+                Ink::new(p.warning),
+            ),
             (Some(_), None) => ("● session live".into(), Ink::new(p.success)),
             (None, None) => ("no session yet".into(), Ink::new(p.fg_faint)),
         };
@@ -360,15 +452,24 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
     if let Some(st) = status {
         let room = ((rect.max.x - x) / CW) as usize;
         if room > 14 {
-            term.text(Pos2::new(x + 2.0 * CW, y), &truncate(&st, room - 14), Ink::new(p.fg_muted));
+            term.text(
+                Pos2::new(x + 2.0 * CW, y),
+                &truncate(&st, room - 14),
+                Ink::new(p.fg_muted),
+            );
         }
     }
     let ext = button(ui, Pos2::new(rect.max.x - 10.0 * CW, y), "open ↗", false);
-    tooltip(&ctx, &ext, "open the script in your editor (the `editor` setting in dlli.toml)");
+    tooltip(
+        &ctx,
+        &ext,
+        "open the script in your editor (the `editor` setting in dlli.toml)",
+    );
     if ext.clicked() {
         let _ = s.editor.save();
         let line = s.editor.text().lines().count() as u32;
-        if let Err(e) = crate::config::open_in_editor(&editor_cmd, s.editor.path(), line.max(1), 1) {
+        if let Err(e) = crate::config::open_in_editor(&editor_cmd, s.editor.path(), line.max(1), 1)
+        {
             s.say(Out::Error, &e);
         }
     }
@@ -376,26 +477,43 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
     // The editor above, the output below.
     let out_rows = ((rect.height() / CH) * 0.32).clamp(5.0, 16.0).floor();
     let split = rect.max.y - out_rows * CH;
-    let body = Rect::from_min_max(Pos2::new(rect.min.x, y + 2.0 * CH), Pos2::new(rect.max.x, split - CH));
+    let body = Rect::from_min_max(
+        Pos2::new(rect.min.x, y + 2.0 * CH),
+        Pos2::new(rect.max.x, split - CH),
+    );
     let eo = s.editor.show(ui, body);
     if let Some(t) = eo.open {
         // Into the stubs: those are dlli's, shown in the outside editor.
-        if let Err(e) = crate::config::open_in_editor(&editor_cmd, &t.path, t.pos.line + 1, t.pos.col + 1) {
+        if let Err(e) =
+            crate::config::open_in_editor(&editor_cmd, &t.path, t.pos.line + 1, t.pos.col + 1)
+        {
             s.say(Out::Error, &e);
         }
     }
 
     // --- output -----------------------------------------------------------------
     let sep = split - CH;
-    term.hline(rect.min.x, rect.max.x, sep, egui::Stroke::new(1.0, p.border));
+    term.hline(
+        rect.min.x,
+        rect.max.x,
+        sep,
+        egui::Stroke::new(1.0, p.border),
+    );
     let label_r = Rect::from_min_size(Pos2::new(x0, sep), Vec2::new(8.0 * CW, CH));
     term.fill(label_r, p.bg);
     term.text(Pos2::new(x0 + CW, sep), "output", Ink::new(p.fg_muted));
     if !s.out.is_empty() {
-        let cr = Rect::from_min_size(Pos2::new(rect.max.x - 8.0 * CW, sep), Vec2::new(7.0 * CW, CH));
+        let cr = Rect::from_min_size(
+            Pos2::new(rect.max.x - 8.0 * CW, sep),
+            Vec2::new(7.0 * CW, CH),
+        );
         let resp = ui.interact(cr, ui.scope_id().with("script-clear"), Sense::click());
         term.fill(cr, p.bg);
-        term.text(cr.min + Vec2::new(CW, 0.0), "clear", Ink::new(if resp.hovered() { p.error } else { p.fg_muted }));
+        term.text(
+            cr.min + Vec2::new(CW, 0.0),
+            "clear",
+            Ink::new(if resp.hovered() { p.error } else { p.fg_muted }),
+        );
         if resp.clicked() {
             s.out.clear();
         }
@@ -403,7 +521,11 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
     let out_r = Rect::from_min_max(Pos2::new(rect.min.x, split), rect.max);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(out_r).id_salt("script-out"));
     if s.out.is_empty() {
-        term.text(Pos2::new(x0, split), "What runs print and return shows here.", Ink::new(p.fg_faint));
+        term.text(
+            Pos2::new(x0, split),
+            "What runs print and return shows here.",
+            Ink::new(p.fg_faint),
+        );
     } else {
         let n = s.out.len();
         egui::ScrollArea::vertical()
@@ -413,7 +535,8 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
             .show_rows(&mut child, CH, n, |ui, range| {
                 let t = Term::new(ui.painter().clone());
                 for i in range {
-                    let (r, _) = ui.allocate_exact_size(Vec2::new(out_r.width(), CH), Sense::hover());
+                    let (r, _) =
+                        ui.allocate_exact_size(Vec2::new(out_r.width(), CH), Sense::hover());
                     let (kind, text) = &s.out[i];
                     let ink = match kind {
                         Out::Info => Ink::new(p.fg_faint),
@@ -441,14 +564,20 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
         s.run(&ctx, doc, confirmed);
     }
     if eo.saved {
-        v.log.push((Level::Info, format!("saved {}", s.editor.path().display())));
+        v.log
+            .push((Level::Info, format!("saved {}", s.editor.path().display())));
     }
 
     let mut hints: Hints = vec![("ctrl+enter", "run")];
     if s.run.is_some() {
         hints.push(("ctrl+.", "stop"));
     }
-    hints.extend([("ctrl+shift+r", "restart"), ("ctrl+space", "complete"), ("F12", "definition"), ("ctrl+s", "save")]);
+    hints.extend([
+        ("ctrl+shift+r", "restart"),
+        ("ctrl+space", "complete"),
+        ("F12", "definition"),
+        ("ctrl+s", "save"),
+    ]);
     hints
 }
 
@@ -477,12 +606,19 @@ fn lua_value(db: &TypeDb, ty: &Type, v: &Value) -> String {
         (Value::Int(i), _) => i.to_string(),
         (Value::Float(f), _) => {
             let s = f.to_string();
-            if s.contains(['.', 'e', 'n', 'i']) { s } else { format!("{s}.0") }
+            if s.contains(['.', 'e', 'n', 'i']) {
+                s
+            } else {
+                format!("{s}.0")
+            }
         }
         (Value::Ptr(Pointer::Null), _) => "nil".into(),
         (Value::Ptr(Pointer::Addr(a)), _) => format!("ffi.cast('void*', 0x{a:X})"),
         (Value::Ptr(Pointer::Str(s)), Type::Ptr(to)) if db.size_of(to) == 2 => {
-            format!("nil --[[ L{} : wide strings need ffi.new('wchar_t[?]', …) ]]", lua_string(s))
+            format!(
+                "nil --[[ L{} : wide strings need ffi.new('wchar_t[?]', …) ]]",
+                lua_string(s)
+            )
         }
         (Value::Ptr(Pointer::Str(s)), _) => lua_string(s),
         (Value::Ptr(Pointer::Buf(n)), Type::Ptr(to)) => format!("ffi.new('{}[{n}]')", spell(to)),
@@ -504,7 +640,12 @@ mod tests {
     #[test]
     fn form_calls_as_lua() {
         let mut db = TypeDb::with_prelude(8);
-        crate::ctype::cparse::parse(&mut db, "typedef struct P { int x, y; } P;", crate::ctype::cparse::Mode::C).unwrap();
+        crate::ctype::cparse::parse(
+            &mut db,
+            "typedef struct P { int x, y; } P;",
+            crate::ctype::cparse::Mode::C,
+        )
+        .unwrap();
         let int = Type::int(4, true);
         let pc = Type::Ptr(Box::new(Type::int(1, true)));
         let pw = Type::Ptr(Box::new(Type::int(2, false)));

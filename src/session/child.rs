@@ -97,13 +97,21 @@ fn stopped() -> mlua::Result<()> {
 /// The line in `name` an error message points at: `SDL2.dll.lua:12: ...`.
 pub fn error_line(message: &str, name: &str) -> Option<u32> {
     let at = message.find(&format!("{name}:"))? + name.len() + 1;
-    let digits: String = message[at..].chars().take_while(char::is_ascii_digit).collect();
+    let digits: String = message[at..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
     digits.parse().ok()
 }
 
 fn set_up(lua: &Lua, hello: &Hello) -> mlua::Result<()> {
     let g = lua.globals();
-    g.set("__dlli_module", crate::pe::deps::native(&hello.module).to_string_lossy().into_owned())?;
+    g.set(
+        "__dlli_module",
+        crate::pe::deps::native(&hello.module)
+            .to_string_lossy()
+            .into_owned(),
+    )?;
     g.set("__dlli_cdef", hello.cdef.as_str())?;
     let consts = lua.create_table()?;
     for (n, v) in &hello.consts {
@@ -113,7 +121,10 @@ fn set_up(lua: &Lua, hello: &Hello) -> mlua::Result<()> {
     g.set(
         "__dlli_print",
         lua.create_function(|_, text: String| {
-            send(&Reply::Print { id: RUN.load(Ordering::SeqCst) as u64, text });
+            send(&Reply::Print {
+                id: RUN.load(Ordering::SeqCst) as u64,
+                text,
+            });
             Ok(())
         })?,
     )?;
@@ -142,7 +153,9 @@ fn set_up(lua: &Lua, hello: &Hello) -> mlua::Result<()> {
             }
         })?,
     )?;
-    lua.load(include_str!("runtime.lua")).set_name("@dlli/runtime.lua").exec()?;
+    lua.load(include_str!("runtime.lua"))
+        .set_name("@dlli/runtime.lua")
+        .exec()?;
     // Loops that never call into dlli still look at Stop now and then.
     lua.set_hook(HookTriggers::new().every_nth_instruction(10_000), |_, _| {
         stopped()?;
@@ -177,10 +190,17 @@ fn run(lua: &Lua, id: u64, name: &str, chunk: &str) -> Reply {
     match runner.call::<(bool, Value, Value)>(f) {
         Ok((true, values, _)) => {
             let values = match values {
-                Value::Table(t) => t.sequence_values::<String>().filter_map(Result::ok).collect(),
+                Value::Table(t) => t
+                    .sequence_values::<String>()
+                    .filter_map(Result::ok)
+                    .collect(),
                 _ => Vec::new(),
             };
-            Reply::Done { id, values, micros: micros() }
+            Reply::Done {
+                id,
+                values,
+                micros: micros(),
+            }
         }
         Ok((false, message, traceback)) => {
             let text = |v: Value| v.to_string().unwrap_or_default();
@@ -204,19 +224,32 @@ pub fn child_main() -> i32 {
     if std::io::stdin().read_line(&mut first).is_err() {
         return 2;
     }
-    let Ok(hello) = serde_json::from_str::<Hello>(&first) else { return 2 };
+    let Ok(hello) = serde_json::from_str::<Hello>(&first) else {
+        return 2;
+    };
 
     let pipe = wide(OsStr::new(&hello.pipe));
     // SAFETY: plain Win32 calls with valid pointers.
     let h = unsafe {
-        CreateFileW(pipe.as_ptr(), GENERIC_WRITE, 0, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut())
+        CreateFileW(
+            pipe.as_ptr(),
+            GENERIC_WRITE,
+            0,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            0,
+            std::ptr::null_mut(),
+        )
     };
     if h == INVALID_HANDLE_VALUE {
         return 3;
     }
     PIPE.store(h as isize, Ordering::SeqCst);
     std::panic::set_hook(Box::new(|info| {
-        send(&Reply::LoadFailed { code: 0, message: format!("dlli's helper failed: {info}") });
+        send(&Reply::LoadFailed {
+            code: 0,
+            message: format!("dlli's helper failed: {info}"),
+        });
     }));
     // SAFETY: process-wide settings for a process that is ours.
     unsafe {
@@ -233,22 +266,37 @@ pub fn child_main() -> i32 {
     }
     let path = wide(native.as_os_str());
     // SAFETY: a valid wide string. This runs the module's DllMain.
-    let module = unsafe { LoadLibraryExW(path.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
+    let module = unsafe {
+        LoadLibraryExW(
+            path.as_ptr(),
+            std::ptr::null_mut(),
+            LOAD_WITH_ALTERED_SEARCH_PATH,
+        )
+    };
     if module.is_null() {
         let code = unsafe { GetLastError() };
-        send(&Reply::LoadFailed { code, message: crate::runner::error_text(code) });
+        send(&Reply::LoadFailed {
+            code,
+            message: crate::runner::error_text(code),
+        });
         return 1;
     }
 
     let lua = match super::new_lua() {
         Ok(l) => l,
         Err(e) => {
-            send(&Reply::LoadFailed { code: 0, message: e.to_string() });
+            send(&Reply::LoadFailed {
+                code: 0,
+                message: e.to_string(),
+            });
             return 1;
         }
     };
     if let Err(e) = set_up(&lua, &hello) {
-        send(&Reply::LoadFailed { code: 0, message: format!("dlli's script runtime: {e}") });
+        send(&Reply::LoadFailed {
+            code: 0,
+            message: format!("dlli's script runtime: {e}"),
+        });
         return 1;
     }
 
@@ -276,7 +324,9 @@ pub fn child_main() -> i32 {
         unsafe { SetEvent(wake as HANDLE) };
     });
 
-    send(&Reply::Ready { pid: std::process::id() });
+    send(&Reply::Ready {
+        pid: std::process::id(),
+    });
     loop {
         match rx.try_recv() {
             Ok(Request::Run { id, name, chunk }) => send(&run(&lua, id, &name, &chunk)),
@@ -301,8 +351,18 @@ unsafe extern "system" fn crashed(info: *const EXCEPTION_POINTERS) -> i32 {
         let code = rec.ExceptionCode as u32;
         let addr = rec.ExceptionAddress as u64;
         let access = ((code == 0xC000_0005 || code == 0xC000_0006) && rec.NumberParameters >= 2)
-            .then(|| (rec.ExceptionInformation[0] as u64, rec.ExceptionInformation[1] as u64));
-        send(&Reply::Crashed { code, addr, module: crate::runner::child::module_of(addr), access });
+            .then(|| {
+                (
+                    rec.ExceptionInformation[0] as u64,
+                    rec.ExceptionInformation[1] as u64,
+                )
+            });
+        send(&Reply::Crashed {
+            code,
+            addr,
+            module: crate::runner::child::module_of(addr),
+            access,
+        });
         TerminateProcess(GetCurrentProcess(), code);
     }
     1

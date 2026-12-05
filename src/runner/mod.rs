@@ -162,8 +162,8 @@ pub fn error_text(code: u32) -> String {
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::Diagnostics::Debug::{
-            FORMAT_MESSAGE_FROM_HMODULE, FORMAT_MESSAGE_FROM_SYSTEM,
-            FORMAT_MESSAGE_IGNORE_INSERTS, FormatMessageW,
+            FORMAT_MESSAGE_FROM_HMODULE, FORMAT_MESSAGE_FROM_SYSTEM, FORMAT_MESSAGE_IGNORE_INSERTS,
+            FormatMessageW,
         };
         use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
         let mut buf = [0u16; 512];
@@ -219,7 +219,13 @@ mod tests {
         PathBuf::from(r"C:\Windows\System32").join(dll)
     }
 
-    fn call(dll: &str, export: &str, blocks: Vec<Vec<u8>>, slots: Vec<Slot>, timeout: u64) -> Outcome {
+    fn call(
+        dll: &str,
+        export: &str,
+        blocks: Vec<Vec<u8>>,
+        slots: Vec<Slot>,
+        timeout: u64,
+    ) -> Outcome {
         let req = Request {
             module: sys(dll),
             export: Export::Name(export.into()),
@@ -235,11 +241,7 @@ mod tests {
                 follows: vec![],
             },
         };
-        let run = start(
-            test_helper(),
-            req,
-            Duration::from_millis(timeout),
-        );
+        let run = start(test_helper(), req, Duration::from_millis(timeout));
         loop {
             match run.rx.recv().unwrap() {
                 Event::Loaded => {}
@@ -262,7 +264,13 @@ mod tests {
 
     #[test]
     fn calls_with_numbers() {
-        let o = call("kernel32.dll", "MulDiv", vec![], vec![Slot::Word(10), Slot::Word(3), Slot::Word(2)], 10_000);
+        let o = call(
+            "kernel32.dll",
+            "MulDiv",
+            vec![],
+            vec![Slot::Word(10), Slot::Word(3), Slot::Word(2)],
+            10_000,
+        );
         assert_eq!(done(&o).0.ret as i32, 15);
     }
 
@@ -282,7 +290,10 @@ mod tests {
 
     #[test]
     fn passes_strings_and_reports_last_error() {
-        let hello: Vec<u8> = "hello\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let hello: Vec<u8> = "hello\0"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
         let o = call(
             "kernel32.dll",
             "lstrlenW",
@@ -345,7 +356,13 @@ mod tests {
 
     #[test]
     fn hangs_time_out() {
-        let o = call("kernel32.dll", "Sleep", vec![], vec![Slot::Word(20_000)], 500);
+        let o = call(
+            "kernel32.dll",
+            "Sleep",
+            vec![],
+            vec![Slot::Word(20_000)],
+            500,
+        );
         assert_eq!(o.end, End::TimedOut(Duration::from_millis(500)));
         assert!(o.wall < Duration::from_secs(5));
     }
@@ -354,13 +371,27 @@ mod tests {
     fn missing_exports_and_modules() {
         let o = call("kernel32.dll", "NoSuchFunction", vec![], vec![], 10_000);
         assert!(
-            matches!(&o.end, End::Reply(Reply::Failed { stage: Stage::Lookup, code: 127, .. })),
+            matches!(
+                &o.end,
+                End::Reply(Reply::Failed {
+                    stage: Stage::Lookup,
+                    code: 127,
+                    ..
+                })
+            ),
             "{:?}",
             o.end
         );
         let o = call("no-such-module.dll", "x", vec![], vec![], 10_000);
         assert!(
-            matches!(&o.end, End::Reply(Reply::Failed { stage: Stage::Load, code: 126, .. })),
+            matches!(
+                &o.end,
+                End::Reply(Reply::Failed {
+                    stage: Stage::Load,
+                    code: 126,
+                    ..
+                })
+            ),
             "{:?}",
             o.end
         );
@@ -377,7 +408,10 @@ mod tests {
             10_000,
         );
         done(&o);
-        assert_eq!(String::from_utf8_lossy(&o.stdout).trim_end(), "printed by msvcrt");
+        assert_eq!(
+            String::from_utf8_lossy(&o.stdout).trim_end(),
+            "printed by msvcrt"
+        );
     }
 
     #[test]
@@ -415,7 +449,14 @@ mod tests {
                 break o;
             }
         };
-        let End::Reply(Reply::Done { regs, addrs, blocks, follows, .. }) = &o.end else {
+        let End::Reply(Reply::Done {
+            regs,
+            addrs,
+            blocks,
+            follows,
+            ..
+        }) = &o.end
+        else {
             panic!("{:?}", o.end)
         };
         let d = decode(
@@ -423,13 +464,28 @@ mod tests {
             &sig,
             &args,
             &enc,
-            decode::Reply { regs, addrs, blocks, follows },
+            decode::Reply {
+                regs,
+                addrs,
+                blocks,
+                follows,
+            },
         );
         let name = std::env::var("COMPUTERNAME").unwrap();
         assert_eq!(d.ret.value, "TRUE (1)");
-        assert!(d.params[0].value.ends_with(&format!("→ \"{name}\"")), "{}", d.params[0].value);
+        assert!(
+            d.params[0].value.ends_with(&format!("→ \"{name}\"")),
+            "{}",
+            d.params[0].value
+        );
         assert!(d.params[0].changed);
-        assert!(d.params[1].value.ends_with(&format!("→ {}", name.encode_utf16().count())), "{}", d.params[1].value);
+        assert!(
+            d.params[1]
+                .value
+                .ends_with(&format!("→ {}", name.encode_utf16().count())),
+            "{}",
+            d.params[1].value
+        );
     }
 }
 
@@ -486,16 +542,31 @@ mod tests32 {
         let two = 2.0f64.to_bits();
         let ten = 10.0f64.to_bits();
         let w = |v: u64| Slot::Word(v & 0xFFFF_FFFF);
-        let o = call("msvcrt.dll", "pow", vec![w(two), w(two >> 32), w(ten), w(ten >> 32)], true);
+        let o = call(
+            "msvcrt.dll",
+            "pow",
+            vec![w(two), w(two >> 32), w(ten), w(ten >> 32)],
+            true,
+        );
         assert_eq!(f64::from_bits(regs(&o).float), 1024.0);
     }
 
     #[test]
     fn crashes_are_located() {
         let w = Slot::Word;
-        let o = call("ntdll.dll", "RtlFillMemory", vec![w(0x10), w(4), w(0)], false);
+        let o = call(
+            "ntdll.dll",
+            "RtlFillMemory",
+            vec![w(0x10), w(4), w(0)],
+            false,
+        );
         match o.end {
-            End::Reply(Reply::Crashed { code, module, access, .. }) => {
+            End::Reply(Reply::Crashed {
+                code,
+                module,
+                access,
+                ..
+            }) => {
                 assert_eq!(code, 0xC000_0005);
                 assert_eq!(module.unwrap().0.to_lowercase(), "ntdll.dll");
                 assert_eq!(access, Some((1, 0x10)));
@@ -528,14 +599,22 @@ mod tests_any {
     #[test]
     fn variadic_extras() {
         let mut db = TypeDb::with_prelude(size_of::<usize>() as u32);
-        parse(&mut db, "int __cdecl sprintf(char* buf, const char* fmt, ...);", Mode::C).unwrap();
+        parse(
+            &mut db,
+            "int __cdecl sprintf(char* buf, const char* fmt, ...);",
+            Mode::C,
+        )
+        .unwrap();
         let sig = db.funcs["sprintf"].clone();
         let mut ty = |s: &str| promote(&parse_type(&mut db, s, Mode::C).unwrap());
         let (float, short, string) = (ty("float"), ty("short"), ty("const char*"));
         assert_eq!(float, Type::Double);
         let args: Vec<(Type, Value)> = vec![
             (sig.params[0].ty.clone(), Value::Ptr(Pointer::Buf(64))),
-            (sig.params[1].ty.clone(), Value::Ptr(Pointer::Str("%.2f %d %s".into()))),
+            (
+                sig.params[1].ty.clone(),
+                Value::Ptr(Pointer::Str("%.2f %d %s".into())),
+            ),
             (float, Value::Float(1.5)),
             (short, Value::Int(-42)),
             (string, Value::Ptr(Pointer::Str("hi".into()))),
@@ -553,11 +632,33 @@ mod tests_any {
                 break o;
             }
         };
-        let End::Reply(Reply::Done { regs, addrs, blocks, follows, .. }) = &o.end else {
+        let End::Reply(Reply::Done {
+            regs,
+            addrs,
+            blocks,
+            follows,
+            ..
+        }) = &o.end
+        else {
             panic!("{:?}", o.end)
         };
-        let d = decode(&db, &sig, &args, &enc, decode::Reply { regs, addrs, blocks, follows });
-        assert!(d.params[0].value.ends_with("→ \"1.50 -42 hi\""), "{}", d.params[0].value);
+        let d = decode(
+            &db,
+            &sig,
+            &args,
+            &enc,
+            decode::Reply {
+                regs,
+                addrs,
+                blocks,
+                follows,
+            },
+        );
+        assert!(
+            d.params[0].value.ends_with("→ \"1.50 -42 hi\""),
+            "{}",
+            d.params[0].value
+        );
         assert_eq!(d.ret.value, "11");
         assert_eq!(d.params[4].name, "arg5");
     }

@@ -19,12 +19,17 @@ const KEYWORDS: &[&str] = &[
 
 fn ident(s: &str) -> bool {
     let mut c = s.chars();
-    c.next().is_some_and(|c| c == '_' || c.is_ascii_alphabetic())
+    c.next()
+        .is_some_and(|c| c == '_' || c.is_ascii_alphabetic())
         && c.all(|c| c == '_' || c.is_ascii_alphanumeric())
 }
 
 fn lua_name(s: &str) -> String {
-    if KEYWORDS.contains(&s) { format!("{s}_") } else { s.to_owned() }
+    if KEYWORDS.contains(&s) {
+        format!("{s}_")
+    } else {
+        s.to_owned()
+    }
 }
 
 /// `--- text` for each line.
@@ -52,14 +57,24 @@ impl M<'_> {
             Type::Void => "nil".into(),
             Type::Bool => "boolean".into(),
             Type::Int { bytes: 8, .. } => {
-                if arg { "integer|ffi.cdata*".into() } else { "ffi.cdata*".into() }
+                if arg {
+                    "integer|ffi.cdata*".into()
+                } else {
+                    "ffi.cdata*".into()
+                }
             }
             Type::Int { .. } | Type::Enum(_) | Type::Char8 | Type::Char16 => "integer".into(),
             Type::Float | Type::Double => "number".into(),
             Type::Ptr(to) => {
                 let class = match to.bare() {
                     Type::Char8 | Type::Char16 if arg => return "string|ffi.cdata*|nil".into(),
-                    Type::Fn(_) => return if arg { "function|ffi.cdata*|nil".into() } else { "ffi.cdata*".into() },
+                    Type::Fn(_) => {
+                        return if arg {
+                            "function|ffi.cdata*|nil".into()
+                        } else {
+                            "ffi.cdata*".into()
+                        };
+                    }
                     Type::Record(i) => self.classes.get(i).cloned(),
                     _ => None,
                 };
@@ -70,14 +85,23 @@ impl M<'_> {
                     (None, false) => "ffi.cdata*".into(),
                 }
             }
-            Type::Record(i) => self.classes.get(i).cloned().unwrap_or_else(|| "ffi.cdata*".into()),
+            Type::Record(i) => self
+                .classes
+                .get(i)
+                .cloned()
+                .unwrap_or_else(|| "ffi.cdata*".into()),
             Type::Fn(_) => "function|ffi.cdata*".into(),
             _ => "ffi.cdata*".into(),
         }
     }
 
     fn function(&self, out: &mut String, s: &Sig) {
-        let doc = self.db.docs.get(&s.name).map(|d| doxy::split(d)).unwrap_or_default();
+        let doc = self
+            .db
+            .docs
+            .get(&s.name)
+            .map(|d| doxy::split(d))
+            .unwrap_or_default();
         if !doc.text.is_empty() {
             comment(out, &doc.text);
             out.push_str("---\n");
@@ -94,7 +118,16 @@ impl M<'_> {
             };
             let what = p.name.as_deref().and_then(|n| doc.param(n)).unwrap_or("");
             let c = self.db.spell(&p.ty, "");
-            let _ = writeln!(out, "---@param {name} {} `{c}`{}", self.lua(&p.ty, true), if what.is_empty() { String::new() } else { format!(" {what}") });
+            let _ = writeln!(
+                out,
+                "---@param {name} {} `{c}`{}",
+                self.lua(&p.ty, true),
+                if what.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {what}")
+                }
+            );
             names.push(name);
         }
         if s.variadic {
@@ -107,7 +140,10 @@ impl M<'_> {
                 "---@return {} # `{}`{}",
                 self.lua(&s.ret, false),
                 self.db.spell(&s.ret, ""),
-                doc.returns.as_deref().map(|r| format!(" {r}")).unwrap_or_default()
+                doc.returns
+                    .as_deref()
+                    .map(|r| format!(" {r}"))
+                    .unwrap_or_default()
             );
         }
         let _ = writeln!(out, "function lib.{}({}) end\n", s.name, names.join(", "));
@@ -115,9 +151,17 @@ impl M<'_> {
 
     fn record(&self, out: &mut String, i: usize, class: &str) {
         let r = &self.db.records[i];
-        let kw = if r.kind == RecordKind::Struct { "struct" } else { "union" };
+        let kw = if r.kind == RecordKind::Struct {
+            "struct"
+        } else {
+            "union"
+        };
         let tag = r.name.as_ref().map(|n| format!("{kw} {n}"));
-        let doc = self.db.docs.get(class).or_else(|| tag.as_ref().and_then(|t| self.db.docs.get(t)));
+        let doc = self
+            .db
+            .docs
+            .get(class)
+            .or_else(|| tag.as_ref().and_then(|t| self.db.docs.get(t)));
         if let Some(d) = doc {
             comment(out, &doxy::split(d).markdown());
         }
@@ -133,7 +177,11 @@ impl M<'_> {
             match (&f.name, f.ty.bare()) {
                 (None, Type::Record(j)) => self.fields(out, *j),
                 (Some(n), _) if ident(n) => {
-                    let doc = self.db.field_docs.get(&(i, n.clone())).map(|d| d.replace('\n', " "));
+                    let doc = self
+                        .db
+                        .field_docs
+                        .get(&(i, n.clone()))
+                        .map(|d| d.replace('\n', " "));
                     let _ = writeln!(
                         out,
                         "---@field {n} {} `{}`{}",
@@ -241,14 +289,36 @@ mod tests {
         )
         .unwrap();
         let s = stub(&db, "SDL2.dll");
-        assert!(s.contains("--- Create a window.\n---\n--- ```c\n--- SDL_Window* __cdecl SDL_CreateWindow("), "{s}");
-        assert!(s.contains("---@param title string|ffi.cdata*|nil `const char*` the title\n"), "{s}");
+        assert!(
+            s.contains(
+                "--- Create a window.\n---\n--- ```c\n--- SDL_Window* __cdecl SDL_CreateWindow("
+            ),
+            "{s}"
+        );
+        assert!(
+            s.contains("---@param title string|ffi.cdata*|nil `const char*` the title\n"),
+            "{s}"
+        );
         assert!(s.contains("---@param end_ integer `unsigned int`\n"), "{s}");
-        assert!(s.contains("---@return SDL_Window # `SDL_Window*` the window, or NULL\n"), "{s}");
-        assert!(s.contains("function lib.SDL_CreateWindow(title, x, y, w, h, end_) end"), "{s}");
-        assert!(s.contains("---@param rect SDL_Rect|ffi.cdata*|nil `SDL_Rect*`"), "{s}");
+        assert!(
+            s.contains("---@return SDL_Window # `SDL_Window*` the window, or NULL\n"),
+            "{s}"
+        );
+        assert!(
+            s.contains("function lib.SDL_CreateWindow(title, x, y, w, h, end_) end"),
+            "{s}"
+        );
+        assert!(
+            s.contains("---@param rect SDL_Rect|ffi.cdata*|nil `SDL_Rect*`"),
+            "{s}"
+        );
         assert!(s.contains("--- video\nlib.SDL_INIT_VIDEO = 32\n"), "{s}");
-        assert!(s.contains("--- A rectangle.\n---@class SDL_Rect: ffi.cdata*\n---@field x integer `int`\n"), "{s}");
+        assert!(
+            s.contains(
+                "--- A rectangle.\n---@class SDL_Rect: ffi.cdata*\n---@field x integer `int`\n"
+            ),
+            "{s}"
+        );
         assert!(s.contains("---@field w integer `int` how wide\n"), "{s}");
         assert!(s.contains("---@class SDL_Window: ffi.cdata*\n"), "{s}");
     }

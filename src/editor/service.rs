@@ -92,12 +92,30 @@ pub struct Target {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Answer {
     Diagnostics(Vec<Diag>),
-    Completion { req: u64, items: Vec<Item>, incomplete: bool },
+    Completion {
+        req: u64,
+        items: Vec<Item>,
+        incomplete: bool,
+    },
     /// More about item `index` of completion `req`.
-    Resolved { req: u64, index: usize, doc: Option<String>, detail: Option<String> },
-    Hover { req: u64, markdown: Option<String> },
-    Signature { req: u64, sig: Option<Signature> },
-    Definition { req: u64, target: Option<Target> },
+    Resolved {
+        req: u64,
+        index: usize,
+        doc: Option<String>,
+        detail: Option<String>,
+    },
+    Hover {
+        req: u64,
+        markdown: Option<String>,
+    },
+    Signature {
+        req: u64,
+        sig: Option<Signature>,
+    },
+    Definition {
+        req: u64,
+        target: Option<Target>,
+    },
 }
 
 pub trait Service {

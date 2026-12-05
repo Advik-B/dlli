@@ -108,7 +108,8 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
         && !rows.is_empty()
         && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::R))
     {
-        cx.nav.push(Nav::Call(rows[v.list.selected.min(rows.len() - 1)]));
+        cx.nav
+            .push(Nav::Call(rows[v.list.selected.min(rows.len() - 1)]));
     }
     BodyOut {
         thumb: Some(out.thumb),

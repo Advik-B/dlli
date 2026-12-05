@@ -54,7 +54,8 @@ impl Lang {
 
     fn syntax(self) -> &'static SyntaxReference {
         let ss = &*SYNTAXES;
-        ss.find_syntax_by_extension(self.id()).unwrap_or_else(|| ss.find_syntax_plain_text())
+        ss.find_syntax_by_extension(self.id())
+            .unwrap_or_else(|| ss.find_syntax_plain_text())
     }
 }
 
@@ -116,7 +117,9 @@ fn kind(stack: &ScopeStack) -> Kind {
         ("variable.function", Kind::Call),
     ];
     static SCOPES: LazyLock<Vec<(Scope, Kind)>> = LazyLock::new(|| {
-        MAP.iter().filter_map(|(s, k)| Scope::new(s).ok().map(|s| (s, *k))).collect()
+        MAP.iter()
+            .filter_map(|(s, k)| Scope::new(s).ok().map(|s| (s, *k)))
+            .collect()
     });
     for scope in stack.as_slice().iter().rev() {
         if let Some((_, k)) = SCOPES.iter().find(|(s, _)| s.is_prefix_of(*scope)) {
@@ -150,11 +153,19 @@ pub fn spans(lang: Lang, text: &str) -> Vec<(Range<usize>, Kind)> {
         let body = line.trim_end_matches(['\n', '\r']).len();
         let mut last = 0;
         for (b, op) in ops {
-            push(chars_to(last.min(body))..chars_to(b.min(body)), kind(&stack), &mut out);
+            push(
+                chars_to(last.min(body))..chars_to(b.min(body)),
+                kind(&stack),
+                &mut out,
+            );
             let _ = stack.apply(&op);
             last = b;
         }
-        push(chars_to(last.min(body))..chars_to(body), kind(&stack), &mut out);
+        push(
+            chars_to(last.min(body))..chars_to(body),
+            kind(&stack),
+            &mut out,
+        );
         base += line.chars().count();
     }
     out
@@ -166,12 +177,18 @@ mod tests {
 
     fn kinds(lang: Lang, t: &str) -> Vec<(String, Kind)> {
         let c: Vec<char> = t.chars().collect();
-        spans(lang, t).into_iter().map(|(r, k)| (c[r].iter().collect(), k)).collect()
+        spans(lang, t)
+            .into_iter()
+            .map(|(r, k)| (c[r].iter().collect(), k))
+            .collect()
     }
 
     #[test]
     fn colours_c() {
-        let k = kinds(Lang::C, "#define X 0x20 /* hi */\nint __cdecl F(const char* s); // end\n");
+        let k = kinds(
+            Lang::C,
+            "#define X 0x20 /* hi */\nint __cdecl F(const char* s); // end\n",
+        );
         assert!(k.contains(&("#define".into(), Kind::Directive)), "{k:?}");
         assert!(k.contains(&("F".into(), Kind::Call)), "{k:?}");
         assert!(k.contains(&("0x20".into(), Kind::Number)), "{k:?}");
@@ -183,7 +200,10 @@ mod tests {
 
     #[test]
     fn colours_lua() {
-        let k = kinds(Lang::Lua, "local s = [[long\nstring]] --[==[ c\n ]==] print('x', 12) -- c\n");
+        let k = kinds(
+            Lang::Lua,
+            "local s = [[long\nstring]] --[==[ c\n ]==] print('x', 12) -- c\n",
+        );
         assert_eq!(k[0], ("local".into(), Kind::Keyword), "{k:?}");
         // Spans stop at line ends.
         assert!(k.contains(&("[[long".into(), Kind::String)), "{k:?}");

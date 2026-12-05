@@ -44,8 +44,7 @@ pub(super) struct Pointer {
 impl Pointer {
     pub fn read(ctx: &Context) -> Self {
         let ppp = ctx.pixels_per_point();
-        let minimised =
-            win::minimised() || ctx.input(|i| i.viewport().minimized == Some(true));
+        let minimised = win::minimised() || ctx.input(|i| i.viewport().minimized == Some(true));
         let key = Id::unique("dlli-window-origin");
         let origin = if minimised {
             ctx.data(|d| d.get_temp::<Pos2>(key))

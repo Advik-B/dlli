@@ -18,7 +18,11 @@ use crate::tui::widgets::{Level, button, tooltip};
 
 /// The C service for `path`: a module's file sees `common.h` first, and is
 /// offered the module's exports.
-fn service(doc: &PeDoc, path: &Path, editors: &std::collections::HashMap<PathBuf, Editor>) -> CService {
+fn service(
+    doc: &PeDoc,
+    path: &Path,
+    editors: &std::collections::HashMap<PathBuf, Editor>,
+) -> CService {
     let ptr = runner::ptr_size(doc.machine).unwrap_or(8);
     let common = sigs::decls_dir().map(|d| d.join("common.h"));
     let is_common = common.as_deref() == Some(path);
@@ -35,7 +39,12 @@ fn service(doc: &PeDoc, path: &Path, editors: &std::collections::HashMap<PathBuf
         doc.exports
             .iter()
             .filter_map(|e| e.name.as_ref())
-            .map(|n| sigs::candidates(n, None).last().cloned().unwrap_or_else(|| n.clone()))
+            .map(|n| {
+                sigs::candidates(n, None)
+                    .last()
+                    .cloned()
+                    .unwrap_or_else(|| n.clone())
+            })
             .collect()
     };
     CService::new(ptr, with, exports)
@@ -71,7 +80,11 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
     let term = Term::new(ui.painter().clone());
     let x0 = rect.min.x + CW;
     let Some(doc) = doc else {
-        term.text_center(rect, "Open a DLL in dlli to declare what it exports.", Ink::new(p.fg_muted));
+        term.text_center(
+            rect,
+            "Open a DLL in dlli to declare what it exports.",
+            Ink::new(p.fg_muted),
+        );
         return Vec::new();
     };
 
@@ -84,8 +97,21 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
         let w = (label.chars().count() + 2) as f32 * CW;
         let r = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, CH));
         let resp = ui.interact(r, Id::unique(("decls-file", k)), Sense::click());
-        term.fill(r, if on { p.selection_bg } else if resp.hovered() { p.bg_raised } else { p.bg_control });
-        term.text(r.min + Vec2::new(CW, 0.0), label, Ink::new(if on { p.selection_fg } else { p.fg }));
+        term.fill(
+            r,
+            if on {
+                p.selection_bg
+            } else if resp.hovered() {
+                p.bg_raised
+            } else {
+                p.bg_control
+            },
+        );
+        term.text(
+            r.min + Vec2::new(CW, 0.0),
+            label,
+            Ink::new(if on { p.selection_fg } else { p.fg }),
+        );
         if resp.hovered() {
             ctx.set_cursor_icon(CursorIcon::PointingHand);
         }
@@ -99,32 +125,57 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
     }
     let editor_cmd = v.editor_cmd.clone();
     let Some(ed) = editor(v, doc) else {
-        term.text(Pos2::new(x, y), "can't find dlli.exe's folder", Ink::new(p.error));
+        term.text(
+            Pos2::new(x, y),
+            "can't find dlli.exe's folder",
+            Ink::new(p.error),
+        );
         return Vec::new();
     };
     let mut reload = false;
     let mut keep = false;
     if ed.disk_changed {
-        x = term.text(Pos2::new(x + CW, y), "changed on disk ", Ink::new(p.warning));
+        x = term.text(
+            Pos2::new(x + CW, y),
+            "changed on disk ",
+            Ink::new(p.warning),
+        );
         let r = button(ui, Pos2::new(x, y), "Reload", false);
         let k = button(ui, r.rect.max + Vec2::new(CW, -CH), "Keep mine", false);
         reload = r.clicked();
         keep = k.clicked();
     } else if ed.dirty() {
-        term.text(Pos2::new(x + CW, y), "● unsaved — ctrl+s saves and rereads", Ink::new(p.warning));
+        term.text(
+            Pos2::new(x + CW, y),
+            "● unsaved — ctrl+s saves and rereads",
+            Ink::new(p.warning),
+        );
     }
     let ext = button(ui, Pos2::new(rect.max.x - 10.0 * CW, y), "open ↗", false);
-    tooltip(&ctx, &ext, "open the file in your editor (the `editor` setting in dlli.toml)");
+    tooltip(
+        &ctx,
+        &ext,
+        "open the file in your editor (the `editor` setting in dlli.toml)",
+    );
     let shown = ed.path().display().to_string();
     let cols = ((ext.rect.min.x - x) / CW) as usize;
     if !ed.dirty() && !ed.disk_changed && cols > 20 {
-        term.text_right(Pos2::new(ext.rect.min.x - CW, y), &truncate(&shown, cols - 4), Ink::new(p.fg_faint));
+        term.text_right(
+            Pos2::new(ext.rect.min.x - CW, y),
+            &truncate(&shown, cols - 4),
+            Ink::new(p.fg_faint),
+        );
     }
     let mut problem = None;
     if ext.clicked() {
         // Saved first, so the other editor sees what's here.
-        let saved = if ed.dirty() { ed.save().map_err(|e| e.to_string()) } else { Ok(()) };
-        let opened = saved.and_then(|()| crate::config::open_in_editor(&editor_cmd, ed.path(), 1, 1));
+        let saved = if ed.dirty() {
+            ed.save().map_err(|e| e.to_string())
+        } else {
+            Ok(())
+        };
+        let opened =
+            saved.and_then(|()| crate::config::open_in_editor(&editor_cmd, ed.path(), 1, 1));
         problem = opened.err();
     }
     if reload {
@@ -136,7 +187,10 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
     let mut problem = problem.or_else(|| ed.problem.clone());
 
     // The editor, under a blank row.
-    let body = Rect::from_min_max(Pos2::new(rect.min.x, y + 2.0 * CH), Pos2::new(rect.max.x, rect.max.y - CH));
+    let body = Rect::from_min_max(
+        Pos2::new(rect.min.x, y + 2.0 * CH),
+        Pos2::new(rect.max.x, rect.max.y - CH),
+    );
     let out = ed.show(ui, body);
     if let Some(t) = out.open {
         // Into the prelude or common.h: show that file.
@@ -145,7 +199,9 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
             if let Some(e) = editor(v, doc) {
                 e.goto(t.pos.line, t.pos.col);
             }
-        } else if let Err(e) = crate::config::open_in_editor(&editor_cmd, &t.path, t.pos.line + 1, t.pos.col + 1) {
+        } else if let Err(e) =
+            crate::config::open_in_editor(&editor_cmd, &t.path, t.pos.line + 1, t.pos.col + 1)
+        {
             problem = Some(e);
         }
     }
@@ -153,10 +209,21 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
         // Reread now, not at the next second's check.
         v.checked = None;
         let path = shown_path(v, doc);
-        v.log.push((Level::Info, format!("saved {}", path.map(|p| p.display().to_string()).unwrap_or_default())));
+        v.log.push((
+            Level::Info,
+            format!(
+                "saved {}",
+                path.map(|p| p.display().to_string()).unwrap_or_default()
+            ),
+        ));
         // A module's file reads common.h first: its service hears the new one.
         if v.decls_common {
-            let paths: Vec<PathBuf> = v.decl_editors.keys().filter(|k| Some(*k) != shown_path(v, doc).as_ref()).cloned().collect();
+            let paths: Vec<PathBuf> = v
+                .decl_editors
+                .keys()
+                .filter(|k| Some(*k) != shown_path(v, doc).as_ref())
+                .cloned()
+                .collect();
             for k in paths {
                 let s = service(doc, &k, &v.decl_editors);
                 if let Some(e) = v.decl_editors.get_mut(&k) {
@@ -166,7 +233,14 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
         }
     }
     if let Some(e) = problem {
-        term.text(Pos2::new(x0, rect.max.y - CH), &truncate(&format!("error: {e}"), ((rect.width() / CW) as usize).saturating_sub(2)), Ink::new(p.error));
+        term.text(
+            Pos2::new(x0, rect.max.y - CH),
+            &truncate(
+                &format!("error: {e}"),
+                ((rect.width() / CW) as usize).saturating_sub(2),
+            ),
+            Ink::new(p.error),
+        );
     }
     vec![
         ("ctrl+s", "save"),

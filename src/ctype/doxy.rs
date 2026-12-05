@@ -115,7 +115,13 @@ impl Doc {
             let rows: Vec<String> = self
                 .params
                 .iter()
-                .map(|(n, w)| if w.is_empty() { format!("- `{n}`") } else { format!("- `{n}`: {w}") })
+                .map(|(n, w)| {
+                    if w.is_empty() {
+                        format!("- `{n}`")
+                    } else {
+                        format!("- `{n}`: {w}")
+                    }
+                })
                 .collect();
             section(&mut s, format!("**Parameters**\n{}", rows.join("\n")));
         }
@@ -129,7 +135,10 @@ impl Doc {
     }
 
     pub fn param(&self, name: &str) -> Option<&str> {
-        self.params.iter().find(|(n, _)| n == name).map(|(_, w)| w.as_str())
+        self.params
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, w)| w.as_str())
     }
 }
 
@@ -146,9 +155,18 @@ mod tests {
         assert_eq!(d.param("title"), Some("the title of the window"));
         assert_eq!(d.param("x"), Some("where"));
         assert_eq!(d.returns.as_deref(), Some("the window, or NULL"));
-        assert_eq!(d.notes, vec![("Since", "SDL 2.0.0".into()), ("See also", "SDL_DestroyWindow".into())]);
+        assert_eq!(
+            d.notes,
+            vec![
+                ("Since", "SDL 2.0.0".into()),
+                ("See also", "SDL_DestroyWindow".into())
+            ]
+        );
         let md = d.markdown();
-        assert!(md.contains("**Parameters**\n- `title`: the title of the window"), "{md}");
+        assert!(
+            md.contains("**Parameters**\n- `title`: the title of the window"),
+            "{md}"
+        );
         assert!(md.contains("**Returns** the window, or NULL"), "{md}");
     }
 

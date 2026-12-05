@@ -130,7 +130,8 @@ mod imp {
             let size = unsafe { GetSystemMetricsForDpi(metric, dpi) };
             // One handle per size, kept for the life of the process.
             let icon = *ICONS.lock().unwrap().entry(size).or_insert_with(|| unsafe {
-                let exe = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null());
+                let exe =
+                    windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null());
                 LoadImageW(exe, 1 as _, IMAGE_ICON, size, size, LR_DEFAULTCOLOR) as isize
             });
             if icon != 0 {
@@ -569,8 +570,8 @@ mod imp {
 
 #[cfg(windows)]
 pub use imp::{
-    adopt, client_origin, cursor, install, main_window, minimised, max_hovered, max_pressed, place_float,
-    publish, set_border,
+    adopt, client_origin, cursor, install, main_window, max_hovered, max_pressed, minimised,
+    place_float, publish, set_border,
 };
 
 #[cfg(not(windows))]

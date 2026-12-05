@@ -7,7 +7,9 @@
 use std::collections::HashSet;
 
 use crate::ctype::encode::{Pointer, Value, default_ptr, default_value};
-use crate::ctype::format::{escape, float_text, int_text, parse_float, parse_int, ptr_text, unescape};
+use crate::ctype::format::{
+    escape, float_text, int_text, parse_float, parse_int, ptr_text, unescape,
+};
 use crate::ctype::{RecordKind, Type, TypeDb};
 
 /// Elements of an array shown as rows.
@@ -50,7 +52,13 @@ fn children(db: &TypeDb, ty: &Type, v: &Value) -> Vec<(usize, String, Type)> {
         (Type::Record(i), Value::Union { active, .. }) => db.records[*i]
             .fields
             .get(*active)
-            .map(|f| vec![(*active, f.name.clone().unwrap_or_else(|| "(anonymous)".into()), f.ty.clone())])
+            .map(|f| {
+                vec![(
+                    *active,
+                    f.name.clone().unwrap_or_else(|| "(anonymous)".into()),
+                    f.ty.clone(),
+                )]
+            })
             .unwrap_or_default(),
         (Type::Array(e, _), Value::Array(vs)) => (0..vs.len().min(ROWS_MAX))
             .map(|k| (k, format!("[{k}]"), (**e).clone()))
@@ -101,7 +109,9 @@ fn walk(
     });
     if is_open {
         for (k, kname, kty) in kids {
-            let Some(kv) = child(inner_v, k) else { continue };
+            let Some(kv) = child(inner_v, k) else {
+                continue;
+            };
             let mut p = inner_path.clone();
             p.push(k);
             walk(db, &kname, &kty, kv, p, depth + 1, open, out);
@@ -186,7 +196,10 @@ pub fn edit_text(db: &TypeDb, ty: &Type, v: &Value) -> Option<String> {
         Value::Int(i) => {
             if matches!(ty.bare(), Type::Int { signed: false, .. }) && *i < 0 {
                 let size = db.size_of(ty);
-                format!("0x{:X}", crate::ctype::format::extend(*i as u64, size, false))
+                format!(
+                    "0x{:X}",
+                    crate::ctype::format::extend(*i as u64, size, false)
+                )
             } else {
                 i.to_string()
             }
@@ -255,7 +268,11 @@ fn set(db: &TypeDb, ty: &Type, v: &mut Value, input: &str) -> Result<(), String>
 /// A bool is 0 or 1.
 fn in_range(db: &TypeDb, ty: &Type, n: i64) -> Result<(), String> {
     if matches!(ty.bare(), Type::Bool) {
-        return if n == 0 || n == 1 { Ok(()) } else { Err(format!("{n} isn't a bool: 0 or 1 (false or true)")) };
+        return if n == 0 || n == 1 {
+            Ok(())
+        } else {
+            Err(format!("{n} isn't a bool: 0 or 1 (false or true)"))
+        };
     }
     let bytes = db.size_of(ty);
     if bytes == 0 || bytes >= 8 {
@@ -272,7 +289,11 @@ fn in_range(db: &TypeDb, ty: &Type, n: i64) -> Result<(), String> {
         Type::Enum(i) => matches!(db.enums[*i].base.bare(), Type::Int { signed: true, .. }),
         _ => false,
     };
-    let (from, to) = if signed { (lo, (1i64 << (bits - 1)) - 1) } else { (0, hi) };
+    let (from, to) = if signed {
+        (lo, (1i64 << (bits - 1)) - 1)
+    } else {
+        (0, hi)
+    };
     let name = if matches!(ty.bare(), Type::Ptr(_)) {
         format!("a {bits}-bit address")
     } else {
@@ -339,7 +360,9 @@ pub fn choices(db: &TypeDb, ty: &Type, v: &Value) -> Vec<String> {
             .enumerate()
             .map(|(k, f)| f.name.clone().unwrap_or_else(|| format!("member {k}")))
             .collect(),
-        (Type::Enum(i), Value::Int(_)) => db.enums[*i].consts.iter().map(|(n, _)| n.clone()).collect(),
+        (Type::Enum(i), Value::Int(_)) => {
+            db.enums[*i].consts.iter().map(|(n, _)| n.clone()).collect()
+        }
         (_, Value::Int(_)) if is_bool(ty) => vec!["FALSE".into(), "TRUE".into()],
         _ => Vec::new(),
     }
@@ -490,11 +513,17 @@ mod tests {
         assert_eq!(args[2].1, Value::Ptr(Pointer::To(Box::new(Value::Int(64)))));
         apply(&db, &mut args, &[3], "SLOW").unwrap();
         assert_eq!(args[3].1, Value::Int(2));
-        let Value::Ptr(Pointer::To(st)) = &args[1].1 else { panic!() };
+        let Value::Ptr(Pointer::To(st)) = &args[1].1 else {
+            panic!()
+        };
         let Value::Record(f) = &**st else { panic!() };
         assert_eq!(f[0], Value::Int(2026));
         assert!(apply(&db, &mut args, &[1], "5").is_err());
-        assert!(apply(&db, &mut args, &[3], "nope").unwrap_err().contains("nope"));
+        assert!(
+            apply(&db, &mut args, &[3], "nope")
+                .unwrap_err()
+                .contains("nope")
+        );
     }
 
     #[test]
@@ -537,7 +566,9 @@ mod tests {
         apply(&db, &mut args, &[2], "0xFFFFFFFF").unwrap();
         assert!(apply(&db, &mut args, &[2], "0x100000000").is_err());
         // The failed ones left the value alone.
-        let Value::Ptr(Pointer::To(st)) = &args[1].1 else { panic!() };
+        let Value::Ptr(Pointer::To(st)) = &args[1].1 else {
+            panic!()
+        };
         let Value::Record(f) = &**st else { panic!() };
         assert_eq!(f[0], Value::Int(-1));
 
@@ -548,7 +579,10 @@ mod tests {
         let mut args: Args = vec![(ty.clone(), default_value(&db, &ty))];
         let k = {
             let (ty, v) = at(&db, &mut args, &[0]).unwrap();
-            choices(&db, &ty, v).iter().position(|c| c == "an address").unwrap()
+            choices(&db, &ty, v)
+                .iter()
+                .position(|c| c == "an address")
+                .unwrap()
         };
         choose(&db, &mut args, &[0], k);
         apply(&db, &mut args, &[0], "0xFFFF0000").unwrap();
@@ -565,10 +599,24 @@ mod tests {
         };
         assert_eq!(
             labels(&mut args, &[0]),
-            (vec!["a string".into(), "a buffer to fill".into(), "NULL".into(), "an address".into()], Some(0))
+            (
+                vec![
+                    "a string".into(),
+                    "a buffer to fill".into(),
+                    "NULL".into(),
+                    "an address".into()
+                ],
+                Some(0)
+            )
         );
-        assert_eq!(labels(&mut args, &[3]), (vec!["FAST".into(), "SLOW".into()], None));
-        assert_eq!(labels(&mut args, &[4]), (vec!["FALSE".into(), "TRUE".into()], Some(0)));
+        assert_eq!(
+            labels(&mut args, &[3]),
+            (vec!["FAST".into(), "SLOW".into()], None)
+        );
+        assert_eq!(
+            labels(&mut args, &[4]),
+            (vec!["FALSE".into(), "TRUE".into()], Some(0))
+        );
         let (li, _) = labels(&mut args, &[5, 0]);
         assert_eq!(li.len(), 2);
         assert!(labels(&mut args, &[1, 0, 0]).0.is_empty());

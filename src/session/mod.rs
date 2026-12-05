@@ -47,8 +47,18 @@ pub enum Event {
     Print { id: u64, text: String },
     /// What the module wrote to stdout (`err` false) or stderr.
     Output { err: bool, text: String },
-    Done { id: u64, values: Vec<String>, micros: u64 },
-    Error { id: u64, message: String, traceback: String, line: Option<u32>, micros: u64 },
+    Done {
+        id: u64,
+        values: Vec<String>,
+        micros: u64,
+    },
+    Error {
+        id: u64,
+        message: String,
+        traceback: String,
+        line: Option<u32>,
+        micros: u64,
+    },
     /// The session is over, and why.
     Ended(String),
 }
@@ -77,7 +87,13 @@ impl Session {
         #[cfg(windows)]
         {
             let (inner, rx) = parent::start(&helper, &module, &cdef, consts, wake)?;
-            Ok(Self { rx, inner, next: 1, cdef, module })
+            Ok(Self {
+                rx,
+                inner,
+                next: 1,
+                cdef,
+                module,
+            })
         }
         #[cfg(not(windows))]
         {
@@ -91,7 +107,11 @@ impl Session {
         let id = self.next;
         self.next += 1;
         #[cfg(windows)]
-        self.inner.send(&wire::Request::Run { id, name: name.to_owned(), chunk: chunk.to_owned() });
+        self.inner.send(&wire::Request::Run {
+            id,
+            name: name.to_owned(),
+            chunk: chunk.to_owned(),
+        });
         #[cfg(not(windows))]
         let _ = (name, chunk);
         id
@@ -156,7 +176,8 @@ mod tests {
         use super::super::*;
 
         fn next(s: &Session) -> Event {
-            s.rx.recv_timeout(Duration::from_secs(20)).expect("an event")
+            s.rx.recv_timeout(Duration::from_secs(20))
+                .expect("an event")
         }
 
         /// Waits for the end of run `id`, collecting its prints.
@@ -165,7 +186,9 @@ mod tests {
             loop {
                 match next(s) {
                     Event::Print { id: i, text } if i == id => prints.push(text),
-                    e @ (Event::Done { id: i, .. } | Event::Error { id: i, .. }) if i == id => return (e, prints),
+                    e @ (Event::Done { id: i, .. } | Event::Error { id: i, .. }) if i == id => {
+                        return (e, prints);
+                    }
                     e @ Event::Ended(_) => return (e, prints),
                     _ => {}
                 }
@@ -174,9 +197,15 @@ mod tests {
 
         fn kernel32() -> Session {
             // This build's own kernel32: the 32-bit one lives in SysWOW64.
-            let dir = if cfg!(target_pointer_width = "64") { "System32" } else { "SysWOW64" };
+            let dir = if cfg!(target_pointer_width = "64") {
+                "System32"
+            } else {
+                "SysWOW64"
+            };
             let module = PathBuf::from(format!(r"C:\Windows\{dir}\kernel32.dll"));
-            let cdef = "unsigned int __stdcall GetTickCount(void);\nstatic const int SIXTEEN = 16;\n".to_owned();
+            let cdef =
+                "unsigned int __stdcall GetTickCount(void);\nstatic const int SIXTEEN = 16;\n"
+                    .to_owned();
             let consts = vec![("SIXTEEN".to_owned(), 16), ("WIDE".to_owned(), 1 << 40)];
             let exe = std::env::current_exe().unwrap();
             let s = Session::start(exe, module, cdef, consts, || {}).unwrap();
@@ -191,11 +220,15 @@ mod tests {
             let id = s.run("t.lua", "local k = dlli.load()\nT = k.GetTickCount()\nprint('tick', T > 0)\nreturn k.SIXTEEN, k.WIDE");
             let (e, prints) = finish(&s, id);
             assert_eq!(prints, vec!["tick\ttrue".to_owned()]);
-            let Event::Done { values, .. } = e else { panic!("{e:?}") };
+            let Event::Done { values, .. } = e else {
+                panic!("{e:?}")
+            };
             assert_eq!(values, vec!["16".to_owned(), "1099511627776".to_owned()]);
             let id = s.run("t.lua", "return T ~= nil, 'still here'");
             let (e, _) = finish(&s, id);
-            let Event::Done { values, .. } = e else { panic!("{e:?}") };
+            let Event::Done { values, .. } = e else {
+                panic!("{e:?}")
+            };
             assert_eq!(values, vec!["true".to_owned(), "\"still here\"".to_owned()]);
         }
 
@@ -204,12 +237,16 @@ mod tests {
             let mut s = kernel32();
             let id = s.run("t.lua", "local x = 1\nerror('boom')");
             let (e, _) = finish(&s, id);
-            let Event::Error { message, line, .. } = e else { panic!("{e:?}") };
+            let Event::Error { message, line, .. } = e else {
+                panic!("{e:?}")
+            };
             assert!(message.contains("boom"), "{message}");
             assert_eq!(line, Some(2));
             let id = s.run("t.lua", "local = 1");
             let (e, _) = finish(&s, id);
-            let Event::Error { line, .. } = e else { panic!("{e:?}") };
+            let Event::Error { line, .. } = e else {
+                panic!("{e:?}")
+            };
             assert_eq!(line, Some(1));
             // The session is still fine.
             let id = s.run("t.lua", "return 1");
@@ -223,13 +260,18 @@ mod tests {
             std::thread::sleep(Duration::from_millis(300));
             s.stop();
             let (e, _) = finish(&s, busy);
-            let Event::Error { message, .. } = e else { panic!("{e:?}") };
+            let Event::Error { message, .. } = e else {
+                panic!("{e:?}")
+            };
             assert_eq!(message, "stopped");
             let sleepy = s.run("t.lua", "while true do dlli.sleep(1000) end");
             std::thread::sleep(Duration::from_millis(300));
             s.stop();
             let (e, _) = finish(&s, sleepy);
-            assert!(matches!(e, Event::Error { ref message, .. } if message == "stopped"), "{e:?}");
+            assert!(
+                matches!(e, Event::Error { ref message, .. } if message == "stopped"),
+                "{e:?}"
+            );
         }
     }
 }
@@ -254,11 +296,19 @@ mod sdl {
         let module = PathBuf::from(SDL2);
         assert!(module.is_file(), "{SDL2} isn't there");
         let mut db = TypeDb::with_prelude(8);
-        cparse::parse(&mut db, include_str!("../../examples/sdl2/SDL2.dll.h"), Mode::C).unwrap();
+        cparse::parse(
+            &mut db,
+            include_str!("../../examples/sdl2/SDL2.dll.h"),
+            Mode::C,
+        )
+        .unwrap();
         let consts = cdef::consts(&db).into_iter().collect();
         let exe = std::env::current_exe().unwrap();
         let mut s = Session::start(exe, module, cdef::cdef(&db), consts, || {}).unwrap();
-        let next = |s: &Session| s.rx.recv_timeout(Duration::from_secs(30)).expect("an event");
+        let next = |s: &Session| {
+            s.rx.recv_timeout(Duration::from_secs(30))
+                .expect("an event")
+        };
         let e = next(&s);
         assert!(matches!(e, Event::Ready { .. }), "{e:?}");
 
@@ -271,10 +321,15 @@ mod sdl {
                 _ => {}
             }
         };
-        let Event::Done { values, .. } = end else { panic!("{end:?}\n{prints:?}") };
+        let Event::Done { values, .. } = end else {
+            panic!("{end:?}\n{prints:?}")
+        };
         let frames: u32 = values[0].parse().unwrap();
         assert!(frames > 20, "only {frames} frames");
         assert_eq!(&values[1..], ["480", "320"]);
-        assert_eq!(prints, vec![format!("drew {frames} frames in a 480x320 window")]);
+        assert_eq!(
+            prints,
+            vec![format!("drew {frames} frames in a 480x320 window")]
+        );
     }
 }

@@ -15,14 +15,21 @@ pub fn lua_main() -> i32 {
         ip: "127.0.0.1".into(),
         port: 0,
         // DLLI_LUA_LS_LOG=<file> writes the server's log there, for debugging.
-        log_level: if log.is_some() { LogLevel::Debug } else { LogLevel::Error },
+        log_level: if log.is_some() {
+            LogLevel::Debug
+        } else {
+            LogLevel::Error
+        },
         log_path: NoneableString(log),
         // Keep the standard library's stubs in memory, not on disk.
         resources_path: NoneableString(None),
         load_stdlib: CmdBool(true),
         editor: None,
     };
-    let rt = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
         Ok(rt) => rt,
         Err(e) => {
             eprintln!("dlli --lua-ls: {e}");
@@ -67,8 +74,13 @@ mod tests {
     fn reply(c: &Client, id: super::client::Id) -> Value {
         let end = Instant::now() + Duration::from_secs(60);
         loop {
-            match c.rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
-                Ok(Incoming::Reply { id: got, result }) if got == id.clone() => return result.unwrap(),
+            match c
+                .rx
+                .recv_timeout(end.saturating_duration_since(Instant::now()))
+            {
+                Ok(Incoming::Reply { id: got, result }) if got == id.clone() => {
+                    return result.unwrap();
+                }
                 Ok(Incoming::Gone(e)) => panic!("server gone: {e}"),
                 Ok(_) => {}
                 Err(RecvTimeoutError::Timeout) => panic!("no reply to {id}"),
@@ -81,7 +93,11 @@ mod tests {
         let items = v.get("items").unwrap_or(v);
         items
             .as_array()
-            .map(|a| a.iter().filter_map(|i| i["label"].as_str().map(str::to_owned)).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|i| i["label"].as_str().map(str::to_owned))
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
@@ -114,7 +130,10 @@ mod tests {
             }),
         );
         let caps = reply(&c, id);
-        assert!(caps["capabilities"]["completionProvider"].is_object(), "{caps}");
+        assert!(
+            caps["capabilities"]["completionProvider"].is_object(),
+            "{caps}"
+        );
         c.notify("initialized", json!({}));
         c.notify(
             "textDocument/didOpen",
@@ -155,7 +174,10 @@ mod tests {
             );
             reply(&c, id)
         };
-        assert!(lib.iter().any(|s| s == "format"), "{lib:?}\n{globals:?}\n{hover}");
+        assert!(
+            lib.iter().any(|s| s == "format"),
+            "{lib:?}\n{globals:?}\n{hover}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -175,8 +197,13 @@ mod stub_tests {
     fn reply(c: &Client, id: super::client::Id) -> Value {
         let end = Instant::now() + Duration::from_secs(60);
         loop {
-            match c.rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
-                Ok(Incoming::Reply { id: got, result }) if got == id.clone() => return result.unwrap(),
+            match c
+                .rx
+                .recv_timeout(end.saturating_duration_since(Instant::now()))
+            {
+                Ok(Incoming::Reply { id: got, result }) if got == id.clone() => {
+                    return result.unwrap();
+                }
                 Ok(Incoming::Gone(e)) => panic!("server gone: {e}"),
                 Ok(_) => {}
                 Err(e) => panic!("no reply to {id}: {e}"),
@@ -201,7 +228,11 @@ mod stub_tests {
         let lib = dir.join(".dlli");
         std::fs::create_dir_all(&lib).unwrap();
         std::fs::write(lib.join("dlli.lua"), crate::session::API_META).unwrap();
-        std::fs::write(lib.join("lib.lua"), crate::ctype::luameta::stub(&db, "SDL2.dll")).unwrap();
+        std::fs::write(
+            lib.join("lib.lua"),
+            crate::ctype::luameta::stub(&db, "SDL2.dll"),
+        )
+        .unwrap();
         let rc = json!({"runtime": {"version": "LuaJIT"}, "workspace": {"library": [lib.to_string_lossy()]}});
         std::fs::write(dir.join(".emmyrc.json"), rc.to_string()).unwrap();
         let file = dir.join("t.lua");
@@ -233,7 +264,12 @@ mod stub_tests {
         let items = loop {
             let id = c.request("textDocument/completion", pos(1, 4));
             let v = reply(&c, id);
-            let items = v.get("items").unwrap_or(&v).as_array().cloned().unwrap_or_default();
+            let items = v
+                .get("items")
+                .unwrap_or(&v)
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
             if items.iter().any(|i| i["label"] == "SDL_CreateWindow") || Instant::now() > end {
                 break items;
             }

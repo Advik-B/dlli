@@ -27,8 +27,8 @@ use crate::tui::widgets::Level;
 pub mod args;
 mod decls;
 mod form;
-mod script;
 pub(crate) mod runs;
+mod script;
 pub mod window;
 
 use args::Args;
@@ -181,7 +181,9 @@ impl CallView {
             self.told_update = true;
             self.log.push((
                 Level::Info,
-                format!("Windows API metadata {v} is on NuGet: Settings › Windows metadata gets it"),
+                format!(
+                    "Windows API metadata {v} is on NuGet: Settings › Windows metadata gets it"
+                ),
             ));
         }
         if self.target.as_ref().is_some_and(|t| t.pdb_pending) {
@@ -203,7 +205,8 @@ impl CallView {
                 Err(TryRecvError::Disconnected) => break,
             }
         }
-        let gone = done.is_some() || matches!(p.running.rx.try_recv(), Err(TryRecvError::Disconnected));
+        let gone =
+            done.is_some() || matches!(p.running.rx.try_recv(), Err(TryRecvError::Disconnected));
         if gone && let Some(p) = self.running.take() {
             if let Some(o) = done {
                 self.finish(p, o);
@@ -234,10 +237,14 @@ impl CallView {
             self.keep_args(doc);
             let s = Sources::load(doc, ptr, self.sources.as_ref().map(|(_, s)| s));
             if self.sources.as_ref().is_some_and(|(g, _)| *g == generation) {
-                self.log.push((Level::Info, format!("reread declarations for {}", doc.file_name)));
+                self.log.push((
+                    Level::Info,
+                    format!("reread declarations for {}", doc.file_name),
+                ));
             }
             for e in &s.errors {
-                self.log.push((Level::Warning, format!("declarations: {e}")));
+                self.log
+                    .push((Level::Warning, format!("declarations: {e}")));
             }
             self.sources = Some((generation, s));
             self.target = None;
@@ -251,7 +258,11 @@ impl CallView {
             self.keep_args(doc);
             self.target = None;
         }
-        if self.target.as_ref().is_some_and(|t| t.generation != generation) {
+        if self
+            .target
+            .as_ref()
+            .is_some_and(|t| t.generation != generation)
+        {
             self.target = None;
             self.export = None;
         }
@@ -263,7 +274,9 @@ impl CallView {
             return;
         }
         self.keep_args(doc);
-        let Some((_, sources)) = &self.sources else { return };
+        let Some((_, sources)) = &self.sources else {
+            return;
+        };
         let e = &doc.exports[i];
         let mut res = sources.resolve(doc, e);
         let winmd = sigs::winmd::status(ptr);
@@ -289,7 +302,11 @@ impl CallView {
                 let mut out = a[..fresh.len()].to_vec();
                 for ((_, v), text) in a[fresh.len()..].iter().zip(extras) {
                     if let Ok(ty) = extra_type(&mut res.db, text) {
-                        let v = if args::fits(&res.db, &ty, v) { v.clone() } else { default_value(&res.db, &ty) };
+                        let v = if args::fits(&res.db, &ty, v) {
+                            v.clone()
+                        } else {
+                            default_value(&res.db, &ty)
+                        };
                         out.push((ty, v));
                     }
                 }
@@ -300,7 +317,9 @@ impl CallView {
         let refusal = if doc.kind == Kind::Driver {
             Some("a driver runs in the kernel: it can't be called from here".into())
         } else if let Some(f) = &e.forward {
-            Some(format!("forwarded to {f}: open that module and call it there"))
+            Some(format!(
+                "forwarded to {f}: open that module and call it there"
+            ))
         } else if e.rva.is_none() {
             Some("an empty slot in the export table".into())
         } else {
@@ -330,8 +349,10 @@ impl CallView {
                 .iter()
                 .map(|(ty, _)| t.res.db.spell(ty, ""))
                 .collect();
-            self.saved
-                .insert((doc.path.clone(), t.res.sig.name.clone()), (t.args.clone(), extras));
+            self.saved.insert(
+                (doc.path.clone(), t.res.sig.name.clone()),
+                (t.args.clone(), extras),
+            );
         }
     }
 
@@ -412,7 +433,10 @@ impl CallView {
     /// writes it.
     fn short_name(doc: &PeDoc, i: usize) -> String {
         let e = &doc.exports[i];
-        let raw = e.name.clone().unwrap_or_else(|| format!("Ordinal{}", e.ordinal));
+        let raw = e
+            .name
+            .clone()
+            .unwrap_or_else(|| format!("Ordinal{}", e.ordinal));
         let names = sigs::candidates(&raw, e.demangled.as_deref());
         names.last().cloned().unwrap_or(raw)
     }
@@ -447,7 +471,11 @@ impl CallView {
     /// The form's call as a line of Lua for the script.
     fn script_line(&self, doc: &PeDoc) -> Option<String> {
         let t = self.target.as_ref()?;
-        Some(script::call_line(&t.res.db, &Self::short_name(doc, t.export), &t.args))
+        Some(script::call_line(
+            &t.res.db,
+            &Self::short_name(doc, t.export),
+            &t.args,
+        ))
     }
 }
 
@@ -467,7 +495,10 @@ fn extra_type(db: &mut Arc<TypeDb>, text: &str) -> Result<Type, String> {
     let ty = cparse::parse_type(&mut d, text, cparse::Mode::C).map_err(|e| e.to_string())?;
     let ty = promote(&ty);
     if !extra_ok(&d, &ty) {
-        return Err(format!("{} can't be passed: declare it first", d.spell(&ty, "")));
+        return Err(format!(
+            "{} can't be passed: declare it first",
+            d.spell(&ty, "")
+        ));
     }
     *db = Arc::new(d);
     Ok(ty)

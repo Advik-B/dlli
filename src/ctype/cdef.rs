@@ -17,8 +17,21 @@ use super::{Enum, Record, RecordKind, Sig, Type, TypeDb};
 
 /// Names LuaJIT knows already; declaring them again is an error.
 const BUILTIN: &[&str] = &[
-    "int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t",
-    "intptr_t", "uintptr_t", "size_t", "ptrdiff_t", "wchar_t", "va_list", "bool",
+    "int8_t",
+    "int16_t",
+    "int32_t",
+    "int64_t",
+    "uint8_t",
+    "uint16_t",
+    "uint32_t",
+    "uint64_t",
+    "intptr_t",
+    "uintptr_t",
+    "size_t",
+    "ptrdiff_t",
+    "wchar_t",
+    "va_list",
+    "bool",
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -43,7 +56,8 @@ struct W<'a> {
 
 fn ident(s: &str) -> bool {
     let mut c = s.chars();
-    c.next().is_some_and(|c| c == '_' || c.is_ascii_alphabetic())
+    c.next()
+        .is_some_and(|c| c == '_' || c.is_ascii_alphabetic())
         && c.all(|c| c == '_' || c.is_ascii_alphanumeric())
 }
 
@@ -88,7 +102,11 @@ impl<'a> W<'a> {
             Type::Alias(n, _) if self.named.contains(n.as_str()) => (n.clone(), inner),
             Type::Alias(_, to) => self.parts(to, inner),
             Type::Ptr(to) => {
-                let under = if self.spelled_by_name(to) { &**to } else { self.under(to) };
+                let under = if self.spelled_by_name(to) {
+                    &**to
+                } else {
+                    self.under(to)
+                };
                 if matches!(under, Type::Fn(_) | Type::Array(..)) && !self.spelled_by_name(to) {
                     self.parts(to, format!("(*{inner})"))
                 } else {
@@ -270,7 +288,11 @@ impl<'a> W<'a> {
                     let _ = writeln!(self.out, "{kw} {tag} {body};");
                     let _ = writeln!(self.out, "#pragma pack(pop)");
                 } else if r.align > natural {
-                    let _ = writeln!(self.out, "{kw} __attribute__((aligned({}))) {tag} {body};", r.align);
+                    let _ = writeln!(
+                        self.out,
+                        "{kw} __attribute__((aligned({}))) {tag} {body};",
+                        r.align
+                    );
                 } else {
                     let _ = writeln!(self.out, "{kw} {tag} {body};");
                 }
@@ -284,7 +306,12 @@ impl<'a> W<'a> {
                     .map(|(n, v)| format!("{n} = {v}"))
                     .collect();
                 if self.enum_is_int(e) {
-                    let _ = writeln!(self.out, "enum {} {{ {} }};", self.enum_tag(i), consts.join(", "));
+                    let _ = writeln!(
+                        self.out,
+                        "enum {} {{ {} }};",
+                        self.enum_tag(i),
+                        consts.join(", ")
+                    );
                 } else if !consts.is_empty() {
                     // Its type is spelled as its integer; the names still count.
                     let _ = writeln!(self.out, "enum {{ {} }};", consts.join(", "));
@@ -348,7 +375,10 @@ impl<'a> W<'a> {
 }
 
 fn opaque_tag(n: &str) -> String {
-    let s: String = n.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    let s: String = n
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
     format!("__dlli_o_{s}")
 }
 
@@ -357,7 +387,9 @@ fn collect_opaque(t: &Type, out: &mut HashSet<String>) {
         Type::Opaque(n) => {
             out.insert(n.clone());
         }
-        Type::Alias(_, t) | Type::Const(t) | Type::Ptr(t) | Type::Array(t, _) => collect_opaque(t, out),
+        Type::Alias(_, t) | Type::Const(t) | Type::Ptr(t) | Type::Array(t, _) => {
+            collect_opaque(t, out)
+        }
         Type::Fn(s) => {
             collect_opaque(&s.ret, out);
             for p in &s.params {
@@ -370,7 +402,12 @@ fn collect_opaque(t: &Type, out: &mut HashSet<String>) {
 
 /// The whole database as `ffi.cdef` text.
 pub fn cdef(db: &TypeDb) -> String {
-    let mut names: Vec<&str> = db.typedefs.keys().map(String::as_str).filter(|n| ident(n)).collect();
+    let mut names: Vec<&str> = db
+        .typedefs
+        .keys()
+        .map(String::as_str)
+        .filter(|n| ident(n))
+        .collect();
     names.sort_unstable();
     let mut named: HashSet<&str> = names.iter().copied().collect();
     named.extend(BUILTIN.iter().copied());
@@ -432,8 +469,17 @@ pub fn cdef(db: &TypeDb) -> String {
     }
 
     // `#define`s: the constants no enum declares.
-    let in_enums: HashSet<&str> = db.enums.iter().flat_map(|e| e.consts.iter().map(|(n, _)| n.as_str())).collect();
-    let taken: HashSet<&str> = w.names.iter().copied().chain(db.funcs.keys().map(String::as_str)).collect();
+    let in_enums: HashSet<&str> = db
+        .enums
+        .iter()
+        .flat_map(|e| e.consts.iter().map(|(n, _)| n.as_str()))
+        .collect();
+    let taken: HashSet<&str> = w
+        .names
+        .iter()
+        .copied()
+        .chain(db.funcs.keys().map(String::as_str))
+        .collect();
     let mut defines: Vec<(&String, &i64)> = db
         .consts
         .iter()
@@ -461,7 +507,11 @@ pub fn cdef(db: &TypeDb) -> String {
 /// Every constant (enum members and `#define`s), for the module table:
 /// LuaJIT's own can't hold the ones wider than 32 bits.
 pub fn consts(db: &TypeDb) -> HashMap<String, i64> {
-    db.consts.iter().filter(|(n, _)| ident(n)).map(|(n, v)| (n.clone(), *v)).collect()
+    db.consts
+        .iter()
+        .filter(|(n, _)| ident(n))
+        .map(|(n, v)| (n.clone(), *v))
+        .collect()
 }
 
 #[cfg(test)]
@@ -513,12 +563,18 @@ mod tests {
             if !r.complete || !ident(name) {
                 continue;
             }
-            let kw = if r.kind == RecordKind::Struct { "struct" } else { "union" };
+            let kw = if r.kind == RecordKind::Struct {
+                "struct"
+            } else {
+                "union"
+            };
             let ct = format!("{kw} {name}");
             let size: u32 = sizeof.call(ct.clone()).unwrap();
             assert_eq!(size, r.size, "sizeof({ct}) (record {i})");
             for f in &r.fields {
-                let (Some(n), None) = (&f.name, f.bits) else { continue };
+                let (Some(n), None) = (&f.name, f.bits) else {
+                    continue;
+                };
                 let off: u32 = offsetof.call((ct.clone(), n.clone())).unwrap();
                 assert_eq!(off, f.offset, "offsetof({ct}, {n})");
             }

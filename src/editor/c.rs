@@ -11,9 +11,29 @@ use crate::ctype::cparse::{self, Mode};
 use crate::ctype::{RecordKind, Type, TypeDb, doxy};
 
 const KEYWORDS: &[&str] = &[
-    "typedef", "struct", "union", "enum", "const", "unsigned", "signed", "void", "char", "short",
-    "int", "long", "float", "double", "bool", "wchar_t", "__int64", "__cdecl", "__stdcall",
-    "__fastcall", "__thiscall", "#define", "#pragma pack",
+    "typedef",
+    "struct",
+    "union",
+    "enum",
+    "const",
+    "unsigned",
+    "signed",
+    "void",
+    "char",
+    "short",
+    "int",
+    "long",
+    "float",
+    "double",
+    "bool",
+    "wchar_t",
+    "__int64",
+    "__cdecl",
+    "__stdcall",
+    "__fastcall",
+    "__thiscall",
+    "#define",
+    "#pragma pack",
 ];
 
 /// Where a name is defined: which text, and the line.
@@ -40,7 +60,10 @@ impl CService {
     /// `common`: `common.h` (path and text) when the file being edited is
     /// a module's own; `exports`: that module's export names.
     pub fn new(ptr: u32, common: Option<(PathBuf, String)>, exports: Vec<String>) -> Self {
-        let mut before = vec![Source { path: PathBuf::from("<prelude>.h"), text: cparse::PRELUDE.to_owned() }];
+        let mut before = vec![Source {
+            path: PathBuf::from("<prelude>.h"),
+            text: cparse::PRELUDE.to_owned(),
+        }];
         if let Some((path, text)) = common {
             before.push(Source { path, text });
         }
@@ -79,7 +102,12 @@ impl CService {
                     // The whole line, from its first non-space.
                     let indent = lines.indent(l).chars().count();
                     let start = lines.pos(r.start + indent.min(r.len()));
-                    Diag { start, end: lines.pos(r.end), severity: Severity::Error, message: e.msg }
+                    Diag {
+                        start,
+                        end: lines.pos(r.end),
+                        severity: Severity::Error,
+                        message: e.msg,
+                    }
                 })
                 .collect(),
         };
@@ -106,7 +134,11 @@ impl CService {
     fn record_doc(&self, i: usize, name: &str) -> String {
         let db = &self.db;
         let r = &db.records[i];
-        let kw = if r.kind == RecordKind::Struct { "struct" } else { "union" };
+        let kw = if r.kind == RecordKind::Struct {
+            "struct"
+        } else {
+            "union"
+        };
         let tag = r.name.clone().unwrap_or_default();
         let mut code = format!("{kw} {} {{", if tag.is_empty() { name } else { &tag });
         if !r.complete {
@@ -122,7 +154,10 @@ impl CService {
         }
         code.push_str("};");
         let mut md = format!("```c\n{code}\n```");
-        let doc = db.docs.get(name).or_else(|| db.docs.get(&format!("{kw} {tag}")));
+        let doc = db
+            .docs
+            .get(name)
+            .or_else(|| db.docs.get(&format!("{kw} {tag}")));
         if let Some(d) = doc {
             md.push_str("\n\n");
             md.push_str(&doxy::split(d).markdown());
@@ -133,7 +168,12 @@ impl CService {
     /// What the cursor is on, as Markdown.
     fn describe(&self, word: &str) -> Option<String> {
         let db = &self.db;
-        let doc = |name: &str| db.docs.get(name).map(|d| format!("\n\n{}", doxy::split(d).markdown())).unwrap_or_default();
+        let doc = |name: &str| {
+            db.docs
+                .get(name)
+                .map(|d| format!("\n\n{}", doxy::split(d).markdown()))
+                .unwrap_or_default()
+        };
         if let Some(s) = db.funcs.get(word) {
             return Some(format!("```c\n{};\n```{}", db.prototype(s), doc(word)));
         }
@@ -158,15 +198,30 @@ impl CService {
                 Type::Record(i) => Some(self.record_doc(*i, word)),
                 Type::Enum(i) => {
                     let e = &db.enums[*i];
-                    let list: Vec<String> = e.consts.iter().map(|(n, v)| format!("    {n} = {v},")).collect();
-                    Some(format!("```c\nenum {word} {{\n{}\n}};\n```{}", list.join("\n"), doc(&format!("enum {word}"))))
+                    let list: Vec<String> = e
+                        .consts
+                        .iter()
+                        .map(|(n, v)| format!("    {n} = {v},"))
+                        .collect();
+                    Some(format!(
+                        "```c\nenum {word} {{\n{}\n}};\n```{}",
+                        list.join("\n"),
+                        doc(&format!("enum {word}"))
+                    ))
                 }
                 _ => None,
             };
         }
         if let Some(v) = db.consts.get(word) {
-            let hex = if *v < 0 { String::new() } else { format!(" (0x{v:X})") };
-            return Some(format!("```c\n#define {word} {v}\n```\n\n{v}{hex}{}", doc(word)));
+            let hex = if *v < 0 {
+                String::new()
+            } else {
+                format!(" (0x{v:X})")
+            };
+            return Some(format!(
+                "```c\n#define {word} {v}\n```\n\n{v}{hex}{}",
+                doc(word)
+            ));
         }
         let builtin = match word {
             "char" | "bool" => Some(1),
@@ -192,7 +247,8 @@ impl CService {
                 let b = a + word.len();
                 let before = line[..a].chars().next_back();
                 let after = line[b..].chars().next();
-                let whole = !before.is_some_and(super::text::is_ident) && !after.is_some_and(super::text::is_ident);
+                let whole = !before.is_some_and(super::text::is_ident)
+                    && !after.is_some_and(super::text::is_ident);
                 let rest = line[b..].trim_start();
                 let decl = t.starts_with("#define")
                     || t.starts_with("typedef")
@@ -289,7 +345,12 @@ impl Service for CService {
             }
             for e in &self.exports {
                 if !db.funcs.contains_key(e) {
-                    add(e, ItemKind::Function, Some("export, not declared yet".into()), None);
+                    add(
+                        e,
+                        ItemKind::Function,
+                        Some("export, not declared yet".into()),
+                        None,
+                    );
                 }
             }
             // Undeclared exports after what's declared, when they match as well.
@@ -299,7 +360,11 @@ impl Service for CService {
                 }
             }
         }
-        self.out.push(Answer::Completion { req, items, incomplete: false });
+        self.out.push(Answer::Completion {
+            req,
+            items,
+            incomplete: false,
+        });
         req
     }
 
@@ -327,7 +392,10 @@ impl Service for CService {
         let mut target = None;
         if !word.is_empty() {
             if let Some((line, col)) = Self::find_decl(&self.text, &word) {
-                target = Some(Target { path: self.path.clone(), pos: Pos { line, col } });
+                target = Some(Target {
+                    path: self.path.clone(),
+                    pos: Pos { line, col },
+                });
             } else {
                 for s in self.before.iter().rev() {
                     if let Some((line, col)) = Self::find_decl(&s.text, &word) {
@@ -340,7 +408,10 @@ impl Service for CService {
                         } else {
                             (s.path.clone(), line)
                         };
-                        target = Some(Target { path, pos: Pos { line, col } });
+                        target = Some(Target {
+                            path,
+                            pos: Pos { line, col },
+                        });
                         break;
                     }
                 }
@@ -381,31 +452,56 @@ mod tests {
     fn errors_hover_and_completion() {
         let mut s = svc();
         let a = s.poll();
-        let Answer::Diagnostics(d) = &a[0] else { panic!("{a:?}") };
+        let Answer::Diagnostics(d) = &a[0] else {
+            panic!("{a:?}")
+        };
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].start.line, 4);
 
         s.hover(Pos { line: 1, col: 18 });
-        let Answer::Hover { markdown: Some(md), .. } = &s.poll()[0] else { panic!() };
+        let Answer::Hover {
+            markdown: Some(md), ..
+        } = &s.poll()[0]
+        else {
+            panic!()
+        };
         assert!(md.contains("16 bytes, aligned to 4"), "{md}");
         assert!(md.contains("+12"), "{md}");
         assert!(md.contains("A rectangle."), "{md}");
 
         s.hover(Pos { line: 2, col: 10 });
-        let Answer::Hover { markdown: Some(md), .. } = &s.poll()[0] else { panic!() };
+        let Answer::Hover {
+            markdown: Some(md), ..
+        } = &s.poll()[0]
+        else {
+            panic!()
+        };
         assert!(md.contains("32 (0x20)") && md.contains("video"), "{md}");
 
         s.complete(Pos { line: 0, col: 0 });
-        let Answer::Completion { items, .. } = &s.poll()[0] else { panic!() };
+        let Answer::Completion { items, .. } = &s.poll()[0] else {
+            panic!()
+        };
         let find = |l: &str| items.iter().find(|i| i.label == l);
         assert!(find("SDL_Rect").is_some());
         assert!(find("DWORD").is_some(), "the prelude's types");
-        assert_eq!(find("SDL_Init").unwrap().detail.as_deref(), Some("int __cdecl SDL_Init(unsigned int flags)"));
-        assert_eq!(find("SDL_Quit").unwrap().detail.as_deref(), Some("export, not declared yet"));
+        assert_eq!(
+            find("SDL_Init").unwrap().detail.as_deref(),
+            Some("int __cdecl SDL_Init(unsigned int flags)")
+        );
+        assert_eq!(
+            find("SDL_Quit").unwrap().detail.as_deref(),
+            Some("export, not declared yet")
+        );
 
         // `SDL_Rect` in `struct SDL_Rect* bad(;`
         s.definition(Pos { line: 4, col: 8 });
-        let Answer::Definition { target: Some(t), .. } = &s.poll()[0] else { panic!() };
+        let Answer::Definition {
+            target: Some(t), ..
+        } = &s.poll()[0]
+        else {
+            panic!()
+        };
         assert_eq!(t.pos.line, 1);
     }
 }

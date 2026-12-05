@@ -2,7 +2,9 @@
 //! hold Markdown (what language servers send), parsed by `pulldown-cmark`
 //! and wrapped by `textwrap` to the grid; fenced code is coloured.
 
-use egui::{Color32, Context, CornerRadius, Id, LayerId, Order, Pos2, Rect, Stroke, StrokeKind, Vec2};
+use egui::{
+    Color32, Context, CornerRadius, Id, LayerId, Order, Pos2, Rect, Stroke, StrokeKind, Vec2,
+};
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
 use textwrap::core::Fragment;
 
@@ -45,7 +47,11 @@ fn words(runs: &[(String, Ink)]) -> Vec<Word> {
                 last.space = true;
             }
             if !w.is_empty() {
-                out.push(Word { text: w.to_owned(), ink: *ink, space: false });
+                out.push(Word {
+                    text: w.to_owned(),
+                    ink: *ink,
+                    space: false,
+                });
             }
         }
     }
@@ -58,11 +64,25 @@ fn wrap(runs: &[(String, Ink)], cols: usize, lead: &str, lead_ink: Ink, out: &mu
     let indent = width(lead);
     let room = cols.saturating_sub(indent).max(1);
     let words = words(runs);
-    for (k, line) in textwrap::wrap_algorithms::wrap_first_fit(&words, &[room as f64]).into_iter().enumerate() {
-        let pad = if k == 0 { lead.to_owned() } else { " ".repeat(indent) };
+    for (k, line) in textwrap::wrap_algorithms::wrap_first_fit(&words, &[room as f64])
+        .into_iter()
+        .enumerate()
+    {
+        let pad = if k == 0 {
+            lead.to_owned()
+        } else {
+            " ".repeat(indent)
+        };
         let mut l: Line = Vec::new();
         if !pad.is_empty() {
-            l.push((pad, if k == 0 { lead_ink } else { Ink::new(Color32::TRANSPARENT) }));
+            l.push((
+                pad,
+                if k == 0 {
+                    lead_ink
+                } else {
+                    Ink::new(Color32::TRANSPARENT)
+                },
+            ));
         }
         let mut used = 0;
         for (i, w) in line.iter().enumerate() {
@@ -139,10 +159,19 @@ pub fn layout(md: &str, cols: usize, p: &Palette) -> Vec<Line> {
         }
         i
     };
-    let flush = |runs: &mut Vec<(String, Ink)>, lead: &mut Option<String>, depth: usize, out: &mut Vec<Line>| {
+    let flush = |runs: &mut Vec<(String, Ink)>,
+                 lead: &mut Option<String>,
+                 depth: usize,
+                 out: &mut Vec<Line>| {
         let indent = "  ".repeat(depth.saturating_sub(1));
         match lead.take() {
-            Some(b) => wrap(runs, cols, &format!("{indent}{b}"), Ink::new(p.fg_muted), out),
+            Some(b) => wrap(
+                runs,
+                cols,
+                &format!("{indent}{b}"),
+                Ink::new(p.fg_muted),
+                out,
+            ),
             None if !runs.is_empty() => wrap(runs, cols, &indent, Ink::new(p.fg_muted), out),
             None => {}
         }
@@ -239,7 +268,11 @@ pub fn layout(md: &str, cols: usize, p: &Palette) -> Vec<Line> {
 /// Returns where it went.
 /// How big a card of `lines` is.
 pub fn size(lines: &[Line]) -> Vec2 {
-    let cols = lines.iter().map(|l| l.iter().map(|(s, _)| width(s)).sum::<usize>()).max().unwrap_or(0);
+    let cols = lines
+        .iter()
+        .map(|l| l.iter().map(|(s, _)| width(s)).sum::<usize>())
+        .max()
+        .unwrap_or(0);
     Vec2::new((cols + 2) as f32 * CW, lines.len() as f32 * CH + 8.0)
 }
 
@@ -259,7 +292,11 @@ pub fn paint_with(
 ) -> Rect {
     const PAD: f32 = 4.0;
     let p = pal(ctx);
-    let cols = lines.iter().map(|l| l.iter().map(|(s, _)| width(s)).sum::<usize>()).max().unwrap_or(0);
+    let cols = lines
+        .iter()
+        .map(|l| l.iter().map(|(s, _)| width(s)).sum::<usize>())
+        .max()
+        .unwrap_or(0);
     let size = Vec2::new((cols + 2) as f32 * CW, lines.len() as f32 * CH + 2.0 * PAD);
     let mut min = at;
     if min.x + size.x > screen.max.x - 1.0 {
@@ -272,8 +309,18 @@ pub fn paint_with(
     let layer = LayerId::new(Order::Tooltip, Id::unique(("editor-card", id)));
     let term = Term::new(ctx.layer_painter(layer));
     let radius = CornerRadius::same(RADIUS_ROUND as u8);
-    term.painter.rect_filled(rect.translate(Vec2::new(3.0, 4.0)), radius, p.shadow_overlay);
-    term.painter.rect(rect, radius, p.bg_raised, Stroke::new(STROKE_LIGHT, p.border), StrokeKind::Inside);
+    term.painter.rect_filled(
+        rect.translate(Vec2::new(3.0, 4.0)),
+        radius,
+        p.shadow_overlay,
+    );
+    term.painter.rect(
+        rect,
+        radius,
+        p.bg_raised,
+        Stroke::new(STROKE_LIGHT, p.border),
+        StrokeKind::Inside,
+    );
     extra(&term);
     for (k, line) in lines.iter().enumerate() {
         let mut x = rect.min.x + CW;
@@ -290,7 +337,10 @@ mod tests {
     use super::*;
 
     fn text(lines: &[Line]) -> Vec<String> {
-        lines.iter().map(|l| l.iter().map(|(s, _)| s.as_str()).collect()).collect()
+        lines
+            .iter()
+            .map(|l| l.iter().map(|(s, _)| s.as_str()).collect())
+            .collect()
     }
 
     #[test]
@@ -303,6 +353,9 @@ mod tests {
         assert!(t.contains(&"─".repeat(24)), "{t:?}");
         assert!(t.contains(&"Initialize the SDL".to_owned()), "{t:?}");
         assert!(t.contains(&"library, with flags set.".to_owned()), "{t:?}");
-        assert!(t.iter().any(|s| s.starts_with("• flags: what to start")), "{t:?}");
+        assert!(
+            t.iter().any(|s| s.starts_with("• flags: what to start")),
+            "{t:?}"
+        );
     }
 }

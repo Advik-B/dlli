@@ -3,14 +3,16 @@
 //! has a taskbar button and isn't owned by dlli's window, so it can sit
 //! beside or behind it.
 
-use egui::{Context, Id, Key, Modifiers, Pos2, Rect, Vec2, ViewportBuilder, ViewportCommand, ViewportId};
+use egui::{
+    Context, Id, Key, Modifiers, Pos2, Rect, Vec2, ViewportBuilder, ViewportCommand, ViewportId,
+};
 
 use super::{CallView, decls, form, script};
 use crate::config;
 use crate::pe::PeDoc;
 use crate::tui::grid::{CH, CW, Ink, Term, width};
-use crate::tui::theme::pal;
 use crate::tui::tabs::{self, tabs};
+use crate::tui::theme::pal;
 use crate::tui::titlebar::{self, titlebar};
 use crate::win;
 
@@ -37,7 +39,8 @@ pub fn show(
     }
     // Where it opens, worked out once: the builder must say the same thing
     // every frame, or egui would move the window back there.
-    let made: Option<config::Window> = ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(Id::unique("call-made"), || *place));
+    let made: Option<config::Window> =
+        ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(Id::unique("call-made"), || *place));
     let mut builder = ViewportBuilder::default()
         .with_title(TITLE)
         .with_app_id("dlli")
@@ -70,7 +73,8 @@ pub fn show(
         let screen = ctx.content_rect();
         ui.painter().rect_filled(screen, 0.0, p.bg);
         let rows = (screen.height() / CH).floor();
-        let title_r = Rect::from_min_size(screen.min, Vec2::new(screen.width(), titlebar::ROWS * CH));
+        let title_r =
+            Rect::from_min_size(screen.min, Vec2::new(screen.width(), titlebar::ROWS * CH));
         let hint_r = Rect::from_min_size(
             Pos2::new(screen.min.x, screen.min.y + (rows - 1.0) * CH),
             Vec2::new(screen.width(), CH),
@@ -88,12 +92,20 @@ pub fn show(
             Vec2::new(screen.width(), tabs::ROWS * CH),
         );
         let picked = ctx.input_mut(|i| {
-            [Key::Num1, Key::Num2, Key::Num3].into_iter().position(|k| i.consume_key(Modifiers::COMMAND, k))
+            [Key::Num1, Key::Num2, Key::Num3]
+                .into_iter()
+                .position(|k| i.consume_key(Modifiers::COMMAND, k))
         });
         if let Some(k) = picked {
             v.tab = k;
         }
-        tabs(ui, tabs_r, Id::unique("call-tabs"), &["Form", "Declarations", "Script"], &mut v.tab);
+        tabs(
+            ui,
+            tabs_r,
+            Id::unique("call-tabs"),
+            &["Form", "Declarations", "Script"],
+            &mut v.tab,
+        );
         let body = Rect::from_min_max(
             Pos2::new(screen.min.x, tabs_r.max.y + CH),
             Pos2::new(screen.max.x, hint_r.min.y),
