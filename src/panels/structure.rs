@@ -173,7 +173,12 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
         "strings",
         TAG,
         p.success,
-        "Strings".into(),
+        // The scan may still be finding them.
+        if doc.scanning.is_some() {
+            "Strings so far".into()
+        } else {
+            "Strings".into()
+        },
         Some(doc.strings.len()),
         false,
         Go::Panel(PanelId::Strings),

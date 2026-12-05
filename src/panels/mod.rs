@@ -144,6 +144,8 @@ pub struct Filtered {
     pub rows: Vec<usize>,
     key: Option<(u64, String, bool)>,
     pub focus_filter: bool,
+    /// `refresh_more`: rows up to here have been tested.
+    tested: usize,
 }
 
 impl Filtered {
@@ -175,6 +177,52 @@ impl Filtered {
         }
         self.key = Some(key);
         refiltered
+    }
+
+    /// `refresh` for a long list that grows while it's shown (the strings,
+    /// as the scan finds them): rows are tested as they come, and a new
+    /// filter goes through them a few milliseconds a frame rather than all
+    /// at once. Returns (the filter changed, rows still to test).
+    pub fn refresh_more(
+        &mut self,
+        generation: u64,
+        n: usize,
+        matches: impl Fn(usize, &str) -> bool,
+    ) -> (bool, bool) {
+        const BUDGET: std::time::Duration = std::time::Duration::from_millis(6);
+        let key = (generation, self.filter.to_lowercase(), false);
+        let mut refiltered = false;
+        if self.key.as_ref() != Some(&key) {
+            refiltered = self
+                .key
+                .as_ref()
+                .is_some_and(|k| k.0 == generation && k.1 != key.1);
+            if self.key.is_some() {
+                self.list = ListState::default();
+            }
+            self.rows.clear();
+            self.tested = 0;
+            self.key = Some(key);
+        }
+        let Some((_, q, _)) = &self.key else {
+            return (refiltered, false);
+        };
+        if q.is_empty() {
+            self.rows.extend(self.tested..n);
+            self.tested = n;
+            return (refiltered, false);
+        }
+        let t = std::time::Instant::now();
+        while self.tested < n {
+            let end = (self.tested + 4096).min(n);
+            self.rows
+                .extend((self.tested..end).filter(|&i| matches(i, q)));
+            self.tested = end;
+            if t.elapsed() > BUDGET {
+                break;
+            }
+        }
+        (refiltered, self.tested < n)
     }
 }
 

@@ -73,16 +73,10 @@ fn finish(doc: &mut PeDoc) {
         let end = start.saturating_add(s.raw_size as usize).min(bytes.len());
         s.entropy = scan::entropy(&bytes[start..end]);
     }
-    doc.block_entropy = scan::block_entropy(&bytes);
-    let sections = doc.sections.clone();
-    doc.strings = scan::strings(&bytes, 5, |off| {
-        sections.iter().position(|s| {
-            let start = s.raw_offset as usize;
-            off >= start && off < start.saturating_add(s.raw_size as usize)
-        })
-    });
+    // Strings and block entropy come later, from a background scan: see
+    // `scan::Scan` and `scan_now`.
     for d in &mut doc.data_dirs {
-        d.section = sections.iter().position(|s| s.contains_rva(d.rva));
+        d.section = doc.sections.iter().position(|s| s.contains_rva(d.rva));
     }
     if doc.checksum_stored != 0 && doc.checksum_stored != doc.checksum_computed {
         doc.warnings.push(format!(
@@ -90,6 +84,30 @@ fn finish(doc: &mut PeDoc) {
             doc.checksum_stored, doc.checksum_computed
         ));
     }
+}
+
+/// The sections' raw (start, end) offsets, for a scan to say where a string is.
+pub fn raw_ranges(doc: &PeDoc) -> Vec<(usize, usize)> {
+    doc.sections
+        .iter()
+        .map(|s| {
+            let start = s.raw_offset as usize;
+            (start, start.saturating_add(s.raw_size as usize))
+        })
+        .collect()
+}
+
+/// The strings and block entropy, here and now, for tests. The app runs
+/// `scan::Scan` instead.
+#[cfg(test)]
+pub fn scan_now(doc: &mut PeDoc) {
+    let ranges = raw_ranges(doc);
+    let bytes = doc.bytes.clone();
+    doc.strings = scan::strings(&bytes, 5, |off| {
+        ranges.iter().position(|&(s, e)| off >= s && off < e)
+    });
+    doc.block_entropy = scan::block_entropy(&bytes);
+    doc.scanning = None;
 }
 
 /// The PE checksum (as `CheckSumMappedFile` computes it). `skip` is the
@@ -614,6 +632,7 @@ macro_rules! bitness {
                     pdb_id,
                     block_entropy: Vec::new(),
                     strings: Vec::new(),
+                    scanning: Some(0.0),
                     warnings,
                 };
                 for r in &mut doc.resources {
@@ -755,6 +774,55 @@ bitness!(pe64, true, u64);
 mod tests {
     use super::*;
 
+    /// How long a big file takes to open, and where the time goes.
+    /// `cargo test --release large_file_timing -- --ignored --nocapture`
+    #[test]
+    #[ignore = "times a 180 MB file; run by hand, in release"]
+    fn large_file_timing() {
+        let path = Path::new(r"D:\SDK\Godot_v4.7.2-stable_win64\Godot_v4.7.2-stable_win64.exe");
+        if !path.is_file() {
+            eprintln!("skipped: {} isn't there", path.display());
+            return;
+        }
+        let t = std::time::Instant::now();
+        let bytes: Arc<[u8]> = std::fs::read(path).unwrap().into();
+        let read = t.elapsed();
+        let t = std::time::Instant::now();
+        let mut doc = parse(path, bytes.clone()).unwrap();
+        let parsed = t.elapsed();
+        let t = std::time::Instant::now();
+        let mut job = scan::Scan::start(bytes.clone(), raw_ranges(&doc), || {});
+        let (mut n, mut blocks) = (0, 0);
+        while !job.poll(|b| {
+            n += b.strings.len();
+            blocks += b.blocks.len();
+        }) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let scanned = t.elapsed();
+        let t = std::time::Instant::now();
+        let s = scan::strings(&bytes, 5, |_| None).len();
+        let strings = t.elapsed();
+        let t = std::time::Instant::now();
+        scan::block_entropy(&bytes);
+        let entropy = t.elapsed();
+        eprintln!(
+            "{} MB: read {read:?}, parse (usable) {parsed:?}; background scan {scanned:?} ({n} strings, {blocks} blocks), of which strings ~{strings:?} ({s}) and block entropy ~{entropy:?}",
+            bytes.len() / 1_000_000,
+        );
+        scan_now(&mut doc);
+        let t = std::time::Instant::now();
+        let hits = doc
+            .strings
+            .iter()
+            .filter(|s| s.text.to_lowercase().contains("vulkan"))
+            .count();
+        eprintln!(
+            "one filter pass over the strings: {:?} ({hits} hits)",
+            t.elapsed()
+        );
+    }
+
     #[test]
     fn dates() {
         assert_eq!(timestamp_note(0x5000_0000), "2012-07-13 11:01:20 UTC");
@@ -826,7 +894,16 @@ mod tests {
                 .is_some_and(|v| v.file_version.is_some())
         );
         assert_eq!(doc.checksum_stored, doc.checksum_computed);
-        assert!(!doc.strings.is_empty());
+        // The load leaves the strings to a scan.
+        assert!(doc.strings.is_empty() && doc.scanning.is_some());
+        let mut doc = doc;
+        scan_now(&mut doc);
+        assert!(!doc.strings.is_empty() && doc.scanning.is_none());
+        assert!(
+            doc.strings
+                .iter()
+                .any(|s| s.text.contains("KERNEL32") && s.section.is_some())
+        );
         let text = doc.sections.iter().find(|s| s.name == ".text").unwrap();
         assert!(text.executable() && text.entropy > 4.0);
     }

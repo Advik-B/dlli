@@ -172,7 +172,22 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
         ),
         ("Sections", doc.sections.len().to_string(), p.fg),
         ("Resources", doc.resources.len().to_string(), p.fg),
-        ("Strings", thousands(doc.strings.len()), p.fg),
+        (
+            "Strings",
+            match doc.scanning {
+                Some(f) => format!(
+                    "{} so far, scanning {:.0}%",
+                    thousands(doc.strings.len()),
+                    f * 100.0
+                ),
+                None => thousands(doc.strings.len()),
+            },
+            if doc.scanning.is_some() {
+                p.fg_muted
+            } else {
+                p.fg
+            },
+        ),
         (
             "PDB",
             doc.pdb.clone().unwrap_or_else(|| "none".into()),
@@ -265,8 +280,10 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
     let rows = 4usize;
     let cells = cols * rows;
     let blocks = &doc.block_entropy;
-    if !blocks.is_empty() {
-        let per = blocks.len() as f32 / cells as f32;
+    // Spread over the whole file, so a scan still going fills it from the left.
+    let total = doc.bytes.len().div_ceil(crate::pe::scan::BLOCK).max(1);
+    if total > 0 {
+        let per = total as f32 / cells as f32;
         for r in 0..rows {
             let mut line = String::with_capacity(cols * 3);
             for c in 0..cols {
@@ -275,7 +292,7 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
                 let b = (((i + 1) as f32 * per) as usize)
                     .max(a + 1)
                     .min(blocks.len());
-                if a >= blocks.len() {
+                if b > blocks.len() || a >= blocks.len() {
                     line.push(' ');
                     continue;
                 }
@@ -285,7 +302,10 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
             t.text(Pos2::new(pg.x, pg.y), &line, Ink::new(p.chart_2).plain());
             pg.y += CH;
         }
-        let legend = format!("low ░▒▓█ high  •  {} blocks", thousands(blocks.len()));
+        let legend = match doc.scanning {
+            Some(f) => format!("low ░▒▓█ high  •  scanning {:.0}%", f * 100.0),
+            None => format!("low ░▒▓█ high  •  {} blocks", thousands(blocks.len())),
+        };
         t.text(Pos2::new(pg.x, pg.y), &legend, Ink::new(p.fg_muted).fine());
         pg.y += CH;
     }

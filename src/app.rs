@@ -75,6 +75,8 @@ pub struct App {
     doc: Option<PeDoc>,
     deps: Option<DepCache>,
     loading: Option<(PathBuf, Receiver<Loaded>)>,
+    /// The open file's strings and block entropy, still being found.
+    scan: Option<crate::pe::scan::Scan>,
     failed: bool,
     generation: u64,
     focused: PanelId,
@@ -117,6 +119,7 @@ impl App {
             doc: None,
             deps: None,
             loading: None,
+            scan: None,
             failed: false,
             panel_rows: Default::default(),
             generation: 0,
@@ -242,6 +245,21 @@ impl App {
         self.failed = false;
     }
 
+    /// Takes in what the background scan found since last frame.
+    fn poll_scan(&mut self) {
+        let (Some(job), Some(doc)) = (&mut self.scan, &mut self.doc) else {
+            return;
+        };
+        let done = job.poll(|b| {
+            doc.strings.extend(b.strings);
+            doc.block_entropy.extend(b.blocks);
+        });
+        doc.scanning = (!done).then(|| job.fraction());
+        if done {
+            self.scan = None;
+        }
+    }
+
     fn poll_loading(&mut self, ctx: &Context) {
         let Some((_, rx)) = &self.loading else { return };
         let Ok(msg) = rx.try_recv() else { return };
@@ -271,6 +289,14 @@ impl App {
                     self.toasts
                         .push(ctx, Level::Success, format!("Opened {}", doc.file_name));
                 }
+                // Strings and entropy take a while in a big file: they come in
+                // behind the panels, which are usable now.
+                let wake = ctx.clone();
+                self.scan = Some(crate::pe::scan::Scan::start(
+                    doc.bytes.clone(),
+                    crate::pe::parse::raw_ranges(&doc),
+                    move || wake.request_repaint(),
+                ));
                 self.doc = Some(*doc);
                 self.deps = Some(cache);
                 self.generation += 1;
@@ -507,6 +533,7 @@ impl App {
                 if let Some(d) = self.doc.take() {
                     self.log(Level::Info, format!("closed {}", d.file_name));
                 }
+                self.scan = None;
                 self.deps = None;
                 self.sel = Sel::None;
                 self.reset_views();
@@ -1415,6 +1442,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         let p = pal(&ctx);
         self.poll_loading(&ctx);
+        self.poll_scan();
         self.call.timeout = std::time::Duration::from_secs(self.s.call_timeout);
         self.call.script_timeout = std::time::Duration::from_secs(self.s.script_timeout);
         self.call.editor_cmd.clone_from(&self.s.editor);
@@ -1605,7 +1633,13 @@ impl eframe::App for App {
             (None, _) if self.failed => {
                 ("ERROR", "the last file didn't open: see the Log".to_owned())
             }
-            (None, Some(d)) => ("READY", d.path.display().to_string()),
+            (None, Some(d)) => (
+                "READY",
+                match d.scanning {
+                    Some(f) => format!("scanning strings {:.0}% • {}", f * 100.0, d.path.display()),
+                    None => d.path.display().to_string(),
+                },
+            ),
             (None, None) => ("READY", "no file".to_owned()),
         };
         let mut segs: Vec<(String, Seg)> = Vec::new();

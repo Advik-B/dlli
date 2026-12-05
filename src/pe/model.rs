@@ -185,6 +185,9 @@ pub struct PeDoc {
     /// Entropy of each 256-byte block, 0..=8.
     pub block_entropy: Vec<f32>,
     pub strings: Vec<FoundString>,
+    /// The background scan for strings and block entropy: how far it has
+    /// got, 0..=1, or None once it's done.
+    pub scanning: Option<f32>,
     /// Things that were off but did not stop parsing.
     pub warnings: Vec<String>,
 }

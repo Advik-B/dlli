@@ -17,18 +17,36 @@ const COLS: [Col; 4] = [
     Col::grow("String", 20),
 ];
 
+/// Whether `hay` has `q` (lowercase) in it, ignoring ASCII case: the
+/// strings are ASCII, and this doesn't allocate for each of a million.
+fn contains_ci(hay: &str, q: &str) -> bool {
+    let (h, q) = (hay.as_bytes(), q.as_bytes());
+    q.is_empty() || h.windows(q.len()).any(|w| w.eq_ignore_ascii_case(q))
+}
+
 pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
     let p = pal(ui.ctx());
     let id = cx.id(PanelId::Strings);
     let v = &mut cx.views.strings;
-    let refiltered = v.refresh(cx.generation, false, doc.strings.len(), |i, q| {
-        doc.strings[i].text.to_lowercase().contains(q)
+    // The scan may still be finding them, and a filter over a million
+    // takes a few frames: both go a slice at a time.
+    let (refiltered, filtering) = v.refresh_more(cx.generation, doc.strings.len(), |i, q| {
+        contains_ci(&doc.strings[i].text, q)
     });
-    let count = format!(
+    if filtering {
+        ui.ctx().request_repaint();
+    }
+    let mut count = format!(
         "{} of {}",
         thousands(v.rows.len()),
         thousands(doc.strings.len())
     );
+    if let Some(f) = doc.scanning {
+        let (done, left) = crate::tui::widgets::bar(f, 10);
+        count = format!("{count}  {done}{left} {:.0}%", f * 100.0);
+    } else if filtering {
+        count.push_str("  filtering…");
+    }
     let body = filter_row(
         ui,
         rect,
@@ -88,7 +106,7 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
         },
         cx.nav,
     );
-    if rows.is_empty() {
+    if rows.is_empty() && !filtering && doc.scanning.is_none() {
         super::no_rows(ui, body, &v.filter, "strings");
     }
     BodyOut {
