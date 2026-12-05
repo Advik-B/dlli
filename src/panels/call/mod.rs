@@ -21,7 +21,7 @@ use crate::runner::{self, End, Event, Outcome, Running};
 use crate::sigs::{self, Resolved, Source, Sources};
 use crate::tui::dock::BodyOut;
 use crate::tui::grid::{CH, CW, Ink, STROKE_LIGHT, Term, truncate, width};
-use crate::tui::input::input;
+use crate::tui::input::{input, select_all};
 use crate::tui::list::{ListOpts, ListState, list};
 use crate::tui::theme::pal;
 use crate::tui::widgets::{Level, Tone, badge};
@@ -664,6 +664,10 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
                 let ry = args_r.min.y + (i - t.list.top) as f32 * CH;
                 let field = Rect::from_min_max(Pos2::new(vx, ry), Pos2::new(rect.max.x - CW, ry + CH));
                 let prompt = if ed.ty { "type " } else { "" };
+                // Opened with its value selected: typing replaces it.
+                if ed.focus {
+                    select_all(ui.ctx(), id.with("edit"), &ed.text);
+                }
                 let out = input(ui, field, id.with("edit"), &mut ed.text, "", prompt, std::mem::take(&mut ed.focus));
                 if out.submitted || run {
                     let done = if ed.ty {

@@ -43,6 +43,13 @@ pub fn input(
         ui.fonts_mut(|f| f.layout_job(job))
     };
 
+    // Focused before it's drawn: a TextEdit without focus drops any selection
+    // set for it (see `select_all`).
+    // The key that opened it (`/`, `t`) isn't typed into it.
+    if focus && !ui.memory(|m| m.has_focus(id)) {
+        ui.memory_mut(|m| m.request_focus(id));
+        ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Text(_))));
+    }
     let mut child = ui.new_child(UiBuilder::new().max_rect(field).id_salt(id));
     let te = egui::TextEdit::singleline(value)
         .id(id)
@@ -57,9 +64,6 @@ pub fn input(
         let shown = super::grid::truncate(placeholder, (field.width() / CW) as usize);
         term.text(field.min, &shown, Ink::new(p.fg_faint));
     }
-    if focus {
-        response.request_focus();
-    }
     let has_focus = response.has_focus() || response.lost_focus();
     let (submitted, cancelled) = if has_focus {
         ui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)))
@@ -72,4 +76,13 @@ pub fn input(
         submitted,
         cancelled,
     }
+}
+
+/// Selects all of `value` in the input `id`, so typing replaces it. Call it
+/// on the frame the input is asked to take focus.
+pub fn select_all(ctx: &egui::Context, id: Id, value: &str) {
+    let mut st = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
+    st.cursor
+        .set_char_range(Some(egui::text::CCursorRange::select_all_str(value)));
+    st.store(ctx, id);
 }
