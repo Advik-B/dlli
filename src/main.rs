@@ -49,14 +49,71 @@ fn main() -> eframe::Result {
             .with_maximized(w.maximized);
         centered = false;
     }
-    let options = eframe::NativeOptions {
-        viewport,
-        centered,
-        ..Default::default()
+    // Renderers, best first:
+    //   1. wgpu on a graphics card (DX12, Vulkan or its own OpenGL);
+    //   2. glow, for older cards that have only an OpenGL driver;
+    //   3. wgpu on the CPU (WARP on Windows): slow, but dlli still opens.
+    // wgpu would take the CPU adapter by itself when there's no card, so
+    // the first try turns it down to give glow its go.
+    // Whichever renderer gets as far as making the app takes the state.
+    let state = std::cell::RefCell::new(Some((path, settings, config, problem)));
+    let run = |renderer, cpu: bool| {
+        let mut options = eframe::NativeOptions {
+            viewport: viewport.clone(),
+            centered,
+            renderer,
+            ..Default::default()
+        };
+        if !cpu {
+            no_cpu_adapter(&mut options.wgpu_options);
+        }
+        eframe::run_native(
+            "dlli",
+            options,
+            Box::new(|cc| {
+                let (path, settings, config, problem) =
+                    state.borrow_mut().take().expect("the app is made only once");
+                Ok(Box::new(app::App::new(cc, path, settings, config, problem)))
+            }),
+        )
     };
-    eframe::run_native(
-        "dlli",
-        options,
-        Box::new(move |cc| Ok(Box::new(app::App::new(cc, path, settings, config, problem)))),
-    )
+    // Only a start that failed before the app was made goes on to the next
+    // renderer; a failure later, after the user has been working, ends it.
+    let unmade = || state.borrow().is_some();
+    let mut result = run(eframe::Renderer::Wgpu, false);
+    if result.is_err() && unmade() {
+        result = run(eframe::Renderer::Glow, false);
+    }
+    if result.is_err() && unmade() {
+        result = run(eframe::Renderer::Wgpu, true);
+    }
+    result
+}
+
+/// Has wgpu pick as it would, but never a CPU adapter: that's left to
+/// the last try, once glow has failed too.
+fn no_cpu_adapter(wgpu: &mut eframe::egui_wgpu::WgpuConfiguration) {
+    use eframe::wgpu::DeviceType;
+    let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut wgpu.wgpu_setup else {
+        return;
+    };
+    setup.native_adapter_selector = Some(std::sync::Arc::new(|adapters, surface| {
+        adapters
+            .iter()
+            .filter(|a| surface.is_none_or(|s| a.is_surface_supported(s)))
+            .filter_map(|a| {
+                let rank = match a.get_info().device_type {
+                    DeviceType::DiscreteGpu => 0,
+                    DeviceType::IntegratedGpu => 1,
+                    DeviceType::VirtualGpu => 2,
+                    DeviceType::Other => 3,
+                    DeviceType::Cpu => return None,
+                };
+                Some((rank, a))
+            })
+            // The first of the best, as wgpu's own pick does.
+            .min_by_key(|&(rank, _)| rank)
+            .map(|(_, a)| a.clone())
+            .ok_or_else(|| "no graphics card adapter".to_owned())
+    }));
 }
