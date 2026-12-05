@@ -30,7 +30,7 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
                 shown_name(func.name.as_deref(), func.demangled.as_deref(), demangle).to_owned()
             }
             (None, Some(o)) => format!("#{o}"),
-            _ => "?".to_owned(),
+            _ => "<unreadable>".to_owned(),
         }
     };
 

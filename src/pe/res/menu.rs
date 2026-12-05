@@ -109,7 +109,11 @@ const MAX_ITEMS: usize = 10_000;
 
 /// Parses a `MENU` resource.
 pub fn menu(b: &[u8]) -> Result<Menu, String> {
-    let mut r = Rd { b, at: 0 };
+    let mut r = Rd {
+        what: "menu template",
+        b,
+        at: 0,
+    };
     let version = r.u16()?;
     let offset = r.u16()? as usize;
     let mut count = 0;

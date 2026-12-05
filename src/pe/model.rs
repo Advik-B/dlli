@@ -224,19 +224,19 @@ impl PeDoc {
     pub fn section_of_offset(&self, off: usize) -> Option<usize> {
         self.sections.iter().position(|s| {
             let start = s.raw_offset as usize;
-            off >= start && off < start + s.raw_size as usize
+            off >= start && off < start.saturating_add(s.raw_size as usize)
         })
     }
 
     pub fn rva_to_offset(&self, rva: u32) -> Option<usize> {
         let s = &self.sections[self.section_of_rva(rva)?];
         let delta = rva - s.va;
-        (delta < s.raw_size).then(|| s.raw_offset as usize + delta as usize)
+        (delta < s.raw_size).then(|| (s.raw_offset as usize).saturating_add(delta as usize))
     }
 
     pub fn offset_to_rva(&self, off: usize) -> Option<u32> {
         let s = &self.sections[self.section_of_offset(off)?];
-        Some(s.va + (off - s.raw_offset as usize) as u32)
+        Some(s.va.wrapping_add((off - s.raw_offset as usize) as u32))
     }
 
     pub fn import_count(&self) -> usize {

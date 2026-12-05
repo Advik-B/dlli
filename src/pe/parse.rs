@@ -34,10 +34,30 @@ pub fn parse(path: &Path, bytes: Arc<[u8]>) -> Result<PeDoc, LoadError> {
     if bytes.len() < 2 || &bytes[..2] != b"MZ" {
         return Err(LoadError::NotPe("no MZ header".into()));
     }
-    let mut doc = match pelite::PeFile::from_bytes(&bytes[..]) {
-        Ok(pelite::Wrap::T32(file)) => pe32::build(path, file),
-        Ok(pelite::Wrap::T64(file)) => pe64::build(path, file),
-        Err(e) => return Err(LoadError::NotPe(e.to_string())),
+    let file =
+        pelite::PeFile::from_bytes(&bytes[..]).map_err(|e| LoadError::NotPe(e.to_string()))?;
+    let sections = match &file {
+        pelite::Wrap::T32(f) => pelite::pe32::Pe::section_headers(*f).image(),
+        pelite::Wrap::T64(f) => pelite::pe64::Pe::section_headers(*f).image(),
+    };
+    // pelite checks a read's alignment against its address, not where it
+    // sits in the file, so a section whose file offset and address disagree
+    // mod 8 would be read through misaligned pointers. Windows wouldn't map
+    // such a file either.
+    if let Some(s) = sections.iter().find(|s| {
+        s.SizeOfRawData != 0 && s.PointerToRawData.wrapping_sub(s.VirtualAddress) % 8 != 0
+    }) {
+        let name = String::from_utf8_lossy(&s.Name);
+        return Err(LoadError::NotPe(format!(
+            "section {} is at file offset {:X} but address {:X}, which don't line up",
+            name.trim_end_matches('\0'),
+            s.PointerToRawData,
+            s.VirtualAddress
+        )));
+    }
+    let mut doc = match file {
+        pelite::Wrap::T32(file) => pe32::build(path, file),
+        pelite::Wrap::T64(file) => pe64::build(path, file),
     };
     doc.bytes = bytes;
     finish(&mut doc);
@@ -50,14 +70,15 @@ fn finish(doc: &mut PeDoc) {
     doc.checksum_computed = checksum(&bytes, doc.headers.get(2).map(|g| g.offset + 64));
     for s in &mut doc.sections {
         let start = (s.raw_offset as usize).min(bytes.len());
-        let end = (start + s.raw_size as usize).min(bytes.len());
+        let end = start.saturating_add(s.raw_size as usize).min(bytes.len());
         s.entropy = scan::entropy(&bytes[start..end]);
     }
     doc.block_entropy = scan::block_entropy(&bytes);
     let sections = doc.sections.clone();
     doc.strings = scan::strings(&bytes, 5, |off| {
         sections.iter().position(|s| {
-            off >= s.raw_offset as usize && off < (s.raw_offset + s.raw_size) as usize
+            let start = s.raw_offset as usize;
+            off >= start && off < start.saturating_add(s.raw_size as usize)
         })
     });
     for d in &mut doc.data_dirs {
@@ -65,7 +86,7 @@ fn finish(doc: &mut PeDoc) {
     }
     if doc.checksum_stored != 0 && doc.checksum_stored != doc.checksum_computed {
         doc.warnings.push(format!(
-            "warning: stored checksum {:08X} differs from computed {:08X}",
+            "stored checksum {:08X} differs from computed {:08X}",
             doc.checksum_stored, doc.checksum_computed
         ));
     }
@@ -101,8 +122,13 @@ fn field(name: &'static str, raw: impl Into<u64>, size: u8, note: impl Into<Stri
 }
 
 fn timestamp_note(t: u32) -> String {
-    // Reproducible builds store a hash here, not a time.
-    if t == 0 || t > 0x7000_0000 {
+    // Reproducible builds store a hash here, not a time: anything before
+    // PE existed or more than a year from now isn't a date.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(u64::from(u32::MAX), |d| d.as_secs());
+    let t64 = u64::from(t);
+    if t64 < 631_152_000 || t64 > now + 365 * 86_400 {
         return "not a date (reproducible build hash?)".into();
     }
     let days = t as i64 / 86_400;
@@ -223,14 +249,14 @@ fn walk_resources(
     warnings: &mut Vec<String>,
 ) {
     let Ok(root) = res.root() else {
-        warnings.push("warning: resource directory is unreadable".into());
+        warnings.push("resource directory is unreadable".into());
         return;
     };
     for ty in root.entries() {
         let kind = match ty.name() {
             Ok(Name::Id(id)) => resource_type_name(id),
             Ok(n) => name_string(&n),
-            Err(_) => "?".into(),
+            Err(_) => "<unreadable>".into(),
         };
         let Some(names) = ty.entry().ok().and_then(|e| e.dir()) else {
             continue;
@@ -239,7 +265,7 @@ fn walk_resources(
             let name = nm
                 .name()
                 .map(|n| name_string(&n))
-                .unwrap_or_else(|_| "?".into());
+                .unwrap_or_else(|_| "<unreadable>".into());
             let Some(langs) = nm.entry().ok().and_then(|e| e.dir()) else {
                 continue;
             };
@@ -247,7 +273,7 @@ fn walk_resources(
                 let lang = match lg.name() {
                     Ok(Name::Id(id)) => format!("{id:04X}"),
                     Ok(n) => name_string(&n),
-                    Err(_) => "?".into(),
+                    Err(_) => "<unreadable>".into(),
                 };
                 let Some(data) = lg.entry().ok().and_then(|e| e.data()) else {
                     continue;
@@ -437,11 +463,11 @@ macro_rules! bitness {
                                     });
                                 }
                             }
-                            Err(e) => warnings.push(format!("warning: export table: {e}")),
+                            Err(e) => warnings.push(format!("export table: {e}")),
                         }
                     }
                     Err(pelite::Error::Null) => {}
-                    Err(e) => warnings.push(format!("warning: export directory: {e}")),
+                    Err(e) => warnings.push(format!("export directory: {e}")),
                 }
 
                 // Imports
@@ -452,19 +478,18 @@ macro_rules! bitness {
                             let name = desc
                                 .dll_name()
                                 .map(|n| n.to_string())
-                                .unwrap_or_else(|_| "?".into());
+                                .unwrap_or_else(|_| "<unreadable>".into());
                             let first_thunk = desc.image().FirstThunk;
                             let mut functions = Vec::new();
                             match desc.int() {
                                 Ok(int) => {
                                     for (i, imp) in int.enumerate() {
-                                        let iat_rva = first_thunk + (i * ptr as usize) as u32;
+                                        let iat_rva =
+                                            first_thunk.wrapping_add((i * ptr as usize) as u32);
                                         functions.push(import_fn(imp.ok(), iat_rva));
                                     }
                                 }
-                                Err(e) => {
-                                    warnings.push(format!("warning: imports from {name}: {e}"))
-                                }
+                                Err(e) => warnings.push(format!("imports from {name}: {e}")),
                             }
                             imports.push(ImportModule {
                                 name,
@@ -474,7 +499,7 @@ macro_rules! bitness {
                         }
                     }
                     Err(pelite::Error::Null) => {}
-                    Err(e) => warnings.push(format!("warning: import directory: {e}")),
+                    Err(e) => warnings.push(format!("import directory: {e}")),
                 }
                 delay_imports(&file, &mut imports, &mut warnings);
 
@@ -482,10 +507,26 @@ macro_rules! bitness {
                 let mut resources = Vec::new();
                 let mut version = None;
                 let mut manifest = None;
-                match file.resources() {
+                // pelite checks alignment within the slice it reads, not in
+                // memory: a directory at an odd file offset would be read
+                // through misaligned pointers. Turn those down.
+                let misaligned = file
+                    .data_directory()
+                    .get(2)
+                    .filter(|d| d.VirtualAddress != 0)
+                    .and_then(|d| file.rva_to_file_offset(d.VirtualAddress).ok())
+                    .is_some_and(|off| off % 4 != 0);
+                let res = if misaligned {
+                    Err(pelite::Error::Misaligned)
+                } else {
+                    file.resources()
+                };
+                match res {
                     Ok(res) => {
                         walk_resources(&res, &mut resources, &mut warnings);
-                        if let Ok(vi) = res.version_info() {
+                        // pelite panics on some damaged version blocks.
+                        let read = std::panic::catch_unwind(|| {
+                            let vi = res.version_info().ok()?;
                             let info = vi.file_info();
                             let lang = info.langs.first().copied();
                             let mut strings = Vec::new();
@@ -495,17 +536,21 @@ macro_rules! bitness {
                                         .push((k.to_owned(), v.trim_end_matches('\0').to_owned()))
                                 });
                             }
-                            version = Some(Version {
+                            Some(Version {
                                 file_version: info.fixed.map(|f| f.dwFileVersion.to_string()),
                                 product_version: info.fixed.map(|f| f.dwProductVersion.to_string()),
                                 strings,
                                 language: lang.map(|l| l.to_string()),
-                            });
+                            })
+                        });
+                        match read {
+                            Ok(v) => version = v,
+                            Err(_) => warnings.push("version block is damaged".into()),
                         }
                         manifest = res.manifest().ok().map(str::to_owned);
                     }
                     Err(pelite::Error::Null) => {}
-                    Err(e) => warnings.push(format!("warning: resource directory: {e}")),
+                    Err(e) => warnings.push(format!("resource directory: {e}")),
                 }
 
                 let pdb = file
@@ -600,7 +645,7 @@ macro_rules! bitness {
                         iat_rva,
                     },
                     None => ImportFn {
-                        name: Some("?".into()),
+                        name: Some("<unreadable>".into()),
                         ordinal: None,
                         hint: None,
                         demangled: None,
@@ -624,9 +669,9 @@ macro_rules! bitness {
                 const ORDINAL_FLAG: u64 = 1 << (std::mem::size_of::<$thunk>() * 8 - 1);
                 let ptr = std::mem::size_of::<$thunk>() as u32;
                 for i in 0..256u32 {
-                    let at = dir.VirtualAddress + i * 32;
+                    let at = dir.VirtualAddress.wrapping_add(i * 32);
                     let Ok(desc) = file.derva_copy::<[u32; 8]>(at) else {
-                        warnings.push("warning: delay import directory is cut short".into());
+                        warnings.push("delay import directory is cut short".into());
                         return;
                     };
                     let [attrs, name_rva, _hmod, iat, int, ..] = desc;
@@ -643,17 +688,18 @@ macro_rules! bitness {
                     let name = file
                         .derva_c_str(rva(name_rva))
                         .map(|n| n.to_string())
-                        .unwrap_or_else(|_| "?".into());
+                        .unwrap_or_else(|_| "<unreadable>".into());
                     let mut functions = Vec::new();
                     for j in 0..65_536u32 {
-                        let Ok(thunk) = file.derva_copy::<$thunk>(rva(int) + j * ptr) else {
+                        let Ok(thunk) = file.derva_copy::<$thunk>(rva(int).wrapping_add(j * ptr))
+                        else {
                             break;
                         };
                         let thunk = thunk as u64;
                         if thunk == 0 {
                             break;
                         }
-                        let iat_rva = rva(iat) + j * ptr;
+                        let iat_rva = rva(iat).wrapping_add(j * ptr);
                         if thunk & ORDINAL_FLAG != 0 {
                             functions.push(ImportFn {
                                 name: None,
@@ -665,7 +711,10 @@ macro_rules! bitness {
                         } else {
                             let hn = rva(thunk as u32);
                             let hint = file.derva_copy::<u16>(hn).ok();
-                            let fname = file.derva_c_str(hn + 2).map(|n| n.to_string()).ok();
+                            let fname = file
+                                .derva_c_str(hn.wrapping_add(2))
+                                .map(|n| n.to_string())
+                                .ok();
                             functions.push(ImportFn {
                                 demangled: fname.as_deref().and_then(demangle),
                                 name: fname,

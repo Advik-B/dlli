@@ -2,6 +2,8 @@
 
 pub mod demangle;
 pub mod deps;
+#[cfg(test)]
+mod fuzz;
 pub mod model;
 pub mod parse;
 pub mod res;

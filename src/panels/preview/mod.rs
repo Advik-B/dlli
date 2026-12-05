@@ -86,7 +86,8 @@ pub fn handles(kind: &str) -> bool {
 }
 
 fn data<'a>(doc: &'a PeDoc, r: &Resource) -> Option<&'a [u8]> {
-    doc.bytes.get(r.offset?..r.offset? + r.size as usize)
+    let at = r.offset?;
+    doc.bytes.get(at..at.checked_add(r.size as usize)?)
 }
 
 fn texture(ctx: &Context, name: String, img: &Image, opts: TextureOptions) -> TextureHandle {

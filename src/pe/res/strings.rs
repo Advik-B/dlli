@@ -9,10 +9,14 @@ pub fn string_block(name: &str, b: &[u8]) -> Result<Vec<(u32, String)>, String> 
     let n: u32 = name
         .strip_prefix('#')
         .and_then(|n| n.parse().ok())
-        .filter(|&n| n > 0)
+        .filter(|n| (1..=4096).contains(n))
         .ok_or_else(|| format!("{name} isn't a string block number"))?;
     let first = (n - 1) * 16;
-    let mut r = Rd { b, at: 0 };
+    let mut r = Rd {
+        what: "string block",
+        b,
+        at: 0,
+    };
     let mut out = Vec::new();
     for i in 0..16 {
         let len = r.u16().map_err(|_| "string block is cut short")? as usize;

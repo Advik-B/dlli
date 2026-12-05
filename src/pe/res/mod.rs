@@ -273,7 +273,7 @@ fn chan(v: u32, mask: u32) -> u8 {
     }
     let shift = mask.trailing_zeros();
     let max = mask >> shift;
-    (((v & mask) >> shift) * 255 / max) as u8
+    ((((v & mask) >> shift) as u64 * 255) / max as u64) as u8
 }
 
 /// One entry of a `GROUP_ICON` / `GROUP_CURSOR` directory.
@@ -306,19 +306,24 @@ pub fn group(b: &[u8]) -> Result<Vec<GroupEntry>, String> {
         .collect()
 }
 
+/// Reads a resource template; `what` names it in errors ("menu template").
 struct Rd<'a> {
+    what: &'static str,
     b: &'a [u8],
     at: usize,
 }
 
 impl Rd<'_> {
+    fn short(&self) -> String {
+        format!("{} is cut short", self.what)
+    }
     fn u16(&mut self) -> Result<u16, String> {
-        let v = u16_at(self.b, self.at).ok_or("dialog template is cut short")?;
+        let v = u16_at(self.b, self.at).ok_or_else(|| self.short())?;
         self.at += 2;
         Ok(v)
     }
     fn u32(&mut self) -> Result<u32, String> {
-        let v = u32_at(self.b, self.at).ok_or("dialog template is cut short")?;
+        let v = u32_at(self.b, self.at).ok_or_else(|| self.short())?;
         self.at += 4;
         Ok(v)
     }
@@ -326,7 +331,7 @@ impl Rd<'_> {
         self.u16().map(|v| v as i16)
     }
     fn u8(&mut self) -> Result<u8, String> {
-        let v = *self.b.get(self.at).ok_or("dialog template is cut short")?;
+        let v = *self.b.get(self.at).ok_or_else(|| self.short())?;
         self.at += 1;
         Ok(v)
     }
@@ -341,7 +346,7 @@ impl Rd<'_> {
         Ok(String::from_utf16_lossy(&units))
     }
     fn name_or_id(&mut self) -> Result<NameOrId, String> {
-        match u16_at(self.b, self.at).ok_or("dialog template is cut short")? {
+        match u16_at(self.b, self.at).ok_or_else(|| self.short())? {
             0 => {
                 self.at += 2;
                 Ok(NameOrId::None)

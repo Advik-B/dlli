@@ -71,7 +71,11 @@ pub const DS_SETFONT: u32 = 0x40;
 
 /// Parses a `DIALOG` resource, classic (DLGTEMPLATE) or extended (DLGTEMPLATEEX).
 pub fn dialog(b: &[u8]) -> Result<Dialog, String> {
-    let mut r = Rd { b, at: 0 };
+    let mut r = Rd {
+        what: "dialog template",
+        b,
+        at: 0,
+    };
     let extended = u16_at(b, 0) == Some(1) && u16_at(b, 2) == Some(0xFFFF);
     let (help_id, ex_style, style) = if extended {
         r.at = 4;
