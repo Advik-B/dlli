@@ -1,13 +1,11 @@
-//! The child: `dlli --session`. It loads the module (running its DllMain),
-//! then runs each chunk of Lua it's sent, in one Lua state, on its main
-//! thread, so what a script sets up is still there for the next one. In
-//! between it keeps the thread's window messages flowing, so windows the
-//! module made don't hang.
+//! The child: `dlli --session`. It runs one script the way `luajit` would:
+//! it loads the module (running its DllMain), runs the script from the top
+//! on its main thread, closes the Lua state (so `ffi.gc` finalizers run)
+//! and exits, which lets the module clean up as it does at any exit.
 
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
-use std::sync::mpsc::{TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 use mlua::{HookTriggers, Lua, Value, VmState};
@@ -20,9 +18,7 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
 use windows_sys::Win32::System::LibraryLoader::{
     LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW, SetDllDirectoryW,
 };
-use windows_sys::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, INFINITE, SetEvent, TerminateProcess,
-};
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, QS_ALLINPUT,
     TranslateMessage,
@@ -121,10 +117,7 @@ fn set_up(lua: &Lua, hello: &Hello) -> mlua::Result<()> {
     g.set(
         "__dlli_print",
         lua.create_function(|_, text: String| {
-            send(&Reply::Print {
-                id: RUN.load(Ordering::SeqCst) as u64,
-                text,
-            });
+            send(&Reply::Print { text });
             Ok(())
         })?,
     )?;
@@ -156,6 +149,18 @@ fn set_up(lua: &Lua, hello: &Hello) -> mlua::Result<()> {
     lua.load(include_str!("runtime.lua"))
         .set_name("@dlli/runtime.lua")
         .exec()?;
+    // As `luajit script.lua` has them: `arg[0]` is the script, and
+    // `require` finds the modules beside it first.
+    let script = hello.script.to_string_lossy().into_owned();
+    let arg = lua.create_table()?;
+    arg.set(0, script.as_str())?;
+    g.set("arg", arg)?;
+    if let Some(dir) = hello.script.parent() {
+        let package: mlua::Table = g.get("package")?;
+        let path: String = package.get("path")?;
+        let d = dir.to_string_lossy();
+        package.set("path", format!(r"{d}\?.lua;{d}\?\init.lua;{path}"))?;
+    }
     // Loops that never call into dlli still look at Stop now and then.
     lua.set_hook(HookTriggers::new().every_nth_instruction(10_000), |_, _| {
         stopped()?;
@@ -163,22 +168,27 @@ fn set_up(lua: &Lua, hello: &Hello) -> mlua::Result<()> {
     })
 }
 
-/// The id of the run under way, for prints.
-static RUN: AtomicIsize = AtomicIsize::new(0);
-
-fn run(lua: &Lua, id: u64, name: &str, chunk: &str) -> Reply {
-    STOP.store(false, Ordering::SeqCst);
-    RUN.store(id as isize, Ordering::SeqCst);
+/// Runs the script from the top; how it ended.
+fn run(lua: &Lua, hello: &Hello) -> Reply {
+    let name = hello
+        .script
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "script.lua".into());
+    let name = name.as_str();
     let t0 = Instant::now();
     let micros = || t0.elapsed().as_micros() as u64;
     let fail = |message: String, traceback: String| Reply::Error {
-        id,
         line: error_line(&message, name),
         message,
         traceback,
         micros: micros(),
     };
-    let f = match lua.load(chunk).set_name(format!("@{name}")).into_function() {
+    let f = match lua
+        .load(hello.chunk.as_str())
+        .set_name(format!("@{name}"))
+        .into_function()
+    {
         Ok(f) => f,
         Err(mlua::Error::SyntaxError { message, .. }) => return fail(message, String::new()),
         Err(e) => return fail(e.to_string(), String::new()),
@@ -197,7 +207,6 @@ fn run(lua: &Lua, id: u64, name: &str, chunk: &str) -> Reply {
                 _ => Vec::new(),
             };
             Reply::Done {
-                id,
                 values,
                 micros: micros(),
             }
@@ -300,46 +309,25 @@ pub fn child_main() -> i32 {
         return 1;
     }
 
-    // Requests arrive on their own thread; the event wakes the main one.
-    // SAFETY: an unnamed auto-reset event.
-    let wake = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) } as isize;
-    let (tx, rx) = channel::<Request>();
-    std::thread::spawn(move || {
+    // Stop arrives on its own thread while the script has the main one.
+    std::thread::spawn(|| {
         for line in std::io::stdin().lines() {
             let Ok(line) = line else { break };
-            match serde_json::from_str::<Request>(&line) {
-                Ok(Request::Stop) => STOP.store(true, Ordering::SeqCst),
-                Ok(r) => {
-                    if tx.send(r).is_err() {
-                        break;
-                    }
-                }
-                Err(_) => continue,
+            if let Ok(Request::Stop) = serde_json::from_str::<Request>(&line) {
+                STOP.store(true, Ordering::SeqCst);
             }
-            // SAFETY: the event lives as long as the process.
-            unsafe { SetEvent(wake as HANDLE) };
         }
-        // dlli has gone: so does this.
-        drop(tx);
-        unsafe { SetEvent(wake as HANDLE) };
+        // dlli has gone: the script stops too.
+        STOP.store(true, Ordering::SeqCst);
     });
 
     send(&Reply::Ready {
         pid: std::process::id(),
     });
-    loop {
-        match rx.try_recv() {
-            Ok(Request::Run { id, name, chunk }) => send(&run(&lua, id, &name, &chunk)),
-            Ok(Request::Stop) => {}
-            Err(TryRecvError::Disconnected) => break,
-            Err(TryRecvError::Empty) => {
-                pump();
-                let h = wake as HANDLE;
-                // SAFETY: one valid handle.
-                unsafe { MsgWaitForMultipleObjects(1, &h, 0, INFINITE, QS_ALLINPUT) };
-            }
-        }
-    }
+    send(&run(&lua, &hello));
+    // Closing the state runs the script's finalizers (ffi.gc), as at the
+    // end of any script; then the process exits and the module unloads.
+    drop(lua);
     0
 }
 

@@ -32,6 +32,7 @@ const HEADER: &str = "\
 # floats_stay     floating panels stay on screen when dlli is minimised
 # call_timeout    seconds a called function may run before it is stopped
 #                 (0: no limit)
+# script_timeout  seconds a script may run before it is stopped (0: no limit)
 # editor          how 'open ↗' opens a declarations file or script in another
 #                 editor: a command with {file}, {line} and {col} in it, as
 #                 \"code -g {file}:{line}:{col}\" or \"notepad++ -n{line} {file}\"
@@ -71,6 +72,8 @@ pub struct Settings {
     pub floats_stay: bool,
     /// Seconds a called function may run; 0 for no limit.
     pub call_timeout: u64,
+    /// Seconds a script may run; 0 for no limit.
+    pub script_timeout: u64,
     /// The outside editor's command; empty for the Windows default.
     pub editor: String,
     pub recent: Vec<PathBuf>,
@@ -94,6 +97,7 @@ impl Default for Settings {
             isolate_previews: true,
             floats_stay: true,
             call_timeout: 10,
+            script_timeout: 0,
             editor: String::new(),
             recent: Vec::new(),
             window: None,

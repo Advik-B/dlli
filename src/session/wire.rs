@@ -1,13 +1,13 @@
-//! What dlli and a `--session` child say to each other. Requests go in as
-//! JSON lines on the child's stdin (the first one says what to load);
-//! replies come back as JSON lines on a named pipe, so whatever the module
-//! prints on stdout stays its own.
+//! What dlli and a `--session` child say to each other. The script goes in
+//! as one JSON line on the child's stdin, and Stop can follow it; replies
+//! come back as JSON lines on a named pipe, so whatever the module prints
+//! on stdout stays its own.
 
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-/// The first line: the module and what's known about it.
+/// The first line: the module, what's known about it, and the script.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Hello {
     pub module: PathBuf,
@@ -17,38 +17,31 @@ pub struct Hello {
     pub cdef: String,
     /// Every constant, wide ones too (LuaJIT's own stop at 32 bits).
     pub consts: Vec<(String, i64)>,
+    /// Where the script lives (`scripts\SDL2.dll.lua`): its name in error
+    /// messages, `arg[0]`, and the folder `require` looks in first.
+    pub script: PathBuf,
+    /// Its text, as saved.
+    pub chunk: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Request {
-    /// Run a chunk of Lua. `name` is the file it came from (`SDL2.dll.lua`),
-    /// for error messages.
-    Run {
-        id: u64,
-        name: String,
-        chunk: String,
-    },
-    /// Stop the run under way.
+    /// Stop the script.
     Stop,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Reply {
-    /// The module is loaded (its DllMain ran) and runs can start.
+    /// The module is loaded (its DllMain ran) and the script is starting.
     Ready { pid: u32 },
-    /// It couldn't be loaded; the session is over.
+    /// It couldn't be loaded; the process is over.
     LoadFailed { code: u32, message: String },
-    /// `print(...)` from a script.
-    Print { id: u64, text: String },
-    /// A run ended; what it returned, as text.
-    Done {
-        id: u64,
-        values: Vec<String>,
-        micros: u64,
-    },
-    /// A run failed. `line` is where in the chunk, when known.
+    /// `print(...)` from the script.
+    Print { text: String },
+    /// The script ran to its end; what it returned, as text.
+    Done { values: Vec<String>, micros: u64 },
+    /// The script failed. `line` is where in it, when known.
     Error {
-        id: u64,
         message: String,
         traceback: String,
         line: Option<u32>,

@@ -1,12 +1,11 @@
-//! Sessions: one live child per module that runs LuaJIT scripts against it,
-//! so state (an `SDL_Init`, a handle) lasts from one run to the next.
-//!
-//! The child is `dlli --session` (or `dlli-x86.exe --session` for 32-bit
-//! modules), in a job of its own: when the session ends, so does anything
-//! the module started. Unlike the Call form's one-shot children, it stays
-//! up until it's restarted, closed, or the module takes it down.
+//! Scripts: a Lua file run against the open module, the way `luajit
+//! script.lua` would run it. Each run is a process of its own,
+//! `dlli --session` (or `dlli-x86.exe --session` for 32-bit modules), in a
+//! job: it loads the module, runs the script from the top, and exits when
+//! the script ends. Nothing lasts from one run to the next, and when a run
+//! is stopped, so is anything the module started.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 
 pub mod wire;
@@ -38,93 +37,86 @@ pub fn new_lua() -> mlua::Result<mlua::Lua> {
     Ok(lua)
 }
 
-/// What a session says, as it happens.
+/// What a run says, as it happens.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
-    /// The module loaded; runs can start.
+    /// The module loaded; the script is starting.
     Ready { pid: u32 },
-    /// `print` from run `id`.
-    Print { id: u64, text: String },
+    /// `print` from the script.
+    Print(String),
     /// What the module wrote to stdout (`err` false) or stderr.
     Output { err: bool, text: String },
-    Done {
-        id: u64,
-        values: Vec<String>,
-        micros: u64,
-    },
+    /// The script ran to its end and returned these.
+    Done { values: Vec<String>, micros: u64 },
     Error {
-        id: u64,
         message: String,
         traceback: String,
         line: Option<u32>,
         micros: u64,
     },
-    /// The session is over, and why.
+    /// The process is gone, and why. Always the last event.
     Ended(String),
 }
 
-/// A session under way. Dropping it ends the child.
-pub struct Session {
+/// What a script runs with.
+pub struct Script<'a> {
+    /// The module it calls into.
+    pub module: &'a Path,
+    /// The declarations, for `ffi.cdef`, and every constant.
+    pub cdef: &'a str,
+    pub consts: Vec<(String, i64)>,
+    /// The script's file and its text.
+    pub path: &'a Path,
+    pub chunk: &'a str,
+}
+
+/// A script running. Dropping it ends the process.
+pub struct Run {
     pub rx: Receiver<Event>,
     #[cfg(windows)]
     inner: parent::Inner,
-    next: u64,
-    /// The declarations it started with (scripts see these until a restart).
-    pub cdef: String,
     pub module: PathBuf,
 }
 
-impl Session {
-    /// Starts a session for `module` in `helper`. `wake` is called when
-    /// something arrives.
+impl Run {
+    /// Starts `script` in `helper`. `wake` is called when something arrives.
     pub fn start(
         helper: PathBuf,
-        module: PathBuf,
-        cdef: String,
-        consts: Vec<(String, i64)>,
+        script: Script<'_>,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self, String> {
         #[cfg(windows)]
         {
-            let (inner, rx) = parent::start(&helper, &module, &cdef, consts, wake)?;
+            let (inner, rx) = parent::start(
+                &helper,
+                script.module,
+                script.cdef,
+                script.consts,
+                script.path,
+                script.chunk,
+                wake,
+            )?;
             Ok(Self {
                 rx,
                 inner,
-                next: 1,
-                cdef,
-                module,
+                module: script.module.to_path_buf(),
             })
         }
         #[cfg(not(windows))]
         {
-            let _ = (helper, module, cdef, consts, wake);
+            let _ = (helper, script, wake);
             Err("scripts need Windows".into())
         }
     }
 
-    /// Runs a chunk; its events carry the id returned.
-    pub fn run(&mut self, name: &str, chunk: &str) -> u64 {
-        let id = self.next;
-        self.next += 1;
-        #[cfg(windows)]
-        self.inner.send(&wire::Request::Run {
-            id,
-            name: name.to_owned(),
-            chunk: chunk.to_owned(),
-        });
-        #[cfg(not(windows))]
-        let _ = (name, chunk);
-        id
-    }
-
-    /// Asks the run under way to stop. A script stuck in native code
-    /// can't hear it; [`Session::kill`] ends those.
+    /// Asks the script to stop. One stuck in native code can't hear it;
+    /// [`Run::kill`] ends those.
     pub fn stop(&mut self) {
         #[cfg(windows)]
         self.inner.send(&wire::Request::Stop);
     }
 
-    /// Ends the session now.
+    /// Ends the process now.
     pub fn kill(&mut self) {
         #[cfg(windows)]
         self.inner.kill();
@@ -175,27 +167,9 @@ mod tests {
 
         use super::super::*;
 
-        fn next(s: &Session) -> Event {
-            s.rx.recv_timeout(Duration::from_secs(20))
-                .expect("an event")
-        }
-
-        /// Waits for the end of run `id`, collecting its prints.
-        fn finish(s: &Session, id: u64) -> (Event, Vec<String>) {
-            let mut prints = Vec::new();
-            loop {
-                match next(s) {
-                    Event::Print { id: i, text } if i == id => prints.push(text),
-                    e @ (Event::Done { id: i, .. } | Event::Error { id: i, .. }) if i == id => {
-                        return (e, prints);
-                    }
-                    e @ Event::Ended(_) => return (e, prints),
-                    _ => {}
-                }
-            }
-        }
-
-        fn kernel32() -> Session {
+        /// Every event of one run of `chunk` against this build's kernel32,
+        /// up to `Ended`. `stop_after` asks it to stop after that long.
+        fn run(chunk: &str, stop_after: Option<Duration>) -> Vec<Event> {
             // This build's own kernel32: the 32-bit one lives in SysWOW64.
             let dir = if cfg!(target_pointer_width = "64") {
                 "System32"
@@ -204,87 +178,131 @@ mod tests {
             };
             let module = PathBuf::from(format!(r"C:\Windows\{dir}\kernel32.dll"));
             let cdef =
-                "unsigned int __stdcall GetTickCount(void);\nstatic const int SIXTEEN = 16;\n"
-                    .to_owned();
+                "unsigned int __stdcall GetTickCount(void);\nstatic const int SIXTEEN = 16;\n";
             let consts = vec![("SIXTEEN".to_owned(), 16), ("WIDE".to_owned(), 1 << 40)];
+            let script = std::env::temp_dir().join("dlli-test").join("t.lua");
             let exe = std::env::current_exe().unwrap();
-            let s = Session::start(exe, module, cdef, consts, || {}).unwrap();
-            let first = next(&s);
-            assert!(matches!(first, Event::Ready { .. }), "{first:?}");
-            s
+            let mut r = Run::start(
+                exe,
+                Script {
+                    module: &module,
+                    cdef,
+                    consts,
+                    path: &script,
+                    chunk,
+                },
+                || {},
+            )
+            .unwrap();
+            let started = std::time::Instant::now();
+            let mut asked = false;
+            let mut events = Vec::new();
+            loop {
+                if let Some(after) = stop_after
+                    && !asked
+                    && started.elapsed() > after
+                {
+                    r.stop();
+                    asked = true;
+                }
+                match r.rx.recv_timeout(Duration::from_millis(50)) {
+                    Ok(e @ Event::Ended(_)) => {
+                        events.push(e);
+                        return events;
+                    }
+                    Ok(e) => events.push(e),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        assert!(started.elapsed() < Duration::from_secs(20), "{events:?}");
+                    }
+                    Err(e) => panic!("{e}: {events:?}"),
+                }
+            }
+        }
+
+        /// The event that says how the script ended.
+        fn end(events: &[Event]) -> &Event {
+            events
+                .iter()
+                .find(|e| matches!(e, Event::Done { .. } | Event::Error { .. }))
+                .unwrap_or_else(|| panic!("no end: {events:?}"))
         }
 
         #[test]
-        fn state_lasts_between_runs() {
-            let mut s = kernel32();
-            let id = s.run("t.lua", "local k = dlli.load()\nT = k.GetTickCount()\nprint('tick', T > 0)\nreturn k.SIXTEEN, k.WIDE");
-            let (e, prints) = finish(&s, id);
-            assert_eq!(prints, vec!["tick\ttrue".to_owned()]);
-            let Event::Done { values, .. } = e else {
-                panic!("{e:?}")
+        fn a_script_runs_once_and_its_process_ends() {
+            let events = run(
+                "local k = dlli.load()\nT = k.GetTickCount()\nprint('tick', T > 0)\nprint(arg[0])\nreturn k.SIXTEEN, k.WIDE",
+                None,
+            );
+            assert!(matches!(events[0], Event::Ready { .. }), "{events:?}");
+            let prints: Vec<&str> = events
+                .iter()
+                .filter_map(|e| match e {
+                    Event::Print(t) => Some(t.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(prints[0], "tick\ttrue");
+            assert!(prints[1].ends_with(r"dlli-test\t.lua"), "{prints:?}");
+            let Event::Done { values, .. } = end(&events) else {
+                panic!("{events:?}")
             };
-            assert_eq!(values, vec!["16".to_owned(), "1099511627776".to_owned()]);
-            let id = s.run("t.lua", "return T ~= nil, 'still here'");
-            let (e, _) = finish(&s, id);
-            let Event::Done { values, .. } = e else {
-                panic!("{e:?}")
+            assert_eq!(values, &["16".to_owned(), "1099511627776".to_owned()]);
+            assert_eq!(
+                events.last(),
+                Some(&Event::Ended("the process ended".into()))
+            );
+        }
+
+        #[test]
+        fn nothing_lasts_from_one_run_to_the_next() {
+            run("T = 1", None);
+            let events = run("return T == nil", None);
+            let Event::Done { values, .. } = end(&events) else {
+                panic!("{events:?}")
             };
-            assert_eq!(values, vec!["true".to_owned(), "\"still here\"".to_owned()]);
+            assert_eq!(values, &["true".to_owned()]);
         }
 
         #[test]
         fn errors_say_where() {
-            let mut s = kernel32();
-            let id = s.run("t.lua", "local x = 1\nerror('boom')");
-            let (e, _) = finish(&s, id);
-            let Event::Error { message, line, .. } = e else {
-                panic!("{e:?}")
+            let events = run("local x = 1\nerror('boom')", None);
+            let Event::Error { message, line, .. } = end(&events) else {
+                panic!("{events:?}")
             };
             assert!(message.contains("boom"), "{message}");
-            assert_eq!(line, Some(2));
-            let id = s.run("t.lua", "local = 1");
-            let (e, _) = finish(&s, id);
-            let Event::Error { line, .. } = e else {
-                panic!("{e:?}")
+            assert_eq!(*line, Some(2));
+            let events = run("local = 1", None);
+            let Event::Error { line, .. } = end(&events) else {
+                panic!("{events:?}")
             };
-            assert_eq!(line, Some(1));
-            // The session is still fine.
-            let id = s.run("t.lua", "return 1");
-            assert!(matches!(finish(&s, id).0, Event::Done { .. }));
+            assert_eq!(*line, Some(1));
         }
 
         #[test]
         fn stop_ends_a_loop() {
-            let mut s = kernel32();
-            let busy = s.run("t.lua", "local n = 0\nwhile true do n = n + 1 end");
-            std::thread::sleep(Duration::from_millis(300));
-            s.stop();
-            let (e, _) = finish(&s, busy);
-            let Event::Error { message, .. } = e else {
-                panic!("{e:?}")
-            };
-            assert_eq!(message, "stopped");
-            let sleepy = s.run("t.lua", "while true do dlli.sleep(1000) end");
-            std::thread::sleep(Duration::from_millis(300));
-            s.stop();
-            let (e, _) = finish(&s, sleepy);
-            assert!(
-                matches!(e, Event::Error { ref message, .. } if message == "stopped"),
-                "{e:?}"
-            );
+            for chunk in [
+                "local n = 0\nwhile true do n = n + 1 end",
+                "while true do dlli.sleep(1000) end",
+            ] {
+                let events = run(chunk, Some(Duration::from_millis(300)));
+                assert!(
+                    matches!(end(&events), Event::Error { message, .. } if message == "stopped"),
+                    "{events:?}"
+                );
+            }
         }
     }
 }
 
-/// The SDL hello world in `examples/sdl2`, through a session, against
-/// LÖVE's SDL2.dll. It opens a window for two seconds, so it only runs
-/// when asked: `cargo test sdl_hello -- --ignored`.
+/// The SDL hello world in `examples/sdl2` against LÖVE's SDL2.dll. It
+/// opens a window for two seconds, so it only runs when asked:
+/// `cargo test sdl_hello -- --ignored`.
 #[cfg(all(test, windows, target_pointer_width = "64"))]
 mod sdl {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::time::Duration;
 
-    use super::{Event, Session};
+    use super::{Event, Run, Script};
     use crate::ctype::cparse::{self, Mode};
     use crate::ctype::{TypeDb, cdef};
 
@@ -294,7 +312,10 @@ mod sdl {
     #[ignore = "opens a window; needs LÖVE's SDL2.dll"]
     fn sdl_hello() {
         let module = PathBuf::from(SDL2);
-        assert!(module.is_file(), "{SDL2} isn't there");
+        if !module.is_file() {
+            eprintln!("skipped: {SDL2} isn't there");
+            return;
+        }
         let mut db = TypeDb::with_prelude(8);
         cparse::parse(
             &mut db,
@@ -302,21 +323,27 @@ mod sdl {
             Mode::C,
         )
         .unwrap();
-        let consts = cdef::consts(&db).into_iter().collect();
         let exe = std::env::current_exe().unwrap();
-        let mut s = Session::start(exe, module, cdef::cdef(&db), consts, || {}).unwrap();
-        let next = |s: &Session| {
-            s.rx.recv_timeout(Duration::from_secs(30))
-                .expect("an event")
-        };
-        let e = next(&s);
-        assert!(matches!(e, Event::Ready { .. }), "{e:?}");
-
-        let id = s.run("hello.lua", include_str!("../../examples/sdl2/hello.lua"));
+        let r = Run::start(
+            exe,
+            Script {
+                module: &module,
+                cdef: &cdef::cdef(&db),
+                consts: cdef::consts(&db).into_iter().collect(),
+                path: Path::new("hello.lua"),
+                chunk: include_str!("../../examples/sdl2/hello.lua"),
+            },
+            || {},
+        )
+        .unwrap();
         let mut prints = Vec::new();
         let end = loop {
-            match next(&s) {
-                Event::Print { id: i, text } if i == id => prints.push(text),
+            match r
+                .rx
+                .recv_timeout(Duration::from_secs(30))
+                .expect("an event")
+            {
+                Event::Print(text) => prints.push(text),
                 e @ (Event::Done { .. } | Event::Error { .. } | Event::Ended(_)) => break e,
                 _ => {}
             }

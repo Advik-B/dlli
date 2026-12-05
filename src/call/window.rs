@@ -142,6 +142,10 @@ pub fn show(
         });
         crate::app::track(&ctx, place);
         if close {
+            // A script dies with its window, as one run from a terminal would.
+            if let Some(s) = &mut v.script {
+                s.end("the Call window was closed");
+            }
             v.open = false;
             v.pick = None;
             v.edit = None;

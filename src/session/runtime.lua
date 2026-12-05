@@ -1,5 +1,5 @@
--- What a session's scripts run with: the dlli table. It runs once, when
--- the session starts, with these from dlli:
+-- What a script runs with: the dlli table. It runs once, before the
+-- script, with these from dlli:
 --   __dlli_module  the module's full path
 --   __dlli_cdef    its declarations, for ffi.cdef
 --   __dlli_consts  every constant by name

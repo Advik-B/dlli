@@ -1166,6 +1166,7 @@ impl eframe::App for App {
         let p = pal(&ctx);
         self.poll_loading(&ctx);
         self.call.timeout = std::time::Duration::from_secs(self.s.call_timeout);
+        self.call.script_timeout = std::time::Duration::from_secs(self.s.script_timeout);
         self.call.editor_cmd.clone_from(&self.s.editor);
         self.call.poll(&ctx);
         for (level, text) in std::mem::take(&mut self.call.log) {

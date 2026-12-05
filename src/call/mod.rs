@@ -50,6 +50,8 @@ pub struct CallView {
     pub export: Option<usize>,
     /// The `call_timeout` setting, set by the app each frame.
     pub timeout: Duration,
+    /// The `script_timeout` setting, likewise (zero: no limit).
+    pub script_timeout: Duration,
     /// Lines for the Log, taken by the app.
     pub log: Vec<(Level, String)>,
     sources: Option<(u64, Sources)>,
@@ -173,7 +175,11 @@ impl CallView {
     /// Takes what the running call has said; called by the app every frame.
     pub fn poll(&mut self, ctx: &Context) {
         if let Some(s) = &mut self.script {
-            s.poll();
+            s.poll(self.script_timeout);
+            // The timer by Run, the time-out and Stop's grace need frames.
+            if s.is_running() {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
         }
         if !self.told_update
             && let Some(v) = sigs::winmd::update()

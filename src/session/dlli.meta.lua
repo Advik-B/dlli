@@ -31,3 +31,10 @@ function dlli.pump() end
 --- Waits `ms` milliseconds, running window messages meanwhile.
 ---@param ms integer
 function dlli.sleep(ms) end
+
+--- A value as readable text, the way dlli shows what a script returns:
+--- strings quoted, tables as `{ k = v, ... }` (two levels deep, 20 items),
+--- a NULL pointer as `NULL`.
+---@param v any
+---@return string
+function dlli.inspect(v) end

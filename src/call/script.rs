@@ -1,7 +1,7 @@
 //! The Script tab: `scripts/<file>.lua` beside dlli.exe in the editor, with
-//! the embedded Lua language server behind it, and a session (one live
-//! LuaJIT process on the open file) to run it in. State lasts from one run
-//! to the next until Restart.
+//! the embedded Lua language server behind it. Run runs the script the way
+//! `luajit` would: from the top, in a new process on the open file, which
+//! ends with the script. Nothing lasts from one run to the next.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -16,14 +16,14 @@ use crate::editor::lua::{self, LuaService};
 use crate::editor::view::Editor;
 use crate::pe::PeDoc;
 use crate::runner;
-use crate::session::{Event, Session};
+use crate::session::{Event, Run, Script};
 use crate::tui::grid::{CH, CW, Ink, Term, truncate};
 use crate::tui::theme::pal;
 use crate::tui::widgets::{Level, button, spinner, tooltip};
 
-/// How long Stop waits for a script to notice before ending the session
-/// (native code can't hear it).
-const STOP_GRACE: Duration = Duration::from_secs(2);
+/// How long a script has to notice Stop (native code can't), or its
+/// process to exit after the script ended, before the process is ended.
+const GRACE: Duration = Duration::from_secs(2);
 /// Output lines kept.
 const OUT_MAX: usize = 4000;
 
@@ -38,19 +38,27 @@ enum Out {
     Trace,
 }
 
-struct RunNow {
-    id: u64,
-    /// The chunk started this many lines into the file.
-    offset: u32,
+/// The script running now.
+struct Running {
+    process: Run,
     started: Instant,
+    /// When Stop was asked for, or the time-out reached.
     stop_at: Option<Instant>,
+    /// When the script came to its end (its process is exiting).
+    ended_at: Option<Instant>,
+}
+
+/// How the last run went, for the line by the buttons.
+enum Last {
+    Done(String),
+    Failed(String),
 }
 
 pub struct ScriptTab {
     pub editor: Editor,
     dir: PathBuf,
-    session: Option<Session>,
-    run: Option<RunNow>,
+    running: Option<Running>,
+    last: Option<Last>,
     out: Vec<(Out, String)>,
     confirm: bool,
     /// The library's declarations as last written for the language server
@@ -62,9 +70,9 @@ pub struct ScriptTab {
 
 fn starter(doc: &PeDoc) -> String {
     format!(
-        "-- A script on {f}. ctrl+enter runs it (or what's selected); what it\n\
-         -- returns shows below. The session keeps its state from run to run\n\
-         -- until Restart, so set things up once and call into them after.\n\
+        "-- A script on {f}. ctrl+enter runs it from the top in a new process,\n\
+         -- as luajit would, and the process ends with the script. What it\n\
+         -- prints and returns shows below.\n\
          --\n\
          -- dlli.load() gives the library with decls\\{f}.h declared; ffi is\n\
          -- LuaJIT's. Hover anything for its docs.\n\
@@ -90,8 +98,8 @@ impl ScriptTab {
         Ok(Self {
             editor: Editor::open(&path, Box::new(service)),
             dir,
-            session: None,
-            run: None,
+            running: None,
+            last: None,
             out: Vec::new(),
             confirm: false,
             stub_for: None,
@@ -110,7 +118,7 @@ impl ScriptTab {
 
     /// Keeps the stub, the cdef and the open file in step with the module
     /// and its declarations.
-    fn follow(&mut self, doc: &PeDoc, db: &Arc<TypeDb>) {
+    pub(super) fn follow(&mut self, doc: &PeDoc, db: &Arc<TypeDb>) {
         let key = (doc.path.clone(), Arc::as_ptr(db) as usize);
         if self.stub_for.as_ref() == Some(&key) {
             return;
@@ -134,62 +142,64 @@ impl ScriptTab {
                 }
                 self.editor.retarget(&path);
             }
-            // A session belongs to one module.
-            if self.session.as_ref().is_some_and(|s| s.module != doc.path) {
-                self.end_session("the open file changed");
+            // A run belongs to one module.
+            if self
+                .running
+                .as_ref()
+                .is_some_and(|r| r.process.module != doc.path)
+            {
+                self.end("the open file changed");
             }
         }
     }
 
-    fn end_session(&mut self, why: &str) {
-        if let Some(mut s) = self.session.take() {
-            s.kill();
-            self.say(Out::Info, &format!("session ended: {why}"));
+    /// Ends the script under way, if any, now.
+    pub(super) fn end(&mut self, why: &str) {
+        if let Some(mut r) = self.running.take() {
+            r.process.kill();
+            if r.ended_at.is_none() {
+                self.say(Out::Error, &format!("error: {why}"));
+                self.last = Some(Last::Failed(why.to_owned()));
+            }
         }
-        self.run = None;
     }
 
-    /// Takes what the session has said; called every frame.
-    pub fn poll(&mut self) {
+    /// Takes what the script has said; called every frame. `timeout` is
+    /// the `script_timeout` setting (zero: none).
+    pub fn poll(&mut self, timeout: Duration) {
         let mut events = Vec::new();
-        if let Some(s) = &self.session {
-            while let Ok(e) = s.rx.try_recv() {
+        if let Some(r) = &self.running {
+            while let Ok(e) = r.process.rx.try_recv() {
                 events.push(e);
             }
         }
         for e in events {
             match e {
-                Event::Ready { pid } => {
-                    self.say(Out::Info, &format!("session started (process {pid})"))
-                }
-                Event::Print { text, .. } => self.say(Out::Print, &text),
+                Event::Ready { pid } => self.say(Out::Info, &format!("started in process {pid}")),
+                Event::Print(text) => self.say(Out::Print, &text),
                 Event::Output { err, text } => {
                     self.say(if err { Out::Stderr } else { Out::Stdout }, &text)
                 }
-                Event::Done { id, values, micros } => {
-                    if self.run.as_ref().is_some_and(|r| r.id != id) {
-                        continue;
-                    }
+                Event::Done { values, micros } => {
                     let took = took(micros);
                     let line = if values.is_empty() {
-                        format!("done  {took}")
+                        format!("✓ done  {took}")
                     } else {
-                        format!("→ {}  {took}", values.join(", "))
+                        format!("✓ returned {}  {took}", values.join(", "))
                     };
                     self.say(Out::Result, &line);
-                    self.run = None;
+                    self.last = Some(Last::Done(format!("✓ done in {took}")));
+                    if let Some(r) = &mut self.running {
+                        r.ended_at = Some(Instant::now());
+                    }
                 }
                 Event::Error {
-                    id,
                     message,
                     traceback,
                     line,
                     micros,
                 } => {
-                    if self.run.as_ref().is_some_and(|r| r.id != id) {
-                        continue;
-                    }
-                    self.say(Out::Error, &format!("{message}  {}", took(micros)));
+                    self.say(Out::Error, &format!("error: {message}  {}", took(micros)));
                     // dlli's own frames (the runtime's xpcall) say nothing useful.
                     let trace: Vec<&str> = traceback
                         .lines()
@@ -198,36 +208,56 @@ impl ScriptTab {
                         })
                         .collect();
                     if trace.len() > 1 {
-                        self.say(
-                            Out::Trace,
-                            &trace.join(
-                                "
-",
-                            ),
-                        );
+                        self.say(Out::Trace, &trace.join("\n"));
                     }
-                    if let (Some(l), Some(r)) = (line, &self.run) {
-                        let at = r.offset + l.saturating_sub(1);
+                    if let Some(l) = line {
+                        let at = l.saturating_sub(1);
                         self.editor.mark(at, message.clone());
                         self.editor.goto(at, 0);
                     }
-                    self.run = None;
+                    self.last = Some(Last::Failed(message));
+                    if let Some(r) = &mut self.running {
+                        r.ended_at = Some(Instant::now());
+                    }
                 }
                 Event::Ended(why) => {
-                    self.say(Out::Error, &format!("session ended: {why}"));
-                    self.session = None;
-                    self.run = None;
+                    // A script that ended said so already; one that didn't
+                    // was taken down (a crash, os.exit, the module).
+                    if self.running.as_ref().is_some_and(|r| r.ended_at.is_none()) {
+                        self.say(Out::Error, &format!("error: {why}"));
+                        self.last = Some(Last::Failed(why));
+                    }
+                    self.running = None;
                 }
             }
         }
-        // Stop wasn't heard: native code. End the session.
-        if self
-            .run
-            .as_ref()
-            .and_then(|r| r.stop_at)
-            .is_some_and(|t| t.elapsed() > STOP_GRACE)
+        let Some(r) = &mut self.running else { return };
+        let now = Instant::now();
+        // The time-out: ask it to stop, as Stop does.
+        if !timeout.is_zero()
+            && r.stop_at.is_none()
+            && r.ended_at.is_none()
+            && r.started.elapsed() > timeout
         {
-            self.end_session("the script didn't stop within 2 s (stuck in native code?)");
+            r.process.stop();
+            r.stop_at = Some(now);
+            let s = timeout.as_secs();
+            self.say(
+                Out::Info,
+                &format!("stopping: it ran past the {s} s time-out (Settings › Script time-out)"),
+            );
+            return;
+        }
+        if r.ended_at.is_some_and(|t| now - t > GRACE) {
+            // The script is over but the process hangs on (the module's
+            // clean-up, say): end it.
+            self.say(
+                Out::Info,
+                "the process didn't exit after the script; ended it",
+            );
+            self.end("");
+        } else if r.stop_at.is_some_and(|t| now - t > GRACE) {
+            self.end("the script didn't stop within 2 s (stuck in native code?), so its process was ended");
         }
     }
 
@@ -237,7 +267,7 @@ impl ScriptTab {
         doc: &PeDoc,
         confirmed: &mut std::collections::HashSet<PathBuf>,
     ) {
-        if self.run.is_some() {
+        if self.running.is_some() {
             return;
         }
         if !confirmed.contains(&doc.path) && !self.confirm {
@@ -249,33 +279,15 @@ impl ScriptTab {
         if self.editor.dirty()
             && let Err(e) = self.editor.save()
         {
-            self.say(Out::Error, &format!("couldn't save the script: {e}"));
+            self.say(Out::Error, &format!("error: couldn't save the script: {e}"));
         }
-        if self.session.is_none() {
-            let helper = match runner::helper(doc.machine) {
-                Ok(h) => h,
-                Err(e) => return self.say(Out::Error, &e),
-            };
-            let c = ctx.clone();
-            match Session::start(
-                helper,
-                doc.path.clone(),
-                self.cdef.clone(),
-                self.consts.clone(),
-                move || c.request_repaint(),
-            ) {
-                Ok(s) => self.session = Some(s),
-                Err(e) => return self.say(Out::Error, &format!("the session didn't start: {e}")),
+        let helper = match runner::helper(doc.machine) {
+            Ok(h) => h,
+            Err(e) => {
+                self.say(Out::Error, &format!("error: {e}"));
+                self.last = Some(Last::Failed(e));
+                return;
             }
-        }
-        // The selection, or all of it.
-        let (chunk, offset) = match self.editor.selection(ctx) {
-            Some(sel) => {
-                let start = self.editor.text().find(&sel).unwrap_or(0);
-                let offset = self.editor.text()[..start].matches('\n').count() as u32;
-                (sel, offset)
-            }
-            None => (self.editor.text().to_owned(), 0),
         };
         let name = self
             .editor
@@ -284,29 +296,49 @@ impl ScriptTab {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         self.editor.clear_mark();
-        let what = if offset > 0 || chunk.len() < self.editor.text().len() {
-            "the selection"
-        } else {
-            name.as_str()
-        };
-        self.say(Out::Info, &format!("── running {what}"));
-        let Some(s) = &mut self.session else { return };
-        let id = s.run(&name, &chunk);
-        self.run = Some(RunNow {
-            id,
-            offset,
-            started: Instant::now(),
-            stop_at: None,
-        });
+        self.say(Out::Info, &format!("── running {name}"));
+        let c = ctx.clone();
+        let started = Run::start(
+            helper,
+            Script {
+                module: &doc.path,
+                cdef: &self.cdef,
+                consts: self.consts.clone(),
+                path: self.editor.path(),
+                chunk: self.editor.text(),
+            },
+            move || c.request_repaint(),
+        );
+        match started {
+            Ok(process) => {
+                self.running = Some(Running {
+                    process,
+                    started: Instant::now(),
+                    stop_at: None,
+                    ended_at: None,
+                });
+                self.last = None;
+            }
+            Err(e) => {
+                self.say(Out::Error, &format!("error: the script didn't start: {e}"));
+                self.last = Some(Last::Failed(e));
+            }
+        }
     }
 
     fn stop(&mut self) {
-        if let (Some(s), Some(r)) = (&mut self.session, &mut self.run)
+        if let Some(r) = &mut self.running
             && r.stop_at.is_none()
+            && r.ended_at.is_none()
         {
-            s.stop();
+            r.process.stop();
             r.stop_at = Some(Instant::now());
         }
+    }
+
+    /// Whether a script is running (and its process is up).
+    pub(super) fn is_running(&self) -> bool {
+        self.running.is_some()
     }
 }
 
@@ -354,29 +386,30 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
         return Vec::new();
     };
     s.follow(doc, &db);
-    s.poll();
     if let Some(line) = add {
         s.editor.append(&line);
     }
 
-    // Keys first, so the editor doesn't take them.
-    let (run_key, stop_key, restart_key) = ui.input_mut(|i| {
+    // Keys first, so the editor doesn't take them. While Run asks first,
+    // enter answers yes and esc no, as in the form.
+    let asking = s.confirm;
+    let (run_key, stop_key, yes_key, no_key) = ui.input_mut(|i| {
         (
             i.consume_key(Modifiers::COMMAND, Key::Enter),
             i.consume_key(Modifiers::COMMAND, Key::Period),
-            i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::R),
+            asking && i.consume_key(Modifiers::NONE, Key::Enter),
+            asking && i.consume_key(Modifiers::NONE, Key::Escape),
         )
     });
 
-    // The row of buttons, and how the session stands.
+    // The row of buttons, and how the script stands.
     let y = rect.min.y;
-    let mut run = run_key;
+    let mut run = run_key || yes_key;
     let mut stop = stop_key;
-    let mut restart = restart_key;
     let mut x;
     if s.confirm {
         let msg = format!(
-            "This runs {}'s own code (DllMain, then your script) in a new process.",
+            "Runs {}'s DllMain, then your script, in a new process.",
             doc.file_name
         );
         let w = term.text(
@@ -387,17 +420,17 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
         let yes = button(ui, Pos2::new(w + CW, y), "Run it", true);
         let no = button(ui, yes.rect.max + Vec2::new(CW, -CH), "Cancel", false);
         run |= yes.clicked();
-        if no.clicked() {
+        if no.clicked() || no_key {
             s.confirm = false;
         }
         x = no.rect.max.x;
     } else {
-        let main = if s.run.is_some() {
+        let main = if s.running.is_some() {
             let b = button(ui, Pos2::new(x0, y), "Stop", false);
             tooltip(
                 &ctx,
                 &b,
-                "ctrl+. — ends the session if the script doesn't stop in 2 s",
+                "ctrl+. — its process is ended if the script doesn't stop within 2 s",
             );
             stop |= b.clicked();
             b
@@ -406,21 +439,14 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
             tooltip(
                 &ctx,
                 &b,
-                "ctrl+enter — runs the selection, or the whole script",
+                "ctrl+enter — runs the script from the top in a new process",
             );
             run |= b.clicked();
             b
         };
-        let r = button(ui, main.rect.max + Vec2::new(CW, -CH), "Restart", false);
-        tooltip(
-            &ctx,
-            &r,
-            "ctrl+shift+r — a new session: state and declarations start over",
-        );
-        restart |= r.clicked();
-        x = r.rect.max.x + 2.0 * CW;
-        let (note, ink) = match (&s.session, &s.run) {
-            (_, Some(r)) => {
+        x = main.rect.max.x + 2.0 * CW;
+        let (note, ink) = match (&s.running, &s.last) {
+            (Some(r), _) => {
                 let what = if r.stop_at.is_some() {
                     "stopping"
                 } else {
@@ -436,12 +462,12 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
                     Ink::new(p.info),
                 )
             }
-            (Some(se), None) if se.cdef != s.cdef => (
-                "declarations changed: Restart to use them".into(),
-                Ink::new(p.warning),
+            (None, Some(Last::Done(t))) => (t.clone(), Ink::new(p.success)),
+            (None, Some(Last::Failed(why))) => (
+                truncate(&format!("error: {}", why.lines().next().unwrap_or("")), 48),
+                Ink::new(p.error),
             ),
-            (Some(_), None) => ("● session live".into(), Ink::new(p.success)),
-            (None, None) => ("no session yet".into(), Ink::new(p.fg_faint)),
+            (None, None) => ("not run yet".into(), Ink::new(p.fg_muted)),
         };
         x = term.text(Pos2::new(x, y), &note, ink);
     }
@@ -523,8 +549,8 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
     if s.out.is_empty() {
         term.text(
             Pos2::new(x0, split),
-            "What runs print and return shows here.",
-            Ink::new(p.fg_faint),
+            "What the script prints and returns shows here.",
+            Ink::new(p.fg_muted),
         );
     } else {
         let n = s.out.len();
@@ -539,7 +565,7 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
                         ui.allocate_exact_size(Vec2::new(out_r.width(), CH), Sense::hover());
                     let (kind, text) = &s.out[i];
                     let ink = match kind {
-                        Out::Info => Ink::new(p.fg_faint),
+                        Out::Info => Ink::new(p.fg_muted),
                         Out::Print => Ink::new(p.fg),
                         Out::Stdout => Ink::new(p.fg_muted),
                         Out::Stderr => Ink::new(p.warning),
@@ -553,10 +579,6 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
     }
 
     // --- what was asked for -------------------------------------------------------------
-    if restart {
-        s.end_session("restarted");
-        s.editor.clear_mark();
-    }
     if stop {
         s.stop();
     }
@@ -569,11 +591,10 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
     }
 
     let mut hints: Hints = vec![("ctrl+enter", "run")];
-    if s.run.is_some() {
+    if s.running.is_some() {
         hints.push(("ctrl+.", "stop"));
     }
     hints.extend([
-        ("ctrl+shift+r", "restart"),
         ("ctrl+space", "complete"),
         ("F12", "definition"),
         ("ctrl+s", "save"),

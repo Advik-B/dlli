@@ -1,5 +1,5 @@
-//! dlli's half of a session: the child in its job, a pipe for its replies,
-//! its output, and requests down its stdin.
+//! dlli's half of a script run: the child in its job, a pipe for its replies,
+//! its output, and Stop down its stdin.
 
 use std::io::{Read, Write};
 use std::os::windows::process::CommandExt;
@@ -134,6 +134,8 @@ pub fn start(
     module: &Path,
     cdef: &str,
     consts: Vec<(String, i64)>,
+    script: &Path,
+    chunk: &str,
     wake: impl Fn() + Send + Sync + 'static,
 ) -> Result<(Inner, Receiver<Event>), String> {
     static N: AtomicU64 = AtomicU64::new(0);
@@ -204,12 +206,14 @@ pub fn start(
         pipe: name,
         cdef: cdef.to_owned(),
         consts,
+        script: script.to_path_buf(),
+        chunk: chunk.to_owned(),
     };
     if let Some(stdin) = &mut inner.stdin {
         let line = serde_json::to_string(&hello).map_err(|e| e.to_string())? + "\n";
         stdin
             .write_all(line.as_bytes())
-            .map_err(|e| format!("couldn't start the session: {e}"))?;
+            .map_err(|e| format!("couldn't start the script: {e}"))?;
     }
 
     // Replies, a line at a time, then the end and why.
@@ -249,16 +253,14 @@ pub fn start(
                     };
                     let e = match r {
                         Reply::Ready { pid } => Event::Ready { pid },
-                        Reply::Print { id, text } => Event::Print { id, text },
-                        Reply::Done { id, values, micros } => Event::Done { id, values, micros },
+                        Reply::Print { text } => Event::Print(text),
+                        Reply::Done { values, micros } => Event::Done { values, micros },
                         Reply::Error {
-                            id,
                             message,
                             traceback,
                             line,
                             micros,
                         } => Event::Error {
-                            id,
                             message,
                             traceback,
                             line,
@@ -301,9 +303,9 @@ pub fn start(
             }
         };
         let why = last_words.unwrap_or_else(|| match code {
-            Some(0) | None => "the session ended".into(),
+            Some(0) | None => "the process ended".into(),
             Some(c) if c >= 0xC000_0000 => format!("it crashed: {}", crash_text(c, 0, None, None)),
-            Some(c) => format!("the module exited the process (code {c})"),
+            Some(c) => format!("the process exited with code {c}"),
         });
         let _ = tx.send(Event::Ended(why));
         wake();
