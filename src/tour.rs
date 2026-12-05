@@ -120,7 +120,9 @@ pub fn show(ctx: &Context, k: usize, areas: &Areas) -> Out {
     .unwrap_or_else(|| Rect::from_center_size(screen.center(), Vec2::ZERO))
     .intersect(screen);
 
-    // Everything but the part is dimmed, and nothing under it takes a click.
+    // Everything but the part is washed out (`veil`), and nothing under it takes
+    // a click. The part keeps full contrast and a `highlight` ring with a glow, so
+    // it reads apart from the `accent` border of a focused panel.
     let shade =
         Term::new(ctx.layer_painter(LayerId::new(Order::Foreground, Id::unique("tour-shade"))));
     for r in [
@@ -136,17 +138,33 @@ pub fn show(ctx: &Context, k: usize, areas: &Areas) -> Out {
         ),
     ] {
         if r.is_positive() {
-            shade.painter.rect_filled(r, 0.0, p.scrim);
+            shade.painter.rect_filled(r, 0.0, p.veil);
         }
     }
     if target.is_positive() {
-        shade.painter.rect_stroke(
-            // Inside: the title and status bars meet the window's edge.
-            target,
-            CornerRadius::same(RADIUS_OVERLAY as u8),
-            Stroke::new(STROKE_HEAVY, p.accent),
-            StrokeKind::Inside,
-        );
+        let radius = CornerRadius::same(RADIUS_OVERLAY as u8);
+        // The glow: fainter rings further out. Where the part meets the window's
+        // edge (the title and status bars) the ring goes inside it, with no glow:
+        // the bars are too thin for one.
+        let edge = target.min.y <= screen.min.y + 1.0 || target.max.y >= screen.max.y - 1.0;
+        let kind = if edge {
+            StrokeKind::Inside
+        } else {
+            StrokeKind::Outside
+        };
+        if !edge {
+            for (i, a) in [0.30, 0.18, 0.09, 0.04].into_iter().enumerate() {
+                shade.painter.rect_stroke(
+                    target.expand((i as f32 + 1.0) * 3.0),
+                    radius,
+                    Stroke::new(3.0, p.highlight.gamma_multiply(a)),
+                    kind,
+                );
+            }
+        }
+        shade
+            .painter
+            .rect_stroke(target, radius, Stroke::new(STROKE_HEAVY, p.highlight), kind);
     }
     Area::new(Id::unique("tour-block"))
         .order(Order::Foreground)
@@ -195,13 +213,13 @@ pub fn show(ctx: &Context, k: usize, areas: &Areas) -> Out {
                 card,
                 radius,
                 p.bg_raised,
-                Stroke::new(STROKE_LIGHT, p.accent),
+                Stroke::new(STROKE_LIGHT, p.highlight),
                 StrokeKind::Inside,
             );
             let x = card.min.x + 2.0 * CW;
             let mut y = card.min.y + CH;
             let count = format!("{} of {LEN}", k + 1);
-            t.text(Pos2::new(x, y), step.title, Ink::new(p.accent).bold());
+            t.text(Pos2::new(x, y), step.title, Ink::new(p.highlight).bold());
             t.text(
                 Pos2::new(card.max.x - (width(&count) + 2) as f32 * CW, y),
                 &count,

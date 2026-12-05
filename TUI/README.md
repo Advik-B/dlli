@@ -17,7 +17,7 @@ What keeps the screenshot honest:
 What the web adds:
 
 - **Motion between cells.** Selectors, rails and highlight bars glide from row to row; the tab opening slides; frames draw in; text types out; progress fills smoothly instead of in half-cell jumps. Things may pass between cells while they move; they come to rest on the grid.
-- **One elevation.** Floating panels (Dialog, Window) round their corners at `radius-overlay` and cast `shadow-overlay`, a hard shadow exactly one cell down and right, the way TUIs fake depth. A Dialog also dims the screen with `scrim`.
+- **One elevation.** Floating panels (Dialog, Window) round their corners at `radius-overlay` and cast `shadow-overlay`, a hard shadow exactly one cell down and right, the way TUIs fake depth. A Dialog also dims the screen with `scrim`. A Spotlight (the first-run tour) washes out all but one part with `veil` and rings that part in `highlight`, so it reads apart from the `accent` focus border.
 - **Glow for focus.** The focused Button and a focused selector carry `shadow-glow`, a faint phosphor glow. Panels never glow.
 - **Gradients only with meaning.** The Progress blend, and nothing decorative.
 
