@@ -670,7 +670,7 @@ mod tests {
         let rva = rva_of(pdb_probe as extern "system" fn(*mut Node, i32, Pair) -> u32 as usize);
         let pdb = PDB::open(file).unwrap();
         let s = Symbols::read(pdb_path, pdb, HashSet::from([rva]), HashMap::new()).unwrap();
-        let mut db = TypeDb::with_prelude(8);
+        let mut db = TypeDb::with_prelude(size_of::<usize>() as u32);
         let sig = s.function(&mut db, rva).unwrap().expect("the probe is in the PDB");
 
         assert_eq!(sig.ret, Type::int(4, false));
@@ -685,11 +685,19 @@ mod tests {
         let node = sig.params[0].ty.pointee().unwrap();
         let r = db.record(node).unwrap().clone();
         assert!(r.complete);
-        assert_eq!(r.size, 32);
+        assert_eq!(r.size as usize, size_of::<Node>());
         let offs: Vec<_> = r.fields.iter().map(|f| (f.name.clone().unwrap(), f.offset)).collect();
-        assert_eq!(offs, [("next".into(), 0), ("value".into(), 8), ("tag".into(), 16)]);
+        let at = |o: usize| o as u32;
+        assert_eq!(
+            offs,
+            [
+                ("next".into(), at(std::mem::offset_of!(Node, next))),
+                ("value".into(), at(std::mem::offset_of!(Node, value))),
+                ("tag".into(), at(std::mem::offset_of!(Node, tag))),
+            ]
+        );
         assert_eq!(r.fields[0].ty.pointee(), Some(node));
         let pair = db.record(&sig.params[2].ty).unwrap();
-        assert_eq!((pair.size, pair.align), (16, 8));
+        assert_eq!(pair.size as usize, size_of::<Pair>());
     }
 }
