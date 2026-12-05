@@ -159,3 +159,99 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(all(test, windows))]
+mod stub_tests {
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    use serde_json::{Value, json};
+
+    use super::LUA_FLAG;
+    use super::client::{Client, Incoming};
+    use crate::ctype::TypeDb;
+    use crate::ctype::cparse::{self, Mode};
+
+    fn reply(c: &Client, id: i64) -> Value {
+        let end = Instant::now() + Duration::from_secs(60);
+        loop {
+            match c.rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+                Ok(Incoming::Reply { id: got, result }) if got == id => return result.unwrap(),
+                Ok(Incoming::Gone(e)) => panic!("server gone: {e}"),
+                Ok(_) => {}
+                Err(e) => panic!("no reply to {id}: {e}"),
+            }
+        }
+    }
+
+    /// The library stub and the dlli API, as the editor will set them up,
+    /// give completion and hover with the header's docs.
+    #[test]
+    fn stub_completes_and_hovers_with_docs() {
+        let mut db = TypeDb::with_prelude(8);
+        cparse::parse(
+            &mut db,
+            "/**\n * Create a window.\n *\n * \\param title the title\n */\n\
+             void* __cdecl SDL_CreateWindow(const char* title, int x, int y, int w, int h, unsigned flags);\n\
+             #define SDL_INIT_VIDEO 0x20 /**< video */\n",
+            Mode::C,
+        )
+        .unwrap();
+        let dir = std::env::temp_dir().join(format!("dlli-lua-stub-{}", std::process::id()));
+        let lib = dir.join(".dlli");
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::write(lib.join("dlli.lua"), crate::session::API_META).unwrap();
+        std::fs::write(lib.join("lib.lua"), crate::ctype::luameta::stub(&db, "SDL2.dll")).unwrap();
+        let rc = json!({"runtime": {"version": "LuaJIT"}, "workspace": {"library": [lib.to_string_lossy()]}});
+        std::fs::write(dir.join(".emmyrc.json"), rc.to_string()).unwrap();
+        let file = dir.join("t.lua");
+        let text = "local sdl = dlli.load()\nsdl.SDL_CreateWindow(\"x\", 0, 0, 1, 1, sdl.SDL_INIT_VIDEO)\n";
+        std::fs::write(&file, text).unwrap();
+        let root = lsp_types::Uri::parse_from_file_path(&dir).unwrap();
+        let uri = lsp_types::Uri::parse_from_file_path(&file).unwrap();
+
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.arg(LUA_FLAG);
+        let mut c = Client::spawn(cmd, || {}).unwrap();
+        let id = c.request(
+            "initialize",
+            json!({
+                "processId": std::process::id(),
+                "rootUri": root.as_str(),
+                "capabilities": {"workspace": {"configuration": false}, "textDocument": {}},
+            }),
+        );
+        reply(&c, id);
+        c.notify("initialized", json!({}));
+        c.notify(
+            "textDocument/didOpen",
+            json!({"textDocument": {"uri": uri.as_str(), "languageId": "lua", "version": 1, "text": text}}),
+        );
+
+        let pos = |line: u32, ch: u32| json!({"textDocument": {"uri": uri.as_str()}, "position": {"line": line, "character": ch}});
+        let end = Instant::now() + Duration::from_secs(30);
+        let items = loop {
+            let id = c.request("textDocument/completion", pos(1, 4));
+            let v = reply(&c, id);
+            let items = v.get("items").unwrap_or(&v).as_array().cloned().unwrap_or_default();
+            if items.iter().any(|i| i["label"] == "SDL_CreateWindow") || Instant::now() > end {
+                break items;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        };
+        let labels: Vec<&str> = items.iter().filter_map(|i| i["label"].as_str()).collect();
+        assert!(labels.contains(&"SDL_CreateWindow"), "{labels:?}");
+        assert!(labels.contains(&"SDL_INIT_VIDEO"), "{labels:?}");
+
+        let id = c.request("textDocument/hover", pos(1, 8));
+        let hover = reply(&c, id).to_string();
+        assert!(hover.contains("Create a window."), "{hover}");
+        assert!(hover.contains("the title"), "{hover}");
+
+        // After `SDL_CreateWindow("x", `: the second argument.
+        let id = c.request("textDocument/signatureHelp", pos(1, 26));
+        let sig = reply(&c, id).to_string();
+        assert!(sig.contains("title"), "{sig}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

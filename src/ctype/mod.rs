@@ -9,9 +9,11 @@ use std::collections::HashMap;
 pub mod cdef;
 pub mod cparse;
 pub mod decode;
+pub mod doxy;
 pub mod encode;
 pub mod format;
 pub mod layout;
+pub mod luameta;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Conv {

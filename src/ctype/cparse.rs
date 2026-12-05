@@ -320,8 +320,8 @@ fn lex_docs(src: &str, mode: Mode) -> (Vec<(Tok, u32)>, Docs) {
 struct Docs {
     /// Token index -> the comment just above it.
     lead: HashMap<usize, String>,
-    /// Line -> the comment that ends it.
-    trail: HashMap<u32, String>,
+    /// Token index -> the comment right after it, on its line.
+    trail: HashMap<usize, String>,
 }
 
 impl Docs {
@@ -345,8 +345,10 @@ impl Docs {
         for c in comments {
             if c.trailing {
                 let text = clean_comment(&c.text);
-                if !text.is_empty() {
-                    let e = d.trail.entry(c.start).or_default();
+                if !text.is_empty()
+                    && let Some(after) = c.before.checked_sub(1)
+                {
+                    let e = d.trail.entry(after).or_default();
                     if !e.is_empty() {
                         e.push('\n');
                     }
@@ -679,23 +681,43 @@ impl<'a> P<'a> {
         }
     }
 
-    /// The doc for a declaration that started at token `start` and has just
-    /// been read: the comment above it, else the one after it on its line.
+    /// The doc for something that started at token `start` and has just
+    /// been read: the comment above it, else the one right after it.
     fn doc(&self, start: usize) -> Option<String> {
-        let line = self.toks.get(self.i.saturating_sub(1)).map(|t| t.1);
         self.docs
             .lead
             .get(&start)
-            .or_else(|| line.and_then(|l| self.docs.trail.get(&l)))
+            .or_else(|| self.i.checked_sub(1).and_then(|j| self.docs.trail.get(&j)))
             .cloned()
     }
 
-    /// The same for something on one line, read up to its `,` or `;`,
-    /// which may come with the comment after it.
+    /// The same, where a `,` may come before the comment after it (an enum
+    /// constant).
     fn doc_through(&self, start: usize) -> Option<String> {
         self.doc(start).or_else(|| {
-            let next = self.toks.get(self.i).filter(|t| matches!(t.0, Tok::Punct(",") | Tok::Punct(";")))?;
-            self.docs.trail.get(&next.1).cloned()
+            self.toks
+                .get(self.i)
+                .filter(|t| t.0 == Tok::Punct(","))
+                .and_then(|_| self.docs.trail.get(&self.i))
+                .cloned()
+        })
+    }
+
+    /// The same for one name of a declaration (`int x, y; /**< both */`):
+    /// the comment above the declaration or after its `;`.
+    fn doc_statement(&self, start: usize) -> Option<String> {
+        self.doc_through(start).or_else(|| {
+            let mut depth = 0i32;
+            for (k, (t, _)) in self.toks.iter().enumerate().skip(self.i) {
+                match t {
+                    Tok::Punct("(") | Tok::Punct("[") => depth += 1,
+                    Tok::Punct(")") | Tok::Punct("]") => depth -= 1,
+                    Tok::Punct(";") if depth == 0 => return self.docs.trail.get(&k).cloned(),
+                    Tok::Punct("{") | Tok::Punct("}") => return None,
+                    _ => {}
+                }
+            }
+            None
         })
     }
 
@@ -843,8 +865,11 @@ impl<'a> P<'a> {
     fn declaration(&mut self) -> R<()> {
         let start = self.i;
         let spec = self.specifiers()?;
-        // `struct X { ... }` or `enum E { ... }` takes the comment above it.
-        let tag = match spec.ty.bare() {
+        // `struct X { ... }` or `enum E { ... }` takes the comment above it;
+        // a declaration that only uses one doesn't.
+        let body = self.toks[start..self.i].iter().any(|t| t.0 == Tok::Punct("{"));
+        let tag = match &spec.ty {
+            _ if !body => None,
             Type::Record(i) => self.db.records[*i].name.as_ref().map(|n| {
                 let kw = if self.db.records[*i].kind == RecordKind::Struct { "struct" } else { "union" };
                 format!("{kw} {n}")
@@ -865,7 +890,7 @@ impl<'a> P<'a> {
             let Some(name) = d.name else {
                 return Err(self.err("expected a name"));
             };
-            if let Some(d) = self.doc_through(start) {
+            if let Some(d) = self.doc_statement(start) {
                 self.db.docs.insert(name.clone(), d);
             }
             if spec.typedef {
@@ -1177,7 +1202,7 @@ impl<'a> P<'a> {
                     )));
                 } else {
                     if let Some(n) = &name
-                        && let Some(d) = self.doc_through(start)
+                        && let Some(d) = self.doc_statement(start)
                     {
                         self.db.field_docs.insert((idx, n.clone()), d);
                     }

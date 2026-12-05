@@ -1,6 +1,10 @@
 //! Sessions: one live child per module that runs LuaJIT scripts against it,
 //! so state (an `SDL_Init`, a handle) lasts from one run to the next.
 
+/// The `dlli` table as Lua type annotations, for the language server.
+/// Written beside the scripts so an outside editor sees it too.
+pub const API_META: &str = include_str!("dlli.meta.lua");
+
 /// A Lua state with LuaJIT's `ffi` library, which can call any native code.
 pub fn new_lua() -> mlua::Result<mlua::Lua> {
     // SAFETY: the FFI library is the point: scripts call into the module.

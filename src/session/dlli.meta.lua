@@ -1,0 +1,29 @@
+---@meta
+-- The dlli table scripts run with. dlli writes this file; edits are lost.
+
+---@class dlli
+dlli = {}
+
+--- The full path of the open file.
+---@type string
+dlli.module = ""
+
+--- Its declarations as `ffi.cdef` text: what `dlli.load` declared.
+---@type string
+dlli.cdef = ""
+
+--- The open file's library, with its declarations in place: call its
+--- functions and read its constants (`lib.SDL_INIT_VIDEO`) by name.
+--- The first call declares everything to LuaJIT; later ones return the
+--- same library.
+---@return dlli.lib
+function dlli.load() end
+
+--- Runs the window messages waiting for this thread, so windows the
+--- library made stay responsive while a script loops.
+---@return integer handled how many messages were run
+function dlli.pump() end
+
+--- Waits `ms` milliseconds, running window messages meanwhile.
+---@param ms integer
+function dlli.sleep(ms) end
