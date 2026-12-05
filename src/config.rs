@@ -32,6 +32,10 @@ const HEADER: &str = "\
 # floats_stay     floating panels stay on screen when dlli is minimised
 # call_timeout    seconds a called function may run before it is stopped
 #                 (0: no limit)
+# editor          how 'open ↗' opens a declarations file or script in another
+#                 editor: a command with {file}, {line} and {col} in it, as
+#                 \"code -g {file}:{line}:{col}\" or \"notepad++ -n{line} {file}\"
+#                 (empty: whatever Windows opens the file with)
 # recent          files opened lately, newest first (up to 8)
 # [window]        where the window was: position and size in points
 # [call_window]   where the Call window was, the same way
@@ -67,6 +71,8 @@ pub struct Settings {
     pub floats_stay: bool,
     /// Seconds a called function may run; 0 for no limit.
     pub call_timeout: u64,
+    /// The outside editor's command; empty for the Windows default.
+    pub editor: String,
     pub recent: Vec<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window: Option<Window>,
@@ -88,6 +94,7 @@ impl Default for Settings {
             isolate_previews: true,
             floats_stay: true,
             call_timeout: 10,
+            editor: String::new(),
             recent: Vec::new(),
             window: None,
             call_window: None,
@@ -561,5 +568,67 @@ height = 600
             ..Settings::default()
         };
         assert_eq!(from_text(&to_text(&s)).unwrap().call_window, s.call_window);
+    }
+}
+
+/// The `editor` command for a file and place: `{file}` (quoted), `{line}`
+/// and `{col}` filled in; the file goes on the end when it names no
+/// `{file}`. None when the setting is empty.
+pub fn editor_command(cmd: &str, path: &Path, line: u32, col: u32) -> Option<String> {
+    let cmd = cmd.trim();
+    if cmd.is_empty() {
+        return None;
+    }
+    let file = format!("\"{}\"", path.display());
+    let mut s = cmd.replace("{line}", &line.to_string()).replace("{col}", &col.to_string());
+    if s.contains("{file}") {
+        s = s.replace("{file}", &file);
+    } else {
+        s = format!("{s} {file}");
+    }
+    Some(s)
+}
+
+/// Opens `path` at `line`:`col` (from 1) in the `editor` setting's editor,
+/// or whatever Windows opens it with when that's empty.
+pub fn open_in_editor(cmd: &str, path: &Path, line: u32, col: u32) -> Result<(), String> {
+    let mut c = match editor_command(cmd, path, line, col) {
+        #[cfg(windows)]
+        Some(s) => {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            // cmd reads the line as Windows does: quoting and all.
+            let mut c = std::process::Command::new("cmd");
+            c.raw_arg(format!("/C {s}")).creation_flags(CREATE_NO_WINDOW);
+            c
+        }
+        #[cfg(not(windows))]
+        Some(s) => {
+            let mut c = std::process::Command::new("sh");
+            c.arg("-c").arg(s);
+            c
+        }
+        None => {
+            let mut c = std::process::Command::new("explorer");
+            c.arg(path);
+            c
+        }
+    };
+    c.spawn().map(drop).map_err(|e| format!("can't open {}: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod editor_tests {
+    use super::*;
+
+    #[test]
+    fn fills_in_the_editor_command() {
+        let p = Path::new(r"C:\dlli\decls\SDL2.dll.h");
+        assert_eq!(
+            editor_command("code -g {file}:{line}:{col}", p, 12, 3).as_deref(),
+            Some(r#"code -g "C:\dlli\decls\SDL2.dll.h":12:3"#)
+        );
+        assert_eq!(editor_command("notepad", p, 1, 1).as_deref(), Some(r#"notepad "C:\dlli\decls\SDL2.dll.h""#));
+        assert_eq!(editor_command("  ", p, 1, 1), None);
     }
 }

@@ -300,16 +300,19 @@ pub fn guess(raw: &str, ptr: u32) -> Sig {
     }
 }
 
+/// What a new `decls/<file>.h` starts with.
+pub fn template_header(doc: &PeDoc) -> String {
+    format!(
+        "/* Declarations for {}: prototypes, structs, typedefs, #defines, in C.\n   \
+         Windows types (DWORD, HANDLE, LPCWSTR, RECT, ...) are already known.\n   \
+         common.h in this folder is read for every file. */\n",
+        doc.file_name
+    )
+}
+
 /// A starting point for `decls/<file>.h`, with `sig` in it when it isn't yet.
 pub fn template(doc: &PeDoc, existing: Option<&str>, db: &TypeDb, sig: &Sig, undecorated: &str) -> String {
-    let mut text = existing.map(str::to_owned).unwrap_or_else(|| {
-        format!(
-            "/* Declarations for {}: prototypes, structs, typedefs, #defines, in C.\n   \
-             Windows types (DWORD, HANDLE, LPCWSTR, RECT, ...) are already known.\n   \
-             common.h in this folder is read for every file. */\n",
-            doc.file_name
-        )
-    });
+    let mut text = existing.map(str::to_owned).unwrap_or_else(|| template_header(doc));
     let declared = text.contains(&format!("{undecorated}("));
     if !declared {
         let mut s = sig.clone();

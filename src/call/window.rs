@@ -5,11 +5,12 @@
 
 use egui::{Context, Id, Key, Modifiers, Pos2, Rect, Vec2, ViewportBuilder, ViewportCommand, ViewportId};
 
-use super::{CallView, form};
+use super::{CallView, decls, form, script};
 use crate::config;
 use crate::pe::PeDoc;
 use crate::tui::grid::{CH, CW, Ink, Term, width};
 use crate::tui::theme::pal;
+use crate::tui::tabs::{self, tabs};
 use crate::tui::titlebar::{self, titlebar};
 use crate::win;
 
@@ -81,12 +82,33 @@ pub fn show(
         };
         let _ = titlebar::<()>(ui, title_r, hwnd, "Call", &[], &title);
 
-        // A blank row under the title bar, then the form.
+        // The tabs under the title bar, then the tab shown.
+        let tabs_r = Rect::from_min_size(
+            Pos2::new(screen.min.x, title_r.max.y),
+            Vec2::new(screen.width(), tabs::ROWS * CH),
+        );
+        let picked = ctx.input_mut(|i| {
+            [Key::Num1, Key::Num2, Key::Num3].into_iter().position(|k| i.consume_key(Modifiers::COMMAND, k))
+        });
+        if let Some(k) = picked {
+            v.tab = k;
+        }
+        tabs(ui, tabs_r, Id::unique("call-tabs"), &["Form", "Declarations", "Script"], &mut v.tab);
         let body = Rect::from_min_max(
-            Pos2::new(screen.min.x, title_r.max.y + CH),
+            Pos2::new(screen.min.x, tabs_r.max.y + CH),
             Pos2::new(screen.max.x, hint_r.min.y),
         );
-        let hints = form::ui(ui, body, v, doc, generation, demangle);
+        if v.tab > 0
+            && let Some(d) = doc
+        {
+            v.sync(d, generation);
+        }
+        let mut hints = match v.tab {
+            1 => decls::ui(ui, body, v, doc),
+            2 => script::ui(ui, body, v, doc),
+            _ => form::ui(ui, body, v, doc, generation, demangle),
+        };
+        hints.push(("ctrl+1 2 3", "tabs"));
 
         // The key hints, on the bar colour like dlli's status bar.
         let term = Term::new(ui.painter().clone());

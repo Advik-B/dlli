@@ -25,11 +25,14 @@ use crate::tui::pick::PickState;
 use crate::tui::widgets::Level;
 
 pub mod args;
+mod decls;
 mod form;
+mod script;
 pub(crate) mod runs;
 pub mod window;
 
 use args::Args;
+use form::Hints;
 use runs::Run;
 
 /// Runs kept for each file.
@@ -68,6 +71,16 @@ pub struct CallView {
     saved: HashMap<(PathBuf, String), (Args, Vec<String>)>,
     results: ListState,
     count: u64,
+    /// The tab shown: the form, the declarations or the script.
+    pub tab: usize,
+    /// Declarations shows common.h rather than the file's own.
+    decls_common: bool,
+    decl_editors: HashMap<PathBuf, crate::editor::view::Editor>,
+    script: Option<script::ScriptTab>,
+    /// The `editor` setting, set by the app each frame.
+    pub editor_cmd: String,
+    /// A line of Lua for the script, from the form.
+    to_script: Option<String>,
 }
 
 enum Pick {
@@ -159,6 +172,9 @@ impl CallView {
 
     /// Takes what the running call has said; called by the app every frame.
     pub fn poll(&mut self, ctx: &Context) {
+        if let Some(s) = &mut self.script {
+            s.poll();
+        }
         if !self.told_update
             && let Some(v) = sigs::winmd::update()
         {
@@ -392,36 +408,46 @@ impl CallView {
         self.results = ListState::default();
     }
 
-    /// Writes `decls/<file>.h` with this export in it (if it isn't) and opens it.
+    /// The name an export is declared by: undecorated, as `sigs::template`
+    /// writes it.
+    fn short_name(doc: &PeDoc, i: usize) -> String {
+        let e = &doc.exports[i];
+        let raw = e.name.clone().unwrap_or_else(|| format!("Ordinal{}", e.ordinal));
+        let names = sigs::candidates(&raw, e.demangled.as_deref());
+        names.last().cloned().unwrap_or(raw)
+    }
+
+    /// Adds this export's declaration to `decls/<file>.h` in the
+    /// Declarations tab (if it isn't there) and shows it, ready to fix up
+    /// and save.
     fn declare(&mut self, doc: &PeDoc) {
         let Some(t) = &self.target else { return };
-        let Some(path) = sigs::decl_path(doc) else {
+        let short = Self::short_name(doc, t.export);
+        let (db, sig) = (t.res.db.clone(), t.res.sig.clone());
+        self.decls_common = false;
+        self.tab = 1;
+        let Some(ed) = decls::editor(self, doc) else {
             self.error = Some("can't find dlli.exe's folder".into());
             return;
         };
-        let e = &doc.exports[t.export];
-        let raw = e.name.clone().unwrap_or_else(|| format!("Ordinal{}", e.ordinal));
-        let names = sigs::candidates(&raw, e.demangled.as_deref());
-        let short = names.last().cloned().unwrap_or(raw);
-        let existing = std::fs::read_to_string(&path).ok();
-        let text = sigs::template(doc, existing.as_deref(), &t.res.db, &t.res.sig, &short);
-        if existing.as_deref() != Some(text.as_str()) {
-            let wrote = path
-                .parent()
-                .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|_| std::fs::write(&path, &text));
-            if let Err(err) = wrote {
-                self.error = Some(format!("can't write {}: {err}", path.display()));
-                return;
-            }
+        let before = ed.text().to_owned();
+        let text = sigs::template(doc, Some(&before), &db, &sig, &short);
+        if text != before {
+            let start = before.chars().count();
+            let end = text.chars().count();
+            ed.set_text(text);
+            // The new prototype, past the blank line before it.
+            ed.select(start + 2..end.saturating_sub(1).max(start));
+        } else if let Some(at) = before.find(&format!("{short}(")) {
+            let at = before[..at].chars().count();
+            ed.select(at..at + short.chars().count());
         }
-        // Whatever opens .h files here; dlli rereads it when it's saved.
-        if let Err(err) = std::process::Command::new("explorer").arg(&path).spawn() {
-            self.error = Some(format!("can't open {}: {err}", path.display()));
-        } else {
-            self.log
-                .push((Level::Info, format!("editing {}", path.display())));
-        }
+    }
+
+    /// The form's call as a line of Lua for the script.
+    fn script_line(&self, doc: &PeDoc) -> Option<String> {
+        let t = self.target.as_ref()?;
+        Some(script::call_line(&t.res.db, &Self::short_name(doc, t.export), &t.args))
     }
 }
 

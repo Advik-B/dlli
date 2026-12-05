@@ -292,6 +292,12 @@ impl Service for CService {
                     add(e, ItemKind::Function, Some("export, not declared yet".into()), None);
                 }
             }
+            // Undeclared exports after what's declared, when they match as well.
+            for it in &mut items {
+                if it.detail.as_deref() == Some("export, not declared yet") {
+                    it.sort = format!("~{}", it.label);
+                }
+            }
         }
         self.out.push(Answer::Completion { req, items, incomplete: false });
         req

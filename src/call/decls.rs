@@ -1,0 +1,168 @@
+//! The Declarations tab: `decls/<file>.h` (or `decls/common.h`) in the
+//! editor, answered by dlli's own C service. Saving rereads them, so the
+//! form and scripts see the change at once.
+
+use std::path::{Path, PathBuf};
+
+use egui::{CursorIcon, Id, Pos2, Rect, Sense, Ui, Vec2};
+
+use super::{CallView, Hints};
+use crate::editor::c::CService;
+use crate::editor::view::Editor;
+use crate::pe::PeDoc;
+use crate::runner;
+use crate::sigs;
+use crate::tui::grid::{CH, CW, Ink, Term, truncate};
+use crate::tui::theme::pal;
+use crate::tui::widgets::{Level, button, tooltip};
+
+/// The C service for `path`: a module's file sees `common.h` first, and is
+/// offered the module's exports.
+fn service(doc: &PeDoc, path: &Path, editors: &std::collections::HashMap<PathBuf, Editor>) -> CService {
+    let ptr = runner::ptr_size(doc.machine).unwrap_or(8);
+    let common = sigs::decls_dir().map(|d| d.join("common.h"));
+    let is_common = common.as_deref() == Some(path);
+    let with = common.filter(|_| !is_common).map(|c| {
+        let text = match editors.get(&c) {
+            Some(e) => e.text().to_owned(),
+            None => std::fs::read_to_string(&c).unwrap_or_default(),
+        };
+        (c, text)
+    });
+    let exports = if is_common {
+        Vec::new()
+    } else {
+        doc.exports
+            .iter()
+            .filter_map(|e| e.name.as_ref())
+            .map(|n| sigs::candidates(n, None).last().cloned().unwrap_or_else(|| n.clone()))
+            .collect()
+    };
+    CService::new(ptr, with, exports)
+}
+
+/// The file shown: the module's own, or common.h.
+fn shown_path(v: &CallView, doc: &PeDoc) -> Option<PathBuf> {
+    if v.decls_common {
+        sigs::decls_dir().map(|d| d.join("common.h"))
+    } else {
+        sigs::decl_path(doc)
+    }
+}
+
+/// The editor for the file shown, opened if it isn't.
+pub(super) fn editor<'a>(v: &'a mut CallView, doc: &PeDoc) -> Option<&'a mut Editor> {
+    let path = shown_path(v, doc)?;
+    if !v.decl_editors.contains_key(&path) {
+        let s = service(doc, &path, &v.decl_editors);
+        let mut e = Editor::open(&path, Box::new(s));
+        if e.text().is_empty() && !path.exists() && !v.decls_common {
+            // A new file starts from the usual header.
+            e.start_with(sigs::template_header(doc));
+        }
+        v.decl_editors.insert(path.clone(), e);
+    }
+    v.decl_editors.get_mut(&path)
+}
+
+pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>) -> Hints {
+    let ctx = ui.ctx().clone();
+    let p = pal(&ctx);
+    let term = Term::new(ui.painter().clone());
+    let x0 = rect.min.x + CW;
+    let Some(doc) = doc else {
+        term.text_center(rect, "Open a DLL in dlli to declare what it exports.", Ink::new(p.fg_muted));
+        return Vec::new();
+    };
+
+    // The file row: which file, and how it stands.
+    let y = rect.min.y;
+    let mut x = term.text(Pos2::new(x0, y), "file ", Ink::new(p.fg_muted));
+    let own = format!("{}.h", doc.file_name);
+    for (k, label) in [own.as_str(), "common.h"].into_iter().enumerate() {
+        let on = v.decls_common == (k == 1);
+        let w = (label.chars().count() + 2) as f32 * CW;
+        let r = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, CH));
+        let resp = ui.interact(r, Id::unique(("decls-file", k)), Sense::click());
+        term.fill(r, if on { p.selection_bg } else if resp.hovered() { p.bg_raised } else { p.bg_control });
+        term.text(r.min + Vec2::new(CW, 0.0), label, Ink::new(if on { p.selection_fg } else { p.fg }));
+        if resp.hovered() {
+            ctx.set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if k == 1 {
+            tooltip(&ctx, &resp, "read before every file's own declarations");
+        }
+        if resp.clicked() {
+            v.decls_common = k == 1;
+        }
+        x = r.max.x + CW;
+    }
+    let Some(ed) = editor(v, doc) else {
+        term.text(Pos2::new(x, y), "can't find dlli.exe's folder", Ink::new(p.error));
+        return Vec::new();
+    };
+    let mut reload = false;
+    let mut keep = false;
+    if ed.disk_changed {
+        x = term.text(Pos2::new(x + CW, y), "changed on disk ", Ink::new(p.warning));
+        let r = button(ui, Pos2::new(x, y), "Reload", false);
+        let k = button(ui, r.rect.max + Vec2::new(CW, -CH), "Keep mine", false);
+        reload = r.clicked();
+        keep = k.clicked();
+    } else if ed.dirty() {
+        term.text(Pos2::new(x + CW, y), "● unsaved — ctrl+s saves and rereads", Ink::new(p.warning));
+    }
+    let shown = ed.path().display().to_string();
+    let cols = ((rect.max.x - x) / CW) as usize;
+    if !ed.dirty() && !ed.disk_changed && cols > 20 {
+        term.text_right(Pos2::new(rect.max.x - CW, y), &truncate(&shown, cols - 4), Ink::new(p.fg_faint));
+    }
+    if reload {
+        ed.reload();
+    }
+    if keep {
+        ed.disk_changed = false;
+    }
+    let mut problem = ed.problem.clone();
+
+    // The editor, under a blank row.
+    let body = Rect::from_min_max(Pos2::new(rect.min.x, y + 2.0 * CH), Pos2::new(rect.max.x, rect.max.y - CH));
+    let out = ed.show(ui, body);
+    if let Some(t) = out.open {
+        // Into the prelude or common.h: show that file.
+        if sigs::decls_dir().is_some_and(|d| t.path == d.join("common.h")) {
+            v.decls_common = true;
+            if let Some(e) = editor(v, doc) {
+                e.goto(t.pos.line, t.pos.col);
+            }
+        } else if let Err(e) = crate::config::open_in_editor(&v.editor_cmd, &t.path, t.pos.line + 1, t.pos.col + 1) {
+            problem = Some(e);
+        }
+    }
+    if out.saved {
+        // Reread now, not at the next second's check.
+        v.checked = None;
+        let path = shown_path(v, doc);
+        v.log.push((Level::Info, format!("saved {}", path.map(|p| p.display().to_string()).unwrap_or_default())));
+        // A module's file reads common.h first: its service hears the new one.
+        if v.decls_common {
+            let paths: Vec<PathBuf> = v.decl_editors.keys().filter(|k| Some(*k) != shown_path(v, doc).as_ref()).cloned().collect();
+            for k in paths {
+                let s = service(doc, &k, &v.decl_editors);
+                if let Some(e) = v.decl_editors.get_mut(&k) {
+                    e.set_service(Box::new(s));
+                }
+            }
+        }
+    }
+    if let Some(e) = problem {
+        term.text(Pos2::new(x0, rect.max.y - CH), &truncate(&format!("error: {e}"), ((rect.width() / CW) as usize).saturating_sub(2)), Ink::new(p.error));
+    }
+    vec![
+        ("ctrl+s", "save"),
+        ("ctrl+space", "complete"),
+        ("F12", "definition"),
+        ("ctrl+f", "find"),
+        ("ctrl+/", "comment"),
+    ]
+}

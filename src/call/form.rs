@@ -657,6 +657,7 @@ pub(super) fn ui(
     let mut start = false;
     let mut stop = false;
     let mut declare = false;
+    let mut to_script = false;
     if v.confirm {
         let msg = format!(
             "This runs {}'s own code (DllMain, then the export) in a new process.",
@@ -690,10 +691,13 @@ pub(super) fn ui(
                 (Some(d), Some(f)) => format!("{}\\{}", d.to_string_lossy(), f.to_string_lossy()),
                 _ => path.display().to_string(),
             };
-            tooltip(&ctx, &d, &format!("write its declaration into {short} and open it"));
+            tooltip(&ctx, &d, &format!("add its declaration to {short} in the Declarations tab"));
         }
         declare = d.clicked();
-        let sx = d.rect.max.x + 2.0 * CW;
+        let sc = button(ui, d.rect.max + Vec2::new(CW, -CH), "→ Script", false);
+        tooltip(&ctx, &sc, "add this call, with these arguments, to the script");
+        to_script = sc.clicked();
+        let sx = sc.rect.max.x + 2.0 * CW;
         let room = ((rect.max.x - sx) / CW) as usize;
         if let Some(r) = &v.running {
             let secs = r.running.started.elapsed().as_secs_f32();
@@ -792,6 +796,10 @@ pub(super) fn ui(
     // --- what the buttons and keys asked for -------------------------------------
     if declare {
         v.declare(doc);
+    }
+    if to_script && let Some(line) = v.script_line(doc) {
+        v.to_script = Some(line);
+        v.tab = 2;
     }
     if stop && let Some(r) = &v.running {
         r.running.stop();

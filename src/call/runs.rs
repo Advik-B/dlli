@@ -110,7 +110,7 @@ fn duration(d: Duration) -> String {
 }
 
 /// The lines a run shows, and its line for the Log.
-pub fn run_lines(p: &Pending, o: &Outcome) -> (Vec<Line>, Level, String) {
+pub(super) fn run_lines(p: &Pending, o: &Outcome) -> (Vec<Line>, Level, String) {
     let mut lines: Vec<Line> = Vec::new();
     let mut head: Line = vec![
         (format!("#{} ", p.n), Role::Faint),

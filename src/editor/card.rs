@@ -237,6 +237,12 @@ pub fn layout(md: &str, cols: usize, p: &Palette) -> Vec<Line> {
 /// Draws a card of `lines` with its top-left at `at`, kept on `screen`.
 /// `above`: when it doesn't fit below `at`, it goes above `flip_y`.
 /// Returns where it went.
+/// How big a card of `lines` is.
+pub fn size(lines: &[Line]) -> Vec2 {
+    let cols = lines.iter().map(|l| l.iter().map(|(s, _)| width(s)).sum::<usize>()).max().unwrap_or(0);
+    Vec2::new((cols + 2) as f32 * CW, lines.len() as f32 * CH + 8.0)
+}
+
 pub fn paint(ctx: &Context, id: &str, at: Pos2, flip_y: f32, lines: &[Line], screen: Rect) -> Rect {
     paint_with(ctx, id, at, flip_y, lines, screen, |_| {})
 }

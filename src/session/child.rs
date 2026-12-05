@@ -5,7 +5,6 @@
 //! module made don't hang.
 
 use std::ffi::OsStr;
-use std::io::BufRead;
 use std::os::windows::ffi::OsStrExt;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc::{TryRecvError, channel};

@@ -96,7 +96,6 @@ enum Act {
     Comment,
     Definition,
     Bar(BarMode),
-    Escape,
 }
 
 pub struct Editor {
@@ -126,6 +125,8 @@ pub struct Editor {
     /// Select this and bring it into view next frame.
     jump: Option<Range<usize>>,
     matcher: Matcher,
+    /// The TextEdit had the keys last frame.
+    had_focus: bool,
     pub problem: Option<String>,
 }
 
@@ -164,8 +165,34 @@ impl Editor {
             mark: None,
             jump: None,
             matcher: Matcher::new(Config::DEFAULT),
+            had_focus: false,
             problem: None,
         }
+    }
+
+    /// Shows another file, keeping the service (and its server).
+    pub fn retarget(&mut self, path: &Path) {
+        let (text, stamp) = read(path);
+        self.service.open(path, &text);
+        self.id = Id::unique(("editor", path));
+        self.path = path.to_path_buf();
+        self.lang = Lang::from_path(path);
+        self.saved = text.clone();
+        self.text = text;
+        self.stamp = stamp;
+        self.disk_changed = false;
+        self.diags.clear();
+        self.unsent = None;
+        (self.popup, self.hover, self.sig, self.def, self.bar, self.mark) = (None, None, None, None, None, None);
+        self.version += 1;
+    }
+
+    /// Answers from `service` from now on.
+    pub fn set_service(&mut self, mut service: Box<dyn Service>) {
+        service.open(&self.path, &self.text);
+        self.service = service;
+        self.diags.clear();
+        self.unsent = None;
     }
 
     pub fn path(&self) -> &Path {
@@ -210,6 +237,13 @@ impl Editor {
         self.set_text(text);
     }
 
+    /// For a file that isn't on disk yet: starts it with `text`, which
+    /// counts as saved until it's edited.
+    pub fn start_with(&mut self, text: String) {
+        self.saved = text.clone();
+        self.set_text(text);
+    }
+
     pub fn set_text(&mut self, text: String) {
         self.text = text;
         self.changed();
@@ -236,6 +270,11 @@ impl Editor {
         let l = self.lines();
         let at = l.index(Pos { line, col });
         self.jump = Some(at..at);
+    }
+
+    /// Selects a char range and shows it.
+    pub fn select(&mut self, r: Range<usize>) {
+        self.jump = Some(r);
     }
 
     /// Points out a line (a run's error) until `clear_mark`.
@@ -475,7 +514,6 @@ impl Editor {
                             Key::Space if ctrl => Some(Act::Complete),
                             Key::Slash if ctrl => Some(Act::Comment),
                             Key::F12 => Some(Act::Definition),
-                            Key::Escape => Some(Act::Escape),
                             Key::ArrowUp if popup && m.is_none() => Some(Act::Up),
                             Key::ArrowDown if popup && m.is_none() => Some(Act::Down),
                             Key::PageUp if popup => Some(Act::PageUp),
@@ -602,7 +640,17 @@ impl Editor {
             None => {}
         }
 
-        let focused = ctx.memory(|m| m.has_focus(self.id));
+        // egui lets go of focus on Escape before anything here runs: Escape
+        // closes what's open and the editor keeps the keys.
+        let escaped = self.had_focus && !bar_focused && ctx.input(|i| i.key_pressed(Key::Escape));
+        if escaped {
+            self.focus(&ctx);
+            if self.popup.take().is_none() && self.sig.take().is_none() && self.hover.take().is_none() {
+                self.bar = None;
+            }
+        }
+        let focused = escaped || ctx.memory(|m| m.has_focus(self.id));
+        let before = self.version;
         let acts = self.keys(ui, focused, bar_focused);
         let mut typed: Vec<char> = ui.input(|i| {
             i.events
@@ -652,11 +700,6 @@ impl Editor {
                     self.sync();
                     let pos = self.pos_of(sel.end);
                     self.def = Some(self.service.definition(pos));
-                }
-                Act::Escape => {
-                    if self.popup.take().is_none() && self.sig.take().is_none() && self.hover.take().is_none() {
-                        self.bar = None;
-                    }
                 }
                 Act::Up | Act::Down | Act::PageUp | Act::PageDown => {
                     if let Some(p) = &mut self.popup {
@@ -747,8 +790,12 @@ impl Editor {
             });
         let Some(o) = te_out else { return out };
         let resp = o.response.response.clone();
+        self.had_focus = resp.has_focus();
         if resp.changed() {
             self.changed();
+        }
+        let edited = self.version != before;
+        if edited {
             out.changed = true;
             self.mark = None;
         }
@@ -838,7 +885,7 @@ impl Editor {
         }
 
         // Typing opens completion and signature help.
-        if resp.changed() && !typed.is_empty() {
+        if edited && !typed.is_empty() {
             let last_ch = *typed.last().unwrap_or(&' ');
             let in_text = self.spans.1.iter().any(|(r, k)| matches!(k, Kind::Comment | Kind::String) && r.start < cursor && cursor <= r.end);
             if !in_text {
@@ -877,7 +924,7 @@ impl Editor {
         }
         // Signature help above the line.
         if let Some((_, Some(sig))) = &self.sig {
-            let lines = sig_card(sig, &p);
+            let lines = sig_card(sig, &p, ((screen.width() / CW) as usize).saturating_sub(4));
             let h = lines.len() as f32 * CH + 8.0;
             let mut top = cur_rect.min.y - h - 2.0;
             if top < screen.min.y {
@@ -953,7 +1000,7 @@ impl Editor {
         let rows: Vec<(usize, &Vec<u32>)> = pop.shown.iter().skip(pop.top).take(ROWS).map(|(i, m)| (*i, m)).collect();
         let label_w = rows.iter().map(|(i, _)| width(&pop.items[*i].label)).max().unwrap_or(4);
         let detail_w = rows.iter().map(|(i, _)| pop.items[*i].detail.as_deref().map_or(0, |d| width(d.lines().next().unwrap_or("")))).max().unwrap_or(0);
-        let cols = (2 + label_w + 2 + detail_w.min(30)).clamp(20, 64);
+        let cols = (2 + label_w + 2 + detail_w.min(24)).clamp(20, 52);
         let size = Vec2::new((cols + 2) as f32 * CW, rows.len() as f32 * CH + 4.0);
         let mut min = Pos2::new(anchor.min.x - 3.0 * CW, anchor.max.y + 2.0);
         if min.y + size.y > screen.max.y {
@@ -1018,17 +1065,47 @@ impl Editor {
         let Some(pop) = &self.popup else { return };
         let it = &pop.items[i];
         let mut md = String::new();
+        // The detail again, when the row had to cut it or there are docs
+        // to go with it.
         if let Some(d) = &it.detail {
-            md.push_str(&format!("```{}\n{d}\n```\n\n", self.lang.id()));
+            let room = cols.saturating_sub(2 + width(&it.label) + 2);
+            // Docs that bring their own signature don't need it twice.
+            let has_code = it.doc.as_deref().is_some_and(|d| d.contains("```"));
+            if !has_code && (it.doc.is_some() || d.contains('\n') || width(d) > room) {
+                md.push_str(&format!("```{}\n{d}\n```\n\n", self.lang.id()));
+            }
         }
         if let Some(d) = &it.doc {
             md.push_str(d);
         }
         if !md.trim().is_empty() {
-            let lines = card::layout(&md, 56, p);
-            let w = 58.0 * CW;
-            let x = if rect.max.x + 4.0 + w < screen.max.x { rect.max.x + 4.0 } else { (rect.min.x - 4.0 - w).max(screen.min.x) };
-            card::paint(ctx, "completion-doc", Pos2::new(x, rect.min.y), rect.min.y, &lines, screen);
+            // Beside the list, as wide as the room there allows (never over
+            // it); else under or over it, cut to the rows there are.
+            let cols_in = |w: f32| ((w / CW) as usize).saturating_sub(3).min(64);
+            let right = cols_in(screen.max.x - rect.max.x - 6.0);
+            let left = cols_in(rect.min.x - screen.min.x - 6.0);
+            let (lines, at) = if right >= 28 || left >= 28 {
+                let on_right = right >= left;
+                let lines = card::layout(&md, if on_right { right } else { left }, p);
+                let size = card::size(&lines);
+                let x = if on_right { rect.max.x + 4.0 } else { rect.min.x - 4.0 - size.x };
+                let y = rect.min.y.min(screen.max.y - size.y - 1.0).max(screen.min.y + 1.0);
+                (lines, Pos2::new(x, y))
+            } else {
+                let below = screen.max.y - rect.max.y - 6.0;
+                let above = rect.min.y - screen.min.y - 6.0;
+                let room = below.max(above);
+                let mut lines = card::layout(&md, cols_in(screen.width()).min(72), p);
+                let fit = (((room - 8.0) / CH).floor().max(1.0)) as usize;
+                if lines.len() > fit {
+                    lines.truncate(fit.saturating_sub(1));
+                    lines.push(vec![("…".into(), Ink::new(p.fg_faint))]);
+                }
+                let size = card::size(&lines);
+                let y = if below >= above { rect.max.y + 4.0 } else { rect.min.y - 4.0 - size.y };
+                (lines, Pos2::new(rect.min.x, y))
+            };
+            card::paint(ctx, "completion-doc", at, at.y, &lines, screen);
         }
         if let Some(k) = clicked {
             if let Some(pp) = &mut self.popup {
@@ -1173,19 +1250,31 @@ fn squiggle(painter: &egui::Painter, x0: f32, x1: f32, y: f32, color: Color32) {
     }
 }
 
-/// Signature help: the signature with the current parameter picked out,
+/// Signature help: the signature with the current parameter picked out
+/// (a window of it around that parameter when it's wider than `cols`),
 /// then that parameter's doc and the function's.
-fn sig_card(sig: &Signature, p: &Palette) -> Vec<card::Line> {
+fn sig_card(sig: &Signature, p: &Palette, cols: usize) -> Vec<card::Line> {
     let chars: Vec<char> = sig.label.chars().collect();
     let (a, b) = sig.params.get(sig.active).copied().unwrap_or((0, 0));
     let (a, b) = (a.min(chars.len()), b.min(chars.len()));
+    let cols = cols.max(20);
+    let (mut from, mut to) = (0, chars.len());
+    if chars.len() > cols {
+        from = a.saturating_sub(cols / 3);
+        to = (from + cols - 2).min(chars.len());
+        from = to.saturating_sub(cols - 2).min(from);
+    }
     let s = |r: Range<usize>| chars[r].iter().collect::<String>();
+    let (a, b) = (a.clamp(from, to), b.clamp(from, to));
     let mut first: card::Line = vec![
-        (s(0..a), Ink::new(p.fg)),
+        (if from > 0 { "…".into() } else { String::new() }, Ink::new(p.fg_faint)),
+        (s(from..a), Ink::new(p.fg)),
         (s(a..b), Ink::new(p.accent).bold().underline()),
-        (s(b..chars.len()), Ink::new(p.fg)),
+        (s(b..to), Ink::new(p.fg)),
+        (if to < chars.len() { "…".into() } else { String::new() }, Ink::new(p.fg_faint)),
     ];
     first.retain(|(t, _)| !t.is_empty());
+    let shown = first.iter().map(|(t, _)| width(t)).sum::<usize>();
     let mut out = vec![first];
     let mut md = String::new();
     if let Some(Some(d)) = sig.param_docs.get(sig.active) {
@@ -1196,8 +1285,9 @@ fn sig_card(sig: &Signature, p: &Palette) -> Vec<card::Line> {
         md.push_str(d);
     }
     if !md.trim().is_empty() {
-        out.push(vec![("─".repeat(width(&sig.label).clamp(20, 72)), Ink::new(p.border))]);
-        out.extend(card::layout(&md, 72, p));
+        let w = shown.clamp(20, cols.min(72));
+        out.push(vec![("─".repeat(w), Ink::new(p.border))]);
+        out.extend(card::layout(&md, w, p));
     }
     out
 }

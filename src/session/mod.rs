@@ -17,7 +17,7 @@ mod child;
 mod parent;
 
 #[cfg(windows)]
-pub use child::{child_main, error_line};
+pub use child::child_main;
 
 pub const CHILD_FLAG: &str = "--session";
 

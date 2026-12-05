@@ -16,6 +16,7 @@ pub mod palette;
 pub mod pick;
 pub mod statusbar;
 pub mod table;
+pub mod tabs;
 pub mod theme;
 pub mod titlebar;
 pub mod tokens;
