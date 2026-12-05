@@ -7,7 +7,7 @@ use egui::{
 };
 
 use super::frame::{self, Border, BoxStyle};
-use super::grid::{CH, CW, Ink, Span, Term, truncate, width};
+use super::grid::{CH, CW, Ink, RADIUS_ROUND, STROKE_LIGHT, Span, Term, truncate, width};
 use super::motion::{self, Ease};
 use super::theme::{mix, pal};
 use super::tokens;
@@ -374,50 +374,77 @@ impl Toasts {
     }
 }
 
-/// A one-line hint under a hovered target after 450ms: a `bg-raised` run with an `accent` rail.
+/// Which target's tooltip is showing, and since when.
+#[derive(Clone, Copy)]
+struct TipShown {
+    id: Id,
+    at: f64,
+}
+
+/// A one-line hint by the mouse, as Dear ImGui does it: once the pointer
+/// has rested on the target for 450ms, a rounded `bg-raised` box with a
+/// border and a shadow appears just below and right of the pointer, and
+/// follows it until it leaves the target. Near the window's right or bottom
+/// edge it goes on the other side of the pointer.
 pub fn tooltip(ctx: &Context, resp: &Response, text: &str) {
-    tooltip_at(ctx, resp, text, false);
-}
-
-/// The same hint, over the target instead, so it covers the row above
-/// rather than the one below (where the next thing to click usually is).
-/// With no room above, it goes under after all.
-pub fn tooltip_above(ctx: &Context, resp: &Response, text: &str) {
-    tooltip_at(ctx, resp, text, true);
-}
-
-fn tooltip_at(ctx: &Context, resp: &Response, text: &str, above: bool) {
-    if !resp.hovered() {
+    let key = Id::unique("tooltip-shown");
+    let shown = ctx.data(|d| d.get_temp::<TipShown>(key)).filter(|s| s.id == resp.id);
+    let pointer = ctx.pointer_hover_pos();
+    let (true, Some(pointer)) = (resp.hovered(), pointer) else {
+        if shown.is_some() {
+            ctx.data_mut(|d| d.remove::<TipShown>(key));
+        }
         return;
-    }
-    // The clock restarts whenever the pointer moves.
-    let since = ctx.input(|i| i.pointer.time_since_last_movement());
-    let delay = 0.45;
-    if since < delay {
-        ctx.request_repaint_after_secs(delay - since);
-        return;
-    }
-    let p = pal(ctx);
-    let t = motion::progress(ctx, since, delay, tokens::DURATION_FAST, Ease::Glide);
-    let w = (width(text) + 2) as f32 * CW;
-    let screen = ctx.content_rect();
-    // Kept inside the window: near its right edge, it shifts left.
-    let x = resp.rect.min.x.min(screen.max.x - w).max(0.0);
-    // It slides the last few pixels in, away from the target.
-    let y = if above && resp.rect.min.y - CH >= screen.min.y {
-        resp.rect.min.y - CH + (1.0 - t) * 3.0
-    } else {
-        resp.rect.max.y + (1.0 - t) * -3.0
     };
-    let pos = Pos2::new(x, y);
-    let layer = LayerId::new(Order::Tooltip, resp.id.with("tiplayer"));
+    let now = ctx.input(|i| i.time);
+    let at = match shown {
+        Some(s) => s.at,
+        None => {
+            // The clock restarts whenever the pointer moves.
+            let since = ctx.input(|i| i.pointer.time_since_last_movement());
+            let delay = 0.45;
+            if since < delay {
+                ctx.request_repaint_after_secs(delay - since);
+                return;
+            }
+            ctx.data_mut(|d| d.insert_temp(key, TipShown { id: resp.id, at: now }));
+            now
+        }
+    };
+    let p = pal(ctx);
+    let t = motion::progress(ctx, (now - at) as f32, 0.0, tokens::DURATION_FAST, Ease::Glide);
+    let screen = ctx.content_rect();
+
+    // Padding around the text, and where the box goes from the pointer's
+    // tip: clear of the arrow (or hand) cursor, as ImGui places it.
+    const PAD: f32 = 3.0;
+    const OFFSET: Vec2 = Vec2::new(12.0, 20.0);
+    let room = ((screen.width() - 2.0) / CW) as usize;
+    let text = &truncate(text, room.saturating_sub(2).max(1));
+    let size = Vec2::new((width(text) + 2) as f32 * CW, CH + 2.0 * PAD);
+    let mut min = pointer + OFFSET;
+    if min.x + size.x > screen.max.x - 1.0 {
+        min.x = (pointer.x - 4.0 - size.x).max(screen.min.x + 1.0);
+    }
+    if min.y + size.y > screen.max.y - 1.0 {
+        min.y = (pointer.y - 4.0 - size.y).max(screen.min.y + 1.0);
+    }
+    let bubble = Rect::from_min_size(min, size);
+
+    let layer = LayerId::new(Order::Tooltip, Id::unique("tooltip-layer"));
     let mut term = Term::new(ctx.layer_painter(layer));
     term.painter.multiply_opacity(t);
-    let r = Rect::from_min_size(pos, Vec2::new(w, CH));
-    term.fill(r, p.bg_raised);
+    let radius = CornerRadius::same(RADIUS_ROUND as u8);
     term.painter
-        .vline(r.min.x + 1.5, r.y_range(), egui::Stroke::new(3.0, p.accent));
-    term.text(Pos2::new(r.min.x + CW, r.min.y), text, Ink::new(p.fg));
+        .rect_filled(bubble.translate(Vec2::new(3.0, 4.0)), radius, p.shadow_overlay);
+    term.painter.rect(
+        bubble,
+        radius,
+        p.bg_raised,
+        egui::Stroke::new(STROKE_LIGHT, p.border),
+        egui::StrokeKind::Inside,
+    );
+    term.text(Pos2::new(bubble.min.x + CW, bubble.min.y + PAD), text, Ink::new(p.fg));
 }
 
 pub struct DialogOut {

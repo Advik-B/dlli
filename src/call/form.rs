@@ -20,7 +20,7 @@ use crate::tui::list::{ListOpts, list};
 use crate::tui::palette::score;
 use crate::tui::pick::{PickItem, PickOut, PickState, pick};
 use crate::tui::theme::pal;
-use crate::tui::widgets::{Tone, badge, button, spinner, tooltip, tooltip_above};
+use crate::tui::widgets::{Tone, badge, button, spinner, tooltip};
 
 /// Keys for the hint row: (keys, what they do).
 pub type Hints = Vec<(&'static str, &'static str)>;
@@ -514,7 +514,7 @@ pub(super) fn ui(
             if tr.hovered() {
                 ctx.set_cursor_icon(CursorIcon::Text);
             }
-            tooltip_above(&ctx, &tr, "click to change its type");
+            tooltip(&ctx, &tr, "click to change its type");
             if tr.clicked() {
                 acts.push(Act::Retype(r.path[0]));
                 hit = true;
@@ -525,7 +525,7 @@ pub(super) fn ui(
                 ctx.set_cursor_icon(CursorIcon::PointingHand);
                 term.text(x_r.min, "×", Ink::new(p.error));
             }
-            tooltip_above(&ctx, &xr, "remove this argument");
+            tooltip(&ctx, &xr, "remove this argument");
             if xr.clicked() {
                 acts.push(Act::Remove(r.path[0]));
                 hit = true;
@@ -562,7 +562,7 @@ pub(super) fn ui(
             if dr.hovered() {
                 ctx.set_cursor_icon(CursorIcon::PointingHand);
             }
-            tooltip_above(&ctx, &dr, "choose what it is");
+            tooltip(&ctx, &dr, "choose what it is");
             if dr.clicked() {
                 acts.push(Act::Choose(r.path.clone(), value_r.union(d)));
                 hit = true;
@@ -685,7 +685,12 @@ pub(super) fn ui(
         };
         let d = button(ui, main.rect.max + Vec2::new(CW, -CH), "Declare…", false);
         if let Some(path) = sigs::decl_path(doc) {
-            tooltip(&ctx, &d, &format!("write its declaration into {} and open it", path.display()));
+            // From the folder dlli is in: `decls\user32.dll.h`.
+            let short = match (path.parent().and_then(|d| d.file_name()), path.file_name()) {
+                (Some(d), Some(f)) => format!("{}\\{}", d.to_string_lossy(), f.to_string_lossy()),
+                _ => path.display().to_string(),
+            };
+            tooltip(&ctx, &d, &format!("write its declaration into {short} and open it"));
         }
         declare = d.clicked();
         let sx = d.rect.max.x + 2.0 * CW;
