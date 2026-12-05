@@ -206,6 +206,8 @@ pub struct Views {
     pub structure: TreeView,
     pub deps: TreeView,
     pub details_top: usize,
+    /// The selection Details last showed, so a new one starts at the top.
+    pub details_key: u64,
 }
 
 pub struct LogLine {

@@ -188,19 +188,40 @@ pub fn tween_from<T: Lerp>(ctx: &Context, id: Id, from: T, target: T, dur: f32, 
 #[derive(Clone, Copy)]
 struct Appear {
     key: u64,
+    /// When its animation started; long ago when it was skipped.
     at: f64,
+    /// When the key last changed.
+    changed: f64,
 }
 
+/// Changes closer together than this are someone skimming: an arrow key held
+/// down, or tapped fast. Windows waits at least this long before a held key
+/// repeats, so a single press still animates.
+const SKIM: f64 = 0.25;
+
 /// Seconds since `id` first appeared with this `key`. A new key restarts the clock
-/// (e.g. the loaded file changed, so its rows stagger in again).
+/// (e.g. the loaded file changed, so its rows stagger in again), unless it
+/// came hard on the heels of the last one: then it shows at once, finished,
+/// or a held key would only ever show things halfway in.
 pub fn since(ctx: &Context, id: Id, key: u64) -> f32 {
     let t = now(ctx);
     let a: Option<Appear> = ctx.data(|d| d.get_temp(id));
     match a {
         Some(a) if a.key == key => (t - a.at) as f32,
-        _ => {
-            ctx.data_mut(|d| d.insert_temp(id, Appear { key, at: t }));
-            0.0
+        prev => {
+            let skimming = prev.is_some_and(|a| t - a.changed < SKIM);
+            let at = if skimming { t - 3600.0 } else { t };
+            ctx.data_mut(|d| {
+                d.insert_temp(
+                    id,
+                    Appear {
+                        key,
+                        at,
+                        changed: t,
+                    },
+                )
+            });
+            (t - at) as f32
         }
     }
 }
@@ -261,6 +282,34 @@ pub fn blink(ctx: &Context) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skimming_skips_the_animation() {
+        let ctx = Context::default();
+        let id = Id::unique("appear");
+        // `since` for `key`, in a frame at time `t`.
+        let at = |t: f64, key: u64| {
+            let mut out = 0.0;
+            let input = egui::RawInput {
+                time: Some(t),
+                ..Default::default()
+            };
+            // A headless frame: nothing takes its font textures.
+            ctx.run_ui(input, |ui| out = since(ui.ctx(), id, key))
+                .textures_delta
+                .clear();
+            out
+        };
+        // A first look, and a change after a pause, animate from the start.
+        assert_eq!(at(10.0, 1), 0.0);
+        assert!((at(10.1, 1) - 0.1).abs() < 1e-3);
+        assert_eq!(at(11.0, 2), 0.0);
+        // A held key repeats every few dozen ms: shown at once, finished.
+        assert!(at(11.03, 3) > 60.0);
+        assert!(at(11.06, 4) > 60.0);
+        // Let go, then a single press: it animates again.
+        assert_eq!(at(12.0, 5), 0.0);
+    }
 
     #[test]
     fn curves_hit_their_ends() {

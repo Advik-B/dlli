@@ -20,7 +20,6 @@ use crate::tui::list::{ListOpts, ListState};
 use crate::tui::table::{Col, table};
 use crate::tui::theme::pal;
 use crate::tui::tokens::Palette;
-use crate::tui::widgets::spinner;
 
 /// Native first when Windows can draw it.
 const VIEWS: &[&str] = if dlgrender::NATIVE {
@@ -88,26 +87,18 @@ pub(super) fn ui(
     match VIEWS[st.dialog.view] {
         "native" => {
             // Rendered once the selection rests here, so stepping through
-            // the list doesn't start a render for every dialog passed.
+            // the list doesn't start a render for every dialog passed. Until
+            // then, and while Windows draws it, the wireframe stands in: it
+            // costs nothing, so skimming shows each dialog, not a spinner.
             let rested = st.shown_at.is_none_or(|t| t.elapsed() >= REST);
             if native.is_none() && !rested {
                 ctx.request_repaint_after(REST);
+                wireframe(ui, view_r, d, selected, &mut st.scroll, p);
             } else {
                 let n = native.get_or_insert_with(|| start_render(&ctx, pane.doc, d));
                 poll(&ctx, n, i);
                 match n {
-                    Native::Pending(_) => {
-                        let x = term.text(
-                            view_r.min + Vec2::new(CW, 0.0),
-                            &spinner(&ctx).to_string(),
-                            Ink::new(p.accent),
-                        );
-                        term.text(
-                            Pos2::new(x + CW, view_r.min.y),
-                            "Windows is drawing it…",
-                            Ink::new(p.fg_muted),
-                        );
-                    }
+                    Native::Pending(_) => wireframe(ui, view_r, d, selected, &mut st.scroll, p),
                     Native::Failed(e) => {
                         let msg = format!("error: {e}. Showing the wireframe.");
                         term.text(

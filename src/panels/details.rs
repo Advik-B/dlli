@@ -297,7 +297,8 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
         .bytes()
         .fold(0u64, |h, b| h.wrapping_mul(131).wrapping_add(b as u64));
     let since = motion::since(&ctx, id.with("sel"), key);
-    if since == 0.0 {
+    if cx.views.details_key != key {
+        cx.views.details_key = key;
         cx.views.details_top = 0;
     }
     let top = cx.views.details_top as f32;
