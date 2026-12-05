@@ -12,13 +12,15 @@ use egui::{
 
 use super::{BodyOut, DockOut, DragKind, DragState, Floating, Geo, Layout, Panel, Side, Target};
 use crate::tui::frame::{self, Border, BoxStyle};
-use crate::tui::grid::{CH, CW, Ink, STROKE_HEAVY, Term, snap, truncate};
+use crate::tui::grid::{CH, CW, Ink, RADIUS_OVERLAY, STROKE_HEAVY, Term, snap, truncate};
 use crate::tui::motion::{self, Ease};
 use crate::tui::theme::pal;
 use crate::tui::tokens;
 use crate::win;
 
 const MIN: Vec2 = Vec2::new(20.0 * CW, 5.0 * CH);
+/// How far a floating window's hard shadow reaches past its box.
+const SHADOW: Vec2 = Vec2::new(CW, CH);
 
 /// The mouse, read once a frame. Where the OS can tell us, it's read from
 /// there: a drag can leave every window we have, and then no window gets
@@ -100,7 +102,6 @@ pub(super) fn floats<P: Panel>(
     body: &mut dyn FnMut(&mut Ui, P, Rect, bool) -> BodyOut,
     out: &mut DockOut<P>,
 ) -> Reqs<P> {
-    let p = pal(ctx);
     let content = ctx.content_rect();
     let mut reqs = Reqs {
         to_front: None,
@@ -165,23 +166,29 @@ pub(super) fn floats<P: Panel>(
             full
         };
         let wr = Rect::from_min_size(shown, size);
+        let outer = Rect::from_min_max(wr.min, wr.max + SHADOW);
         let look = Look {
             front: fi + 1 == n,
             busy,
-            native: ptr.origin.is_some() && !content.contains_rect(wr),
+            native: ptr.origin.is_some() && !content.contains_rect(outer),
             focused: focused == Some(f.panel),
         };
 
         let w = if let (true, Some(origin)) = (look.native, ptr.origin) {
             let title = format!("{} · dlli", f.panel.title());
-            let phys =
-                Rect::from_min_size(origin + wr.min.to_vec2() * ptr.ppp, wr.size() * ptr.ppp);
+            // The window is the box and its shadow, nothing else: Windows cuts
+            // it to their shape, without the border and rounding it would add,
+            // so it looks just as it does inside dlli's window.
+            let phys = Rect::from_min_size(
+                origin + outer.min.to_vec2() * ptr.ppp,
+                outer.size() * ptr.ppp,
+            );
             // Where it was made. The builder keeps saying so, so egui sends no
             // moves of its own: they'd go through logical pixels, and the ones
             // below are physical, like the cursor.
             let made: Rect = ctx.data_mut(|d| {
                 *d.get_temp_mut_or_insert_with(wid.with("made"), || {
-                    Rect::from_min_size((phys.min.to_vec2() / ptr.ppp).to_pos2(), wr.size())
+                    Rect::from_min_size((phys.min.to_vec2() / ptr.ppp).to_pos2(), outer.size())
                 })
             });
             let builder = ViewportBuilder::default()
@@ -204,14 +211,7 @@ pub(super) fn floats<P: Panel>(
                 }
                 w
             });
-            let border = if busy {
-                p.highlight
-            } else if look.front {
-                p.accent
-            } else {
-                p.border
-            };
-            win::place_float(&title, phys, border);
+            win::place_float(&title, phys, SHADOW * ptr.ppp, RADIUS_OVERLAY * ptr.ppp);
             w
         } else {
             ctx.data_mut(|d| d.remove::<Rect>(wid.with("made")));
@@ -286,16 +286,16 @@ fn window<P: Panel>(
         p.border
     };
     if look.native {
-        // The window is the box: the corners outside its arcs are ours too.
-        term.fill(wr, p.bg);
+        // Inside dlli the shadow darkens dlli's background; out here that's
+        // painted first, so the shadow comes out the same.
+        term.fill(Rect::from_min_max(wr.min, wr.max + SHADOW), p.bg);
     }
     frame::draw(
         &term,
         wr,
         &BoxStyle {
             fill: p.bg,
-            // A window of its own gets the OS's shadow, and has no room for ours.
-            elevated: (!look.native).then_some(p.shadow_overlay),
+            elevated: Some(p.shadow_overlay),
             ..BoxStyle::new(Border::Rounded, color)
         },
     );

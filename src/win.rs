@@ -35,10 +35,13 @@ mod imp {
         Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::{
             Dwm::{
-                DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-                DwmSetWindowAttribute,
+                DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE,
+                DWMWCP_DONOTROUND, DWMWCP_ROUND, DwmSetWindowAttribute,
             },
-            Gdi::{ClientToScreen, ScreenToClient},
+            Gdi::{
+                ClientToScreen, CombineRgn, CreateRoundRectRgn, DeleteObject, RGN_OR,
+                ScreenToClient, SetWindowRgn,
+            },
         },
         UI::{
             HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
@@ -147,13 +150,39 @@ mod imp {
         }
     }
 
-    /// Windows made for floating panels: title, handle, border colour.
-    static FLOATS: Mutex<Vec<(String, isize, u32)>> = Mutex::new(Vec::new());
+    /// winit's window procedure, the same for every window it makes.
+    static FLOAT_ORIGINAL: AtomicIsize = AtomicIsize::new(0);
 
-    /// Puts a floating panel's window at `r` (physical screen pixels) with a
-    /// `border`-coloured edge, owned by dlli's window so it stays above it,
-    /// minimises with it and has no taskbar button. Cheap when nothing changed.
-    pub fn place_float(title: &str, r: Rect, border: egui::Color32) {
+    /// For a window without decorations winit moves the client area down a
+    /// pixel to get Windows' drop shadow, and the row it leaves shows light.
+    /// A floating panel draws its own shadow, so its client area is all of it.
+    unsafe extern "system" fn float_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if msg == WM_NCCALCSIZE && wparam != 0 {
+            return 0;
+        }
+        unsafe {
+            let proc: WNDPROC = std::mem::transmute(FLOAT_ORIGINAL.load(Ordering::SeqCst));
+            CallWindowProcW(proc, hwnd, msg, wparam, lparam)
+        }
+    }
+
+    /// A window made for a floating panel: title, handle, and the size its
+    /// clickable shape was last cut for.
+    type Float = (String, isize, (i32, i32));
+    static FLOATS: Mutex<Vec<Float>> = Mutex::new(Vec::new());
+
+    /// Puts a floating panel's window at `r` (physical screen pixels), owned
+    /// by dlli's window so it stays above it, minimises with it and has no
+    /// taskbar button. The window is cut to the shape of a box with corners of
+    /// `radius` and its hard shadow, `shadow` down and right, with Windows' own
+    /// border and rounding off: all there is of it is what dlli draws.
+    /// Cheap when nothing changed.
+    pub fn place_float(title: &str, r: Rect, shadow: egui::Vec2, radius: f32) {
         let main = HWND_VAL.load(Ordering::Relaxed) as HWND;
         if main.is_null() {
             return;
@@ -166,30 +195,52 @@ mod imp {
                 let Some(h) = find_window(title) else { return };
                 unsafe {
                     SetWindowLongPtrW(h, GWLP_HWNDPARENT, main as isize);
-                    let pref = DWMWCP_ROUND;
+                    let old = SetWindowLongPtrW(h, GWLP_WNDPROC, float_proc as *const () as isize);
+                    FLOAT_ORIGINAL.store(old, Ordering::SeqCst);
+                    SetWindowPos(
+                        h,
+                        std::ptr::null_mut(),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                    );
+                    let corners = DWMWCP_DONOTROUND;
                     DwmSetWindowAttribute(
                         h,
                         DWMWA_WINDOW_CORNER_PREFERENCE as u32,
-                        &pref as *const _ as *const _,
-                        std::mem::size_of_val(&pref) as u32,
+                        &corners as *const _ as *const _,
+                        std::mem::size_of_val(&corners) as u32,
+                    );
+                    let none = DWMWA_COLOR_NONE;
+                    DwmSetWindowAttribute(
+                        h,
+                        DWMWA_BORDER_COLOR as u32,
+                        &none as *const _ as *const _,
+                        std::mem::size_of_val(&none) as u32,
                     );
                 }
-                floats.push((title.to_owned(), h as isize, u32::MAX));
+                floats.push((title.to_owned(), h as isize, (0, 0)));
                 floats.len() - 1
             }
         };
-        let (_, h, color) = &mut floats[i];
+        let (_, h, shaped) = &mut floats[i];
         let hwnd = *h as HWND;
-        let colorref = border.r() as u32 | (border.g() as u32) << 8 | (border.b() as u32) << 16;
-        if *color != colorref {
-            *color = colorref;
+        let size = (r.width().round() as i32, r.height().round() as i32);
+        if *shaped != size {
+            *shaped = size;
+            let (sx, sy) = (shadow.x.round() as i32, shadow.y.round() as i32);
+            let d = (2.0 * radius).round() as i32;
             unsafe {
-                DwmSetWindowAttribute(
-                    hwnd,
-                    DWMWA_BORDER_COLOR as u32,
-                    &colorref as *const _ as *const _,
-                    4,
-                );
+                // The box and the shadow behind it. The region's right and
+                // bottom edges are exclusive, hence the + 1.
+                let shape = CreateRoundRectRgn(0, 0, size.0 - sx + 1, size.1 - sy + 1, d, d);
+                let behind = CreateRoundRectRgn(sx, sy, size.0 + 1, size.1 + 1, d, d);
+                CombineRgn(shape, shape, behind, RGN_OR);
+                DeleteObject(behind);
+                // The window owns `shape` from here on.
+                SetWindowRgn(hwnd, shape, 1);
             }
         }
         let want = (
@@ -394,7 +445,7 @@ pub fn client_origin() -> Option<egui::Pos2> {
     None
 }
 #[cfg(not(windows))]
-pub fn place_float(_: &str, _: Rect, _: egui::Color32) {}
+pub fn place_float(_: &str, _: Rect, _: egui::Vec2, _: f32) {}
 #[cfg(not(windows))]
 pub fn set_border(_: egui::Color32) {}
 #[cfg(not(windows))]
