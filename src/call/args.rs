@@ -212,7 +212,11 @@ pub fn apply(db: &TypeDb, args: &mut Args, path: &[usize], input: &str) -> Resul
 
 fn set(db: &TypeDb, ty: &Type, v: &mut Value, input: &str) -> Result<(), String> {
     match v {
-        Value::Int(i) => *i = parse_int(input, db)?,
+        Value::Int(i) => {
+            let n = parse_int(input, db)?;
+            in_range(db, ty, n)?;
+            *i = n;
+        }
         Value::Float(f) => *f = parse_float(input)?,
         Value::Text(s) => {
             let t = unescape(input);
@@ -231,7 +235,11 @@ fn set(db: &TypeDb, ty: &Type, v: &mut Value, input: &str) -> Result<(), String>
             }
             *n = c as u32;
         }
-        Value::Ptr(Pointer::Addr(a)) => *a = parse_int(input, db)? as u64,
+        Value::Ptr(Pointer::Addr(a)) => {
+            let n = parse_int(input, db)?;
+            in_range(db, ty, n)?;
+            *a = n as u64;
+        }
         Value::Ptr(Pointer::To(b)) if !compound(b) => {
             let to = ty.pointee().cloned().ok_or("not a pointer")?;
             return set(db, &to, b, input);
@@ -239,6 +247,38 @@ fn set(db: &TypeDb, ty: &Type, v: &mut Value, input: &str) -> Result<(), String>
         _ => return Err("this isn't edited as text: [ and ] change it".into()),
     }
     Ok(())
+}
+
+/// Whether `n` fits in a `ty` (an integer, character, enum, bool or the
+/// address in a pointer). Either reading of its bits will do, as C code
+/// writes them: -1 for a DWORD, 0x80004005 for an HRESULT, which is signed.
+/// A bool is 0 or 1.
+fn in_range(db: &TypeDb, ty: &Type, n: i64) -> Result<(), String> {
+    if matches!(ty.bare(), Type::Bool) {
+        return if n == 0 || n == 1 { Ok(()) } else { Err(format!("{n} isn't a bool: 0 or 1 (false or true)")) };
+    }
+    let bytes = db.size_of(ty);
+    if bytes == 0 || bytes >= 8 {
+        return Ok(());
+    }
+    let bits = bytes * 8;
+    let lo = -(1i64 << (bits - 1));
+    let hi = (1i64 << bits) - 1;
+    if (lo..=hi).contains(&n) {
+        return Ok(());
+    }
+    let signed = match ty.bare() {
+        Type::Int { signed, .. } => *signed,
+        Type::Enum(i) => matches!(db.enums[*i].base.bare(), Type::Int { signed: true, .. }),
+        _ => false,
+    };
+    let (from, to) = if signed { (lo, (1i64 << (bits - 1)) - 1) } else { (0, hi) };
+    let name = if matches!(ty.bare(), Type::Ptr(_)) {
+        format!("a {bits}-bit address")
+    } else {
+        format!("a {}", db.spell(ty, ""))
+    };
+    Err(format!("{n} doesn't fit in {name} ({from} to {to})"))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -481,6 +521,39 @@ mod tests {
         assert!(matches!(v, Value::Union { active: 1, .. }));
         // plain integers have no choices
         assert!(!cycle(&db, &mut args, &[1, 0, 0], 1));
+    }
+
+    #[test]
+    fn numbers_must_fit_their_type() {
+        let (db, mut args, _) = setup();
+        // wYear is a WORD.
+        let e = apply(&db, &mut args, &[1, 0, 0], "99999").unwrap_err();
+        assert!(e.contains("doesn't fit in a WORD (0 to 65535)"), "{e}");
+        apply(&db, &mut args, &[1, 0, 0], "65535").unwrap();
+        // Its bits, written as C writes them: -1 is 0xFFFF.
+        apply(&db, &mut args, &[1, 0, 0], "-1").unwrap();
+        assert!(apply(&db, &mut args, &[1, 0, 0], "-32769").is_err());
+        // What the LPDWORD points at.
+        apply(&db, &mut args, &[2], "0xFFFFFFFF").unwrap();
+        assert!(apply(&db, &mut args, &[2], "0x100000000").is_err());
+        // The failed ones left the value alone.
+        let Value::Ptr(Pointer::To(st)) = &args[1].1 else { panic!() };
+        let Value::Record(f) = &**st else { panic!() };
+        assert_eq!(f[0], Value::Int(-1));
+
+        // A 32-bit process: an address is 32 bits.
+        let mut db = TypeDb::with_prelude(4);
+        parse(&mut db, "void G(void* p);", Mode::C).unwrap();
+        let ty = db.funcs["G"].params[0].ty.clone();
+        let mut args: Args = vec![(ty.clone(), default_value(&db, &ty))];
+        let k = {
+            let (ty, v) = at(&db, &mut args, &[0]).unwrap();
+            choices(&db, &ty, v).iter().position(|c| c == "an address").unwrap()
+        };
+        choose(&db, &mut args, &[0], k);
+        apply(&db, &mut args, &[0], "0xFFFF0000").unwrap();
+        let e = apply(&db, &mut args, &[0], "0x100000000").unwrap_err();
+        assert!(e.contains("32-bit address"), "{e}");
     }
 
     #[test]
