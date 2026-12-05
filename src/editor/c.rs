@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::service::{Answer, Diag, Item, ItemKind, Service, Severity, Target};
+use super::service::{Answer, Diag, Item, ItemKind, Service, Severity, Signature, Target};
 use super::text::{Lines, Pos};
 use crate::ctype::cparse::{self, Mode};
 use crate::ctype::{RecordKind, Type, TypeDb, doxy};
@@ -267,6 +267,56 @@ impl CService {
     }
 
     /// Writes the prelude where the editor can show it.
+    /// The prototype of `name` as signature help shows it, with argument
+    /// `arg` (from 0) the one being written.
+    fn signature_of(&self, name: &str, arg: usize) -> Option<Signature> {
+        let db = &self.db;
+        let s = db.funcs.get(name)?;
+        let docs = db.docs.get(name).map(|d| doxy::split(d));
+        let mut label = format!("{} {}(", db.spell(&s.ret, s.conv.keyword()), s.name);
+        let mut params = Vec::new();
+        let mut param_docs = Vec::new();
+        for (i, p) in s.params.iter().enumerate() {
+            if i > 0 {
+                label.push_str(", ");
+            }
+            let start = label.chars().count();
+            label.push_str(&db.spell(&p.ty, p.name.as_deref().unwrap_or("")));
+            params.push((start, label.chars().count()));
+            param_docs.push(
+                p.name
+                    .as_deref()
+                    .and_then(|n| docs.as_ref()?.param(n))
+                    .map(str::to_owned),
+            );
+        }
+        if s.variadic {
+            if !s.params.is_empty() {
+                label.push_str(", ");
+            }
+            let start = label.chars().count();
+            label.push_str("...");
+            params.push((start, label.chars().count()));
+            param_docs.push(None);
+        } else if s.params.is_empty() {
+            label.push_str("void");
+        }
+        label.push(')');
+        // Past the last one, a variadic function is still on its `...`.
+        let active = if s.variadic {
+            arg.min(params.len().saturating_sub(1))
+        } else {
+            arg
+        };
+        Some(Signature {
+            label,
+            params,
+            param_docs,
+            active,
+            doc: docs.map(|d| d.markdown()).filter(|m| !m.trim().is_empty()),
+        })
+    }
+
     fn prelude_file() -> Option<PathBuf> {
         let dir = crate::sigs::decls_dir()?.join(".dlli");
         let path = dir.join("prelude.h");
@@ -280,6 +330,36 @@ impl CService {
         }
         Some(path)
     }
+}
+
+/// The call or prototype whose parentheses `at` (a char index) is inside:
+/// the name before the `(` and which argument, from 0, the cursor is on.
+fn call_at(text: &str, at: usize) -> Option<(String, usize)> {
+    let before: Vec<char> = text.chars().take(at).collect();
+    let (mut depth, mut arg) = (0usize, 0usize);
+    for i in (0..before.len()).rev() {
+        match before[i] {
+            ')' => depth += 1,
+            '(' if depth > 0 => depth -= 1,
+            '(' => {
+                let mut end = i;
+                while end > 0 && before[end - 1].is_whitespace() {
+                    end -= 1;
+                }
+                let mut start = end;
+                while start > 0 && (before[start - 1].is_alphanumeric() || before[start - 1] == '_')
+                {
+                    start -= 1;
+                }
+                let name: String = before[start..end].iter().collect();
+                return (!name.is_empty()).then_some((name, arg));
+            }
+            ',' if depth == 0 => arg += 1,
+            ';' | '{' | '}' => return None,
+            _ => {}
+        }
+    }
+    None
 }
 
 impl Service for CService {
@@ -380,9 +460,12 @@ impl Service for CService {
         req
     }
 
-    fn signature(&mut self, _: Pos) -> u64 {
+    fn signature(&mut self, at: Pos) -> u64 {
         let req = self.id();
-        self.out.push(Answer::Signature { req, sig: None });
+        let lines = Lines::new(&self.text);
+        let sig = call_at(&self.text, lines.index(at))
+            .and_then(|(name, arg)| self.signature_of(&name, arg));
+        self.out.push(Answer::Signature { req, sig });
         req
     }
 
@@ -503,5 +586,19 @@ mod tests {
             panic!()
         };
         assert_eq!(t.pos.line, 1);
+    }
+
+    #[test]
+    fn signature_help() {
+        assert_eq!(call_at("x = f(a, g(b), ", 15), Some(("f".into(), 2)));
+        assert_eq!(call_at("SDL_Init (", 10), Some(("SDL_Init".into(), 0)));
+        assert_eq!(call_at("f(a); g", 7), None);
+        let s = svc();
+        let sig = s.signature_of("SDL_Init", 0).unwrap();
+        assert_eq!(sig.label, "int __cdecl SDL_Init(unsigned int flags)");
+        let (a, b) = sig.params[0];
+        let p: String = sig.label.chars().skip(a).take(b - a).collect();
+        assert_eq!(p, "unsigned int flags");
+        assert!(s.signature_of("nope", 0).is_none());
     }
 }

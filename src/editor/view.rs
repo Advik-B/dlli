@@ -25,7 +25,7 @@ use nucleo_matcher::{Config, Matcher, Utf32Str};
 use super::card;
 use super::edit::{self, Change};
 use super::highlight::{self, Kind, Lang};
-use super::service::{Answer, Diag, Item, Service, Severity, Signature, Target};
+use super::service::{Answer, Diag, Item, ItemKind, Service, Severity, Signature, Target};
 use super::text::{Lines, Pos, is_ident};
 use crate::tui::grid::{CH, CW, Ink, Term, truncate, width};
 use crate::tui::input::input;
@@ -94,6 +94,7 @@ enum Act {
     PageDown,
     Accept,
     Complete,
+    Signature,
     Save,
     Comment,
     Definition,
@@ -125,6 +126,8 @@ pub struct Editor {
     popup: Option<Popup>,
     hover: Option<HoverCard>,
     sig: Option<(u64, Option<Signature>)>,
+    /// Where the cursor was when signature help was last asked for.
+    sig_at: usize,
     def: Option<u64>,
     bar: Option<Bar>,
     /// A line to point out (a script's error), and why.
@@ -178,6 +181,7 @@ impl Editor {
             popup: None,
             hover: None,
             sig: None,
+            sig_at: 0,
             def: None,
             bar: None,
             mark: None,
@@ -509,6 +513,7 @@ impl Editor {
         self.sync();
         let pos = self.pos_of(at);
         let req = self.service.signature(pos);
+        self.sig_at = at;
         let shown = self.sig.take().and_then(|s| s.1);
         self.sig = Some((req, shown));
     }
@@ -596,8 +601,16 @@ impl Editor {
             Some((a, _)) => self.lines().index(a).min(cursor),
             None => p.start,
         };
+        // A function gets its parentheses, the cursor between them, unless
+        // they're there already.
+        let call = it.kind == ItemKind::Function
+            && !it.snippet
+            && self.text.chars().nth(cursor) != Some('(');
         let (text, select) = if it.snippet {
             edit::expand_snippet(&it.insert)
+        } else if call {
+            let n = it.insert.chars().count();
+            (format!("{}()", it.insert), n + 1..n + 1)
         } else {
             let n = it.insert.chars().count();
             (it.insert.clone(), n..n)
@@ -609,6 +622,9 @@ impl Editor {
         };
         self.apply(ctx, &c);
         self.sig = None;
+        if call {
+            self.ask_signature(c.select.end);
+        }
     }
 
     /// The keys this frame, taken out of egui's input where they mean
@@ -633,6 +649,7 @@ impl Editor {
                             Key::G if ctrl => Some(Act::Bar(BarMode::Line)),
                             _ if bar_focused => None,
                             _ if !focused => None,
+                            Key::Space if ctrl && m.shift => Some(Act::Signature),
                             Key::Space if ctrl => Some(Act::Complete),
                             Key::Slash if ctrl => Some(Act::Comment),
                             Key::F12 => Some(Act::Definition),
@@ -871,6 +888,7 @@ impl Editor {
                     let start = self.lines().word_start(at);
                     self.open_popup(start, at);
                 }
+                Act::Signature => self.ask_signature(sel.end),
                 Act::Comment => {
                     let c = edit::toggle_comment(&self.text, sel, self.lang.line_comment());
                     self.apply(&ctx, &c);
@@ -1006,9 +1024,12 @@ impl Editor {
                 .translate(origin.to_vec2())
         };
         let cursor_line = lines.line_of(cursor.min(lines.len_chars()));
-        let first = (((clip.min.y - origin.y) / CH).floor().max(0.0)) as usize;
-        let last = ((((clip.max.y - origin.y) / CH).ceil()) as usize).min(lines.count());
-        let line_y = |l: usize| origin.y + l as f32 * CH;
+        // A row is CH rounded to whole pixels, so not quite CH: going by CH,
+        // the numbers drift from their lines further down a long file.
+        let row_h = galley.size().y / galley.rows.len().max(1) as f32;
+        let first = (((clip.min.y - origin.y) / row_h).floor().max(0.0)) as usize;
+        let last = ((((clip.max.y - origin.y) / row_h).ceil()) as usize).min(lines.count());
+        let line_y = |l: usize| origin.y + l as f32 * row_h;
 
         // Behind the text: the cursor's line, the marked line, find hits.
         let mut bg: Vec<Shape> = Vec::new();
@@ -1016,7 +1037,7 @@ impl Editor {
             Shape::rect_filled(
                 Rect::from_min_size(
                     Pos2::new(clip.min.x, line_y(l)),
-                    Vec2::new(clip.width().max(galley.size().x + 8.0), CH),
+                    Vec2::new(clip.width().max(galley.size().x + 8.0), row_h),
                 ),
                 0.0,
                 c,
@@ -1144,6 +1165,11 @@ impl Editor {
             } else if self.sig.is_some() && !matches!(last_ch, '(' | ',') {
                 self.ask_signature(cursor);
             }
+        }
+        // The cursor moved (arrows, a click, Backspace): the card follows,
+        // and closes once it's outside the parentheses.
+        if self.sig.is_some() && self.sig_at != cursor {
+            self.ask_signature(cursor);
         }
         if !focused && !resp.has_focus() {
             self.popup = None;
