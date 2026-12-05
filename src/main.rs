@@ -11,6 +11,7 @@ mod opendlg;
 mod panels;
 mod pe;
 mod runner;
+mod session;
 mod sigs;
 mod tui;
 mod win;

@@ -8,6 +8,10 @@ $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
 try {
 
+# LuaJIT's msvcbuild.bat runs the tools it just built from the current
+# folder, which cmd refuses to do while this is set.
+Remove-Item Env:NoDefaultCurrentDirectoryInExePath -ErrorAction SilentlyContinue
+
 $kind = if ($Debug) { 'debug' } else { 'release' }
 $flags = @(if (-not $Debug) { '--release' })
 $x86 = 'i686-pc-windows-msvc'
