@@ -397,20 +397,32 @@ pub fn tooltip(ctx: &Context, resp: &Response, text: &str) {
         return;
     };
     let now = ctx.input(|i| i.time);
+    // When a tooltip was last on screen, any target's.
+    let last_key = Id::unique("tooltip-last");
     let at = match shown {
         Some(s) => s.at,
         None => {
-            // The clock restarts whenever the pointer moves.
-            let since = ctx.input(|i| i.pointer.time_since_last_movement());
-            let delay = 0.45;
-            if since < delay {
-                ctx.request_repaint_after_secs(delay - since);
-                return;
-            }
-            ctx.data_mut(|d| d.insert_temp(key, TipShown { id: resp.id, at: now }));
-            now
+            // Straight over from another control's tooltip, as with a held
+            // key (motion::since): it shows at once, finished.
+            let last: Option<f64> = ctx.data(|d| d.get_temp(last_key));
+            let at = if last.is_some_and(|l| now - l < motion::SKIM) {
+                now - 3600.0
+            } else {
+                // Otherwise once the pointer rests; the clock restarts
+                // whenever it moves.
+                let since = ctx.input(|i| i.pointer.time_since_last_movement());
+                let delay = 0.45;
+                if since < delay {
+                    ctx.request_repaint_after_secs(delay - since);
+                    return;
+                }
+                now
+            };
+            ctx.data_mut(|d| d.insert_temp(key, TipShown { id: resp.id, at }));
+            at
         }
     };
+    ctx.data_mut(|d| d.insert_temp(last_key, now));
     let p = pal(ctx);
     let t = motion::progress(ctx, (now - at) as f32, 0.0, tokens::DURATION_FAST, Ease::Glide);
     let screen = ctx.content_rect();
@@ -515,4 +527,53 @@ pub fn dialog(
         close = true;
     }
     DialogOut { close }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tooltips_wait_then_show_at_once_from_one_to_the_next() {
+        let ctx = Context::default();
+        let a = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(50.0, 20.0));
+        let b = Rect::from_min_size(Pos2::new(60.0, 0.0), Vec2::new(50.0, 20.0));
+        // A frame at time `t`, the pointer moving to `to` if given; returns
+        // which target's tooltip shows and how far into its fade it is.
+        let frame = |t: f64, to: Option<(f32, f32)>| {
+            let input = egui::RawInput {
+                time: Some(t),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0))),
+                events: to
+                    .map(|(x, y)| vec![egui::Event::PointerMoved(Pos2::new(x, y))])
+                    .unwrap_or_default(),
+                ..Default::default()
+            };
+            let mut out = None;
+            ctx.run_ui(input, |ui| {
+                for (name, r) in [("a", a), ("b", b)] {
+                    let resp = ui.interact(r, Id::unique(name), Sense::hover());
+                    tooltip(ui.ctx(), &resp, name);
+                }
+                let shown = ui.ctx().data(|d| d.get_temp::<TipShown>(Id::unique("tooltip-shown")));
+                out = shown.map(|s| (s.id, t - s.at));
+            })
+            .textures_delta
+            .clear();
+            out
+        };
+        // Onto a: nothing until the pointer has rested.
+        assert_eq!(frame(10.0, Some((10.0, 10.0))), None);
+        assert_eq!(frame(10.2, None), None);
+        let (id, since) = frame(10.5, None).unwrap();
+        assert_eq!((id, since), (Id::unique("a"), 0.0));
+        // Straight over to b: shown at once, finished.
+        let (id, since) = frame(10.6, Some((80.0, 10.0))).unwrap();
+        assert_eq!(id, Id::unique("b"));
+        assert!(since > 60.0);
+        // Off both, a pause, then back onto a: it waits again.
+        assert_eq!(frame(10.7, Some((200.0, 10.0))), None);
+        assert_eq!(frame(12.0, Some((10.0, 10.0))), None);
+        assert_eq!(frame(12.1, None), None);
+    }
 }

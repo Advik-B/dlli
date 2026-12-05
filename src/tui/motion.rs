@@ -197,7 +197,7 @@ struct Appear {
 /// Changes closer together than this are someone skimming: an arrow key held
 /// down, or tapped fast. Windows waits at least this long before a held key
 /// repeats, so a single press still animates.
-const SKIM: f64 = 0.25;
+pub const SKIM: f64 = 0.25;
 
 /// Seconds since `id` first appeared with this `key`. A new key restarts the clock
 /// (e.g. the loaded file changed, so its rows stagger in again), unless it
