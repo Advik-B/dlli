@@ -428,7 +428,8 @@ pub mod tests {
     /// Windows keeps UI resources in the language's .mui file beside the DLL.
     pub fn system_mui(name: &str) -> std::path::PathBuf {
         // System32 for DLLs, the Windows folder for a few programs (regedit).
-        let dirs = [r"C:\Windows\System32", r"C:\Windows"].map(std::path::Path::new);
+        // The real System32, also from a 32-bit build.
+        let dirs = [crate::pe::deps::system_dir(true), crate::pe::deps::windows_dir()];
         let file = format!("{name}.mui");
         if let Some(en) = dirs
             .iter()

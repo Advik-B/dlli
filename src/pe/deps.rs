@@ -28,6 +28,25 @@ pub struct SearchPath {
     pub dirs: Vec<PathBuf>,
 }
 
+/// `%SystemRoot%`, usually `C:\Windows`.
+pub fn windows_dir() -> PathBuf {
+    std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+}
+
+/// Where Windows keeps its 64-bit (`is64`) or 32-bit DLLs, as this process
+/// can reach them. A 32-bit process asking for System32 is handed SysWOW64,
+/// so it reaches the 64-bit folder by its alias, Sysnative.
+pub fn system_dir(is64: bool) -> PathBuf {
+    let sys = match (is64, cfg!(target_pointer_width = "64")) {
+        (true, true) | (false, false) => "System32",
+        (false, true) => "SysWOW64",
+        (true, false) => "Sysnative",
+    };
+    windows_dir().join(sys)
+}
+
 impl SearchPath {
     /// For a module at `path`, `is64` picks System32 or SysWOW64.
     pub fn for_module(path: &Path, is64: bool) -> Self {
@@ -35,16 +54,8 @@ impl SearchPath {
         if let Some(dir) = path.parent() {
             dirs.push(dir.to_owned());
         }
-        let windows = std::env::var_os("SystemRoot")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-        let host64 = cfg!(target_pointer_width = "64");
-        let sys = if !is64 && host64 {
-            "SysWOW64"
-        } else {
-            "System32"
-        };
-        dirs.push(windows.join(sys));
+        let windows = windows_dir();
+        dirs.push(system_dir(is64));
         dirs.push(windows.join("System"));
         dirs.push(windows.clone());
         if let Some(path_var) = std::env::var_os("PATH") {
@@ -178,7 +189,8 @@ mod tests {
     fn finds_system_dlls() {
         let search = SearchPath::for_module(Path::new(r"C:\nowhere\app.dll"), true);
         match search.resolve("kernel32.dll") {
-            Resolved::File(p) => assert!(p.to_string_lossy().to_lowercase().contains("system32")),
+            // The 64-bit one, also from a 32-bit build.
+            Resolved::File(p) => assert_eq!(p, system_dir(true).join("kernel32.dll")),
             other => panic!("{other:?}"),
         }
         assert_eq!(search.resolve("no-such-module-1234.dll"), Resolved::Missing);

@@ -717,8 +717,12 @@ mod tests {
 
     #[cfg(windows)]
     fn system(dir: &str, name: &str) -> Option<std::path::PathBuf> {
-        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-        let p = Path::new(&root).join(dir).join(name);
+        // The real System32, also from a 32-bit build.
+        let p = match dir {
+            "System32" => crate::pe::deps::system_dir(true),
+            _ => crate::pe::deps::windows_dir().join(dir),
+        }
+        .join(name);
         p.exists().then_some(p)
     }
 
