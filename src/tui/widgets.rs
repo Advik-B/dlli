@@ -225,7 +225,7 @@ pub fn empty_state(
     let x = rect.min.x + (((rect.width() - w) / 2.0) / CW).floor().max(1.0) * CW;
     let y = rect.min.y + (((rect.height() - h) / 2.0) / CH).floor().max(1.0) * CH;
 
-    // The mark: a rounded box holding a prompt and a blinking cursor.
+    // The mark: a rounded box holding a prompt. No cursor, so it doesn't look like a field.
     let mut t0 = Term::new(ui.painter().clone());
     t0.painter.multiply_opacity(step(0));
     let mark = Rect::from_min_size(Pos2::new(x, y), Vec2::new(7.0 * CW, 3.0 * CH));
@@ -237,17 +237,7 @@ pub fn empty_state(
             ..BoxStyle::new(Border::Rounded, p.border)
         },
     );
-    t0.text(Pos2::new(x + 2.0 * CW, y + CH), ">", Ink::new(p.highlight));
-    let cursor = Color32::from_rgba_unmultiplied(
-        p.success.r(),
-        p.success.g(),
-        p.success.b(),
-        (motion::blink(&ctx) * 255.0) as u8,
-    );
-    t0.fill(
-        Rect::from_min_size(Pos2::new(x + 4.0 * CW, y + CH), Vec2::new(CW, CH)),
-        cursor,
-    );
+    t0.text(Pos2::new(x + 3.0 * CW, y + CH), ">", Ink::new(p.highlight));
 
     let mut t1 = Term::new(ui.painter().clone());
     t1.painter.multiply_opacity(step(1));

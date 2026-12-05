@@ -17,7 +17,7 @@ use crate::tui::menubar::{Item, Menu};
 use crate::tui::palette::{Command, PaletteState, palette};
 use crate::tui::statusbar::{Seg, help, statusbar};
 use crate::tui::theme::{self, Theme, pal};
-use crate::tui::titlebar::titlebar;
+use crate::tui::titlebar::{self, titlebar};
 use crate::tui::widgets::{Level, Toasts, dialog, empty_state};
 use crate::tui::{fonts, gridlint, motion};
 
@@ -1020,7 +1020,7 @@ impl eframe::App for App {
 
         let screen = ctx.content_rect();
         ui.painter().rect_filled(screen, 0.0, p.bg);
-        let rows = (screen.height() / CH).floor().max(4.0);
+        let rows = (screen.height() / CH).floor().max(5.0);
         let row = |i: f32| {
             Rect::from_min_size(
                 Pos2::new(screen.min.x, screen.min.y + i * CH),
@@ -1028,7 +1028,8 @@ impl eframe::App for App {
             )
         };
         let help_rows = if self.s.help { 1.0 } else { 0.0 };
-        let title_r = row(0.0);
+        let title_r =
+            Rect::from_min_size(screen.min, Vec2::new(screen.width(), titlebar::ROWS * CH));
         let status_r = row(rows - 1.0 - help_rows);
         let help_r = row(rows - 1.0);
         let dock_r = Rect::from_min_max(

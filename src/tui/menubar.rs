@@ -125,11 +125,12 @@ pub fn menubar<A: Clone>(ui: &mut Ui, id: Id, x: f32, row: Rect, menus: &[Menu<A
 
     let term = Term::new(ui.painter().clone());
     let mut tx = x;
+    let text_y = row.center().y - CH / 2.0;
     let mut rects = Vec::new();
     for (mi, m) in menus.iter().enumerate() {
         let (label, mn, _) = split_mnemonic(m.label);
         let w = (width(&label) + 2) as f32 * CW;
-        let r = Rect::from_min_size(Pos2::new(tx, row.min.y), Vec2::new(w, CH));
+        let r = Rect::from_min_size(Pos2::new(tx, row.min.y), Vec2::new(w, row.height()));
         let resp = ui.interact(r, id.with(("title", mi)), Sense::click());
         if resp.clicked() {
             st = if st.open == Some(mi) {
@@ -163,7 +164,7 @@ pub fn menubar<A: Clone>(ui: &mut Ui, id: Id, x: f32, row: Rect, menus: &[Menu<A
             if Some(ci) == mn {
                 ink = ink.underline();
             }
-            cx = term.text(Pos2::new(cx, row.min.y), &ch.to_string(), ink);
+            cx = term.text(Pos2::new(cx, text_y), &ch.to_string(), ink);
         }
         rects.push(r);
         tx += w;

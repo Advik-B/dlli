@@ -1,4 +1,4 @@
-//! The window's own title row: the `>█` mark, the app name, the menus, the open
+//! The window's own title bar: the `>` mark, the app name, the menus, the open
 //! file in the middle and `─ □ ×` at the right, all on `bg-bar`.
 //!
 //! On Windows the empty cells and the `□` button are handed to the OS through
@@ -8,13 +8,15 @@ use egui::{Color32, Id, Pos2, Rect, Sense, Ui, Vec2, ViewportCommand};
 
 use super::grid::{CH, CW, Ink, Term, truncate, width};
 use super::menubar::{Menu, menubar};
-use super::motion;
-use super::theme::{mix, pal};
+use super::theme::pal;
 use crate::win;
 
 pub struct TitleOut<A> {
     pub action: Option<A>,
 }
+
+/// How tall the bar is, in rows. Two rows is about a native caption's height.
+pub const ROWS: f32 = 2.0;
 
 const BUTTON_COLS: f32 = 5.0;
 
@@ -49,16 +51,12 @@ pub fn titlebar<A: Clone>(ui: &mut Ui, rect: Rect, menus: &[Menu<A>], title: &st
         }
     }
 
-    // The mark: a prompt and a block cursor, then the name.
+    // Text sits in the middle row. No cursor after the prompt: nothing here takes typing.
+    let ty = rect.center().y - CH / 2.0;
     let mut x = rect.min.x + CW;
-    x = term.text(Pos2::new(x, rect.min.y), ">", Ink::new(p.highlight).bold());
-    let blink = if focused { motion::blink(&ctx) } else { 1.0 };
-    term.fill(
-        Rect::from_min_size(Pos2::new(x, rect.min.y + 2.0), Vec2::new(CW, CH - 4.0)),
-        mix(p.bg_bar, p.success, blink),
-    );
-    x += 2.0 * CW;
-    x = term.text(Pos2::new(x, rect.min.y), "dlli", Ink::new(p.fg_bar).bold());
+    x = term.text(Pos2::new(x, ty), ">", Ink::new(p.highlight).bold());
+    x += CW;
+    x = term.text(Pos2::new(x, ty), "dlli", Ink::new(p.fg_bar).bold());
     x += CW;
 
     let bar = menubar(ui, id.with("menus"), x, rect, menus);
@@ -66,7 +64,10 @@ pub fn titlebar<A: Clone>(ui: &mut Ui, rect: Rect, menus: &[Menu<A>], title: &st
 
     // Window buttons.
     let bw = BUTTON_COLS * CW;
-    let close_r = Rect::from_min_size(Pos2::new(rect.max.x - bw, rect.min.y), Vec2::new(bw, CH));
+    let close_r = Rect::from_min_size(
+        Pos2::new(rect.max.x - bw, rect.min.y),
+        Vec2::new(bw, rect.height()),
+    );
     let max_r = close_r.translate(Vec2::new(-bw, 0.0));
     let min_r = max_r.translate(Vec2::new(-bw, 0.0));
 
@@ -79,7 +80,7 @@ pub fn titlebar<A: Clone>(ui: &mut Ui, rect: Rect, menus: &[Menu<A>], title: &st
         let mid = ((rect.center().x - width(&t) as f32 * CW / 2.0) / CW).round() * CW;
         let tx = mid.clamp(room_l, room_r - width(&t) as f32 * CW);
         term.text(
-            Pos2::new(tx, rect.min.y),
+            Pos2::new(tx, ty),
             &t,
             Ink::new(if focused { p.fg_bar } else { p.fg_muted }),
         );
@@ -110,7 +111,7 @@ pub fn titlebar<A: Clone>(ui: &mut Ui, rect: Rect, menus: &[Menu<A>], title: &st
             Btn::Max => "□",
             Btn::Close => "×",
         };
-        term.text(Pos2::new(r.min.x + 2.0 * CW, r.min.y), glyph, Ink::new(fg));
+        term.text(Pos2::new(r.min.x + 2.0 * CW, ty), glyph, Ink::new(fg));
         if resp.clicked() {
             match which {
                 Btn::Min => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),

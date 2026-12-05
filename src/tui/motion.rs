@@ -259,26 +259,6 @@ pub fn typed(ctx: &Context, elapsed: f32, delay: f32, len: usize) -> usize {
     n.min(len)
 }
 
-/// Cursor blink with a soft fade: 1 = fully on.
-pub fn blink(ctx: &Context) -> f32 {
-    if reduced(ctx) {
-        return 1.0;
-    }
-    ctx.request_repaint_after_secs(1.0 / 30.0);
-    let phase = (now(ctx) as f32 % tokens::DURATION_BLINK) / tokens::DURATION_BLINK;
-    // on for the first half, a short fade at each edge.
-    let edge = 0.08;
-    if phase < 0.5 - edge {
-        1.0
-    } else if phase < 0.5 {
-        (0.5 - phase) / edge
-    } else if phase < 1.0 - edge {
-        0.0
-    } else {
-        (phase - (1.0 - edge)) / edge
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
