@@ -180,11 +180,28 @@ pub struct PeDoc {
     pub manifest: Option<String>,
     pub flags: Vec<Flag>,
     pub pdb: Option<String>,
+    /// The CodeView (RSDS) record's GUID and age, which the PDB must match.
+    pub pdb_id: Option<PdbId>,
     /// Entropy of each 256-byte block, 0..=8.
     pub block_entropy: Vec<f32>,
     pub strings: Vec<FoundString>,
     /// Things that were off but did not stop parsing.
     pub warnings: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PdbId {
+    pub guid: (u32, u16, u16, [u8; 8]),
+    pub age: u32,
+}
+
+impl PdbId {
+    /// As symbol servers spell it: the GUID's hex, then the age.
+    pub fn key(&self) -> String {
+        let (a, b, c, d) = self.guid;
+        let tail: String = d.iter().map(|x| format!("{x:02X}")).collect();
+        format!("{a:08X}{b:04X}{c:04X}{tail}{:X}", self.age)
+    }
 }
 
 impl PeDoc {

@@ -51,6 +51,8 @@ pub struct Resolved {
 }
 
 /// Every declaration source for one open file at one pointer size.
+type PdbSlot = Arc<std::sync::OnceLock<Result<Option<pdb::Symbols>, String>>>;
+
 pub struct Sources {
     pub ptr: u32,
     /// The prelude and your declarations.
@@ -58,8 +60,11 @@ pub struct Sources {
     /// Problems in your declarations: `kernel32.dll.h line 3: ...`.
     pub errors: Vec<String>,
     stamp: Vec<Option<SystemTime>>,
-    pdb: Option<pdb::Symbols>,
-    pub pdb_note: Option<String>,
+    /// The file the PDB was looked up for, so a reload can keep it.
+    path: PathBuf,
+    pdb_id: Option<crate::pe::PdbId>,
+    /// Filled by a background thread once the PDB has been read.
+    pdb: PdbSlot,
 }
 
 /// `decls` beside dlli.exe.
@@ -87,7 +92,9 @@ fn stamps(doc: &PeDoc) -> Vec<Option<SystemTime>> {
 }
 
 impl Sources {
-    pub fn load(doc: &PeDoc, ptr: u32) -> Self {
+    /// Reads the declarations for `doc`. The PDB from `prev` is kept when it
+    /// was for the same file and hasn't changed on disk.
+    pub fn load(doc: &PeDoc, ptr: u32, prev: Option<&Sources>) -> Self {
         let mut db = TypeDb::with_prelude(ptr);
         let mut errors = Vec::new();
         let files = [
@@ -103,18 +110,44 @@ impl Sources {
                 errors.extend(es.iter().map(|e| format!("{name} {e}")));
             }
         }
-        let (pdb, pdb_note) = match pdb::Symbols::open(doc) {
-            Ok(s) => (s, None),
-            Err(e) => (None, Some(e)),
+        let kept = prev.filter(|p| {
+            p.path == doc.path
+                && p.ptr == ptr
+                && p.pdb_id == doc.pdb_id
+                && match p.pdb.get() {
+                    Some(Ok(Some(s))) => s.current(),
+                    // Still reading.
+                    None => true,
+                    // Look again: the PDB may have been put there since.
+                    Some(_) => false,
+                }
+        });
+        let pdb = match kept {
+            Some(p) => p.pdb.clone(),
+            None => {
+                let slot = PdbSlot::default();
+                let lookup = pdb::Lookup::new(doc);
+                let fill = slot.clone();
+                std::thread::spawn(move || {
+                    let _ = fill.set(lookup.open());
+                });
+                slot
+            }
         };
         Self {
             ptr,
             db: Arc::new(db),
             errors,
             stamp: stamps(doc),
+            path: doc.path.clone(),
+            pdb_id: doc.pdb_id,
             pdb,
-            pdb_note,
         }
+    }
+
+    /// Whether the PDB is still being read.
+    pub fn pdb_pending(&self) -> bool {
+        self.pdb.get().is_none()
     }
 
     /// Whether the declaration files changed since `load`.
@@ -137,7 +170,13 @@ impl Sources {
                 };
             }
         }
-        if let Some(p) = &self.pdb
+        // Why the PDB didn't give the signature, said with whatever does.
+        let mut pdb_msg = match self.pdb.get() {
+            None => Some("still reading its PDB".to_owned()),
+            Some(Err(e)) => Some(e.clone()),
+            Some(Ok(_)) => None,
+        };
+        if let Some(Ok(Some(p))) = self.pdb.get()
             && let Some(e_rva) = e.rva
         {
             let mut db = (*self.db).clone();
@@ -151,8 +190,8 @@ impl Sources {
                         note: None,
                     };
                 }
-                Ok(None) => {}
-                Err(_) => {}
+                Ok(None) => pdb_msg = Some("its PDB has no function at this address".into()),
+                Err(e) => pdb_msg = Some(e),
             }
         }
         if let Some(w) = winmd::global() {
@@ -164,7 +203,7 @@ impl Sources {
                         sig,
                         db: Arc::new(db),
                         source: Source::Winmd,
-                        note: None,
+                        note: pdb_msg,
                     };
                 }
             }
@@ -177,7 +216,7 @@ impl Sources {
                     sig,
                     db: Arc::new(db),
                     source: Source::Mangled,
-                    note,
+                    note: join(note, pdb_msg),
                 };
             }
         }
@@ -185,11 +224,18 @@ impl Sources {
             sig: guess(&raw, self.ptr),
             db: self.db.clone(),
             source: Source::Guess,
-            note: Some(match &self.pdb_note {
+            note: Some(match &pdb_msg {
                 Some(n) => format!("no declaration found ({n}): press e to write one"),
                 None => "no declaration found: press e to write one".into(),
             }),
         }
+    }
+}
+
+fn join(a: Option<String>, b: Option<String>) -> Option<String> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(format!("{a}; {b}")),
+        (a, b) => a.or(b),
     }
 }
 

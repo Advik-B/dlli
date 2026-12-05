@@ -68,6 +68,8 @@ struct Target {
     args: Args,
     list: ListState,
     open: HashSet<Vec<usize>>,
+    /// Resolved while the PDB was still being read.
+    pdb_pending: bool,
     /// Why it can't be called.
     refusal: Option<String>,
 }
@@ -121,6 +123,9 @@ impl CallView {
 
     /// Takes what the running call has said; called by the app every frame.
     pub fn poll(&mut self, ctx: &Context) {
+        if self.sources.as_ref().is_some_and(|(_, s)| s.pdb_pending()) {
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
         let Some(p) = &mut self.running else { return };
         let mut done = None;
         loop {
@@ -166,7 +171,7 @@ impl CallView {
         }
         if reload {
             self.keep_args(doc);
-            let s = Sources::load(doc, ptr);
+            let s = Sources::load(doc, ptr, self.sources.as_ref().map(|(_, s)| s));
             if self.sources.as_ref().is_some_and(|(g, _)| *g == generation) {
                 self.log.push((Level::Info, format!("reread declarations for {}", doc.file_name)));
             }
@@ -174,6 +179,13 @@ impl CallView {
                 self.log.push((Level::Warning, format!("declarations: {e}")));
             }
             self.sources = Some((generation, s));
+            self.target = None;
+        }
+        // The PDB has been read since: resolve again.
+        if self.target.as_ref().is_some_and(|t| t.pdb_pending)
+            && self.sources.as_ref().is_some_and(|(_, s)| !s.pdb_pending())
+        {
+            self.keep_args(doc);
             self.target = None;
         }
         if self.target.as_ref().is_some_and(|t| t.generation != generation) {
@@ -191,6 +203,7 @@ impl CallView {
         let Some((_, sources)) = &self.sources else { return };
         let e = &doc.exports[i];
         let res = sources.resolve(doc, e);
+        let pdb_pending = sources.pdb_pending();
         let names: Vec<String> = res
             .sig
             .params
@@ -234,6 +247,7 @@ impl CallView {
             list: ListState::default(),
             open: HashSet::new(),
             refusal,
+            pdb_pending,
         });
         self.edit = None;
     }

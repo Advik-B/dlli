@@ -510,6 +510,21 @@ macro_rules! bitness {
                     .debug()
                     .ok()
                     .and_then(|d| d.pdb_file_name().map(|n| n.to_string()));
+                let pdb_id = file.debug().ok().and_then(|d| {
+                    use pelite::$module::debug::{CodeView, Entry};
+                    d.iter().find_map(|dir| match dir.entry() {
+                        Ok(Entry::CodeView(CodeView::Cv70 { image, .. })) => Some(PdbId {
+                            guid: (
+                                image.Signature.Data1,
+                                image.Signature.Data2,
+                                image.Signature.Data3,
+                                image.Signature.Data4,
+                            ),
+                            age: image.Age,
+                        }),
+                        _ => None,
+                    })
+                });
                 let has_cfg = file.load_config().is_ok();
 
                 let kind = if fh.Characteristics & 0x2000 != 0 {
@@ -549,6 +564,7 @@ macro_rules! bitness {
                     manifest,
                     flags: flags(oh.DllCharacteristics, fh.Characteristics, has_cfg),
                     pdb,
+                    pdb_id,
                     block_entropy: Vec::new(),
                     strings: Vec::new(),
                     warnings,
