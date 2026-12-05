@@ -270,31 +270,64 @@ fn kind_of(p: &Pointer) -> Kind {
     }
 }
 
+fn is_bool(ty: &Type) -> bool {
+    matches!(ty.bare(), Type::Bool) || ty.is_alias("BOOL") || ty.is_alias("BOOLEAN")
+}
+
 fn has_choices(db: &TypeDb, ty: &Type, v: &Value) -> bool {
+    !choices(db, ty, v).is_empty()
+}
+
+/// What the value can be switched to, in the order `cycle` steps through
+/// them: what a pointer passes, which union member is set, an enum constant,
+/// FALSE/TRUE. Empty when it has none.
+pub fn choices(db: &TypeDb, ty: &Type, v: &Value) -> Vec<String> {
     match (ty.bare(), v) {
-        (Type::Ptr(to), Value::Ptr(_)) => kinds(db, to).len() > 1,
-        (Type::Record(_), Value::Union { fields, .. }) => fields.len() > 1,
-        (Type::Enum(i), _) => !db.enums[*i].consts.is_empty(),
-        (Type::Bool, _) => true,
-        _ => ty.is_alias("BOOL") || ty.is_alias("BOOLEAN"),
+        (Type::Ptr(to), Value::Ptr(_)) => kinds(db, to)
+            .into_iter()
+            .map(|k| match k {
+                Kind::Null => "NULL".to_owned(),
+                Kind::Addr => "an address".to_owned(),
+                Kind::Str => "a string".to_owned(),
+                Kind::Buf => "a buffer to fill".to_owned(),
+                Kind::To => format!("→ new {}", db.spell(to, "")),
+            })
+            .collect(),
+        (Type::Record(i), Value::Union { fields, .. }) if fields.len() > 1 => db.records[*i]
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(k, f)| f.name.clone().unwrap_or_else(|| format!("member {k}")))
+            .collect(),
+        (Type::Enum(i), Value::Int(_)) => db.enums[*i].consts.iter().map(|(n, _)| n.clone()).collect(),
+        (_, Value::Int(_)) if is_bool(ty) => vec!["FALSE".into(), "TRUE".into()],
+        _ => Vec::new(),
     }
 }
 
-/// Steps the value at `path` to its next (`dir` 1) or previous (-1) choice:
-/// what a pointer passes, which union member is set, an enum constant, TRUE/FALSE.
-pub fn cycle(db: &TypeDb, args: &mut Args, path: &[usize], dir: i32) -> bool {
+/// Which of `choices` the value is now, if any.
+pub fn chosen(db: &TypeDb, ty: &Type, v: &Value) -> Option<usize> {
+    match (ty.bare(), v) {
+        (Type::Ptr(to), Value::Ptr(p)) => kinds(db, to).iter().position(|k| *k == kind_of(p)),
+        (Type::Record(_), Value::Union { active, .. }) => Some(*active),
+        (Type::Enum(i), Value::Int(x)) => db.enums[*i].consts.iter().position(|(_, c)| c == x),
+        (_, Value::Int(x)) if is_bool(ty) => Some((*x != 0) as usize),
+        _ => None,
+    }
+}
+
+/// Sets the value at `path` to its `k`th choice. False if there's no such
+/// choice, or it already is that one.
+pub fn choose(db: &TypeDb, args: &mut Args, path: &[usize], k: usize) -> bool {
     let Some((ty, v)) = at(db, args, path) else {
         return false;
     };
-    let step = |i: usize, n: usize| (i as i32 + dir).rem_euclid(n as i32) as usize;
+    if k >= choices(db, &ty, v).len() || chosen(db, &ty, v) == Some(k) {
+        return false;
+    }
     match (ty.bare(), &mut *v) {
         (Type::Ptr(to), Value::Ptr(p)) => {
-            let ks = kinds(db, to);
-            if ks.len() < 2 {
-                return false;
-            }
-            let i = ks.iter().position(|k| *k == kind_of(p)).unwrap_or(0);
-            *p = match ks[step(i, ks.len())] {
+            *p = match kinds(db, to)[k] {
                 Kind::Null => Pointer::Null,
                 Kind::Addr => Pointer::Addr(0),
                 Kind::Str => Pointer::Str(String::new()),
@@ -308,31 +341,30 @@ pub fn cycle(db: &TypeDb, args: &mut Args, path: &[usize], dir: i32) -> bool {
                     _ => Pointer::To(Box::new(default_value(db, to))),
                 },
             };
-            true
         }
-        (Type::Record(_), Value::Union { active, fields }) if fields.len() > 1 => {
-            *active = step(*active, fields.len());
-            true
-        }
-        (Type::Enum(i), Value::Int(x)) => {
-            let consts = &db.enums[*i].consts;
-            if consts.is_empty() {
-                return false;
-            }
-            let cur = consts.iter().position(|(_, c)| c == x);
-            let next = match cur {
-                Some(c) => step(c, consts.len()),
-                None => 0,
-            };
-            *x = consts[next].1;
-            true
-        }
-        (_, Value::Int(x)) if has_choices(db, &ty, &Value::Int(*x)) => {
-            *x = (*x == 0) as i64;
-            true
-        }
-        _ => false,
+        (Type::Record(_), Value::Union { active, .. }) => *active = k,
+        (Type::Enum(i), Value::Int(x)) => *x = db.enums[*i].consts[k].1,
+        (_, Value::Int(x)) => *x = k as i64,
+        _ => return false,
     }
+    true
+}
+
+/// Steps the value at `path` to its next (`dir` 1) or previous (-1) choice.
+/// An enum holding no constant goes to the first.
+pub fn cycle(db: &TypeDb, args: &mut Args, path: &[usize], dir: i32) -> bool {
+    let Some((ty, v)) = at(db, args, path) else {
+        return false;
+    };
+    let n = choices(db, &ty, v).len();
+    if n == 0 {
+        return false;
+    }
+    let k = match chosen(db, &ty, v) {
+        Some(c) => (c as i32 + dir).rem_euclid(n as i32) as usize,
+        None => 0,
+    };
+    choose(db, args, path, k)
 }
 
 /// Whether `v` has the shape of a `ty`: values kept from before your
@@ -449,5 +481,37 @@ mod tests {
         assert!(matches!(v, Value::Union { active: 1, .. }));
         // plain integers have no choices
         assert!(!cycle(&db, &mut args, &[1, 0, 0], 1));
+    }
+
+    #[test]
+    fn choices_list_what_brackets_step_through() {
+        let (db, mut args, _) = setup();
+        let labels = |args: &mut Args, path: &[usize]| {
+            let (ty, v) = at(&db, args, path).unwrap();
+            (choices(&db, &ty, v), chosen(&db, &ty, v))
+        };
+        assert_eq!(
+            labels(&mut args, &[0]),
+            (vec!["a string".into(), "a buffer to fill".into(), "NULL".into(), "an address".into()], Some(0))
+        );
+        assert_eq!(labels(&mut args, &[3]), (vec!["FAST".into(), "SLOW".into()], None));
+        assert_eq!(labels(&mut args, &[4]), (vec!["FALSE".into(), "TRUE".into()], Some(0)));
+        let (li, _) = labels(&mut args, &[5, 0]);
+        assert_eq!(li.len(), 2);
+        assert!(labels(&mut args, &[1, 0, 0]).0.is_empty());
+
+        // choose lands where cycle would, and refuses what's already set
+        assert!(choose(&db, &mut args, &[0], 2));
+        assert_eq!(args[0].1, Value::Ptr(Pointer::Null));
+        assert!(!choose(&db, &mut args, &[0], 2));
+        assert!(!choose(&db, &mut args, &[0], 9));
+        assert!(choose(&db, &mut args, &[3], 1));
+        assert_eq!(args[3].1, Value::Int(2));
+        assert!(choose(&db, &mut args, &[4], 1));
+        assert_eq!(args[4].1, Value::Int(1));
+        assert!(choose(&db, &mut args, &[1], 2));
+        assert_eq!(args[1].1, Value::Ptr(Pointer::Null));
+        assert!(choose(&db, &mut args, &[1], 0));
+        assert!(matches!(args[1].1, Value::Ptr(Pointer::To(_))));
     }
 }
