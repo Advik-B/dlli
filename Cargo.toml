@@ -11,7 +11,6 @@ pelite = "0.10"
 msvc-demangler = "0.11"
 cpp_demangle = "0.4"
 png = "0.18"
-rfd = "0.18"
 serde_json = "1"
 toml = "0.8"
 toml_edit = { version = "0.22", features = ["serde"] }
@@ -20,6 +19,8 @@ windows-metadata = { version = "0.102.0", default-features = false }
 ureq = { version = "3.5.2", default-features = false, features = ["native-tls-no-default", "win-system-proxy"] }
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
+windows = { version = "0.101.0", features = ["Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_System_Com", "Win32_Foundation"] }
+windows-core = "0.101.0"
 
 [build-dependencies]
 wuff = "0.2"

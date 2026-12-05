@@ -6,6 +6,7 @@ mod config;
 mod ctype;
 mod dlglive;
 mod dlgrender;
+mod opendlg;
 mod panels;
 mod pe;
 mod runner;

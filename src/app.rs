@@ -307,19 +307,15 @@ impl App {
     }
 
     fn pick_file(&mut self, ctx: &Context) {
-        let mut dlg = rfd::FileDialog::new()
-            .set_title("Open a DLL")
-            .add_filter(
+        let filters = [
+            (
                 "Portable executables",
-                &[
-                    "dll", "exe", "sys", "ocx", "cpl", "drv", "efi", "mui", "node", "pyd",
-                ],
-            )
-            .add_filter("All files", &["*"]);
-        if let Some(dir) = self.doc.as_ref().and_then(|d| d.path.parent()) {
-            dlg = dlg.set_directory(dir);
-        }
-        if let Some(p) = dlg.pick_file() {
+                "*.dll;*.exe;*.sys;*.ocx;*.cpl;*.drv;*.efi;*.mui;*.node;*.pyd",
+            ),
+            ("All files", "*.*"),
+        ];
+        let dir = self.doc.as_ref().and_then(|d| d.path.parent());
+        if let Some(p) = crate::opendlg::pick("Open a DLL", &filters, dir) {
             self.open(ctx, p);
         }
     }

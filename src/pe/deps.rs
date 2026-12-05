@@ -80,6 +80,20 @@ pub fn native(p: &Path) -> PathBuf {
     windows.join("Sysnative").join(rest.as_path())
 }
 
+/// The name for a path `native` gave: Sysnative back to System32, the name
+/// every other program (and a 64-bit helper) knows it by.
+pub fn shown(p: &Path) -> PathBuf {
+    let windows = windows_dir();
+    let mut rest = p.components();
+    for want in windows.join("Sysnative").components() {
+        match rest.next() {
+            Some(c) if c.as_os_str().eq_ignore_ascii_case(want.as_os_str()) => {}
+            _ => return p.to_owned(),
+        }
+    }
+    windows.join("System32").join(rest.as_path())
+}
+
 impl SearchPath {
     /// For a module at `path`, `is64` picks System32 or SysWOW64.
     pub fn for_module(path: &Path, is64: bool) -> Self {
@@ -230,6 +244,11 @@ mod tests {
         }
         let elsewhere = Path::new(r"C:\elsewhere\System32\x.dll");
         assert_eq!(native(elsewhere), elsewhere);
+        // And back, for what the Open dialog picks there.
+        let real = windows_dir().join("System32").join("kernel32.dll");
+        assert_eq!(shown(&native(&real)), real);
+        assert_eq!(shown(&windows_dir().join("sysnative").join("x.dll")), windows_dir().join("System32").join("x.dll"));
+        assert_eq!(shown(elsewhere), elsewhere);
         assert!(crate::pe::parse::load(&k32).unwrap().is64);
     }
 

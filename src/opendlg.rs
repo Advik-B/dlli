@@ -1,0 +1,132 @@
+//! The Open dialog: Windows' own, through `IFileOpenDialog`.
+//!
+//! In the 32-bit build Windows shows SysWOW64's files under the name
+//! System32, in the dialog as everywhere else. So whenever the dialog gets
+//! to System32 (or a folder in it) it's sent on to the same place under
+//! Sysnative, the real folder, and a file picked there comes back named by
+//! System32. The 64-bit build sees System32 as it is, and nothing changes.
+
+use std::ffi::OsString;
+use std::os::windows::ffi::OsStringExt;
+use std::path::{Path, PathBuf};
+
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+    CoTaskMemFree, CoUninitialize,
+};
+use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+use windows::Win32::UI::Shell::{
+    FDE_OVERWRITE_RESPONSE, FDE_SHAREVIOLATION_RESPONSE, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
+    FOS_PATHMUSTEXIST, FileOpenDialog, IFileDialog, IFileDialogEvents, IFileDialogEvents_Impl,
+    IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
+};
+use windows_core::{HSTRING, PCWSTR, Ref, implement};
+
+use crate::pe::deps::{native, shown};
+
+/// Asks for a file to open. `filters` are (label, `*.dll;*.exe`) pairs.
+pub fn pick(title: &str, filters: &[(&str, &str)], dir: Option<&Path>) -> Option<PathBuf> {
+    unsafe {
+        // Already initialised on the UI thread, most likely; S_FALSE says so.
+        let init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let picked = show(title, filters, dir);
+        if init.is_ok() {
+            CoUninitialize();
+        }
+        picked.map(|p| shown(&p))
+    }
+}
+
+unsafe fn show(title: &str, filters: &[(&str, &str)], dir: Option<&Path>) -> Option<PathBuf> {
+    unsafe {
+        let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let opts = dlg.GetOptions().ok()?;
+        dlg.SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST)
+            .ok()?;
+        dlg.SetTitle(&HSTRING::from(title)).ok()?;
+        // The strings must live until the dialog has read them.
+        let names: Vec<(HSTRING, HSTRING)> = filters
+            .iter()
+            .map(|(label, spec)| (HSTRING::from(*label), HSTRING::from(*spec)))
+            .collect();
+        let specs: Vec<COMDLG_FILTERSPEC> = names
+            .iter()
+            .map(|(n, s)| COMDLG_FILTERSPEC {
+                pszName: PCWSTR(n.as_ptr()),
+                pszSpec: PCWSTR(s.as_ptr()),
+            })
+            .collect();
+        dlg.SetFileTypes(&specs).ok()?;
+        if let Some(item) = dir.and_then(|d| item(&native(d))) {
+            let _ = dlg.SetFolder(&item);
+        }
+        let events: IFileDialogEvents = Redirect.into();
+        let cookie = dlg.Advise(&events).ok();
+        let shown = dlg.Show(None);
+        if let Some(c) = cookie {
+            let _ = dlg.Unadvise(c);
+        }
+        shown.ok()?;
+        path_of(&dlg.GetResult().ok()?)
+    }
+}
+
+fn item(p: &Path) -> Option<IShellItem> {
+    unsafe { SHCreateItemFromParsingName(&HSTRING::from(p.as_os_str()), None).ok() }
+}
+
+fn path_of(item: &IShellItem) -> Option<PathBuf> {
+    unsafe {
+        let s = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path = PathBuf::from(OsString::from_wide(s.as_wide()));
+        CoTaskMemFree(Some(s.0 as *const _));
+        Some(path)
+    }
+}
+
+/// Sends the dialog from System32 on to Sysnative (see the module's notes).
+#[implement(IFileDialogEvents)]
+struct Redirect;
+
+impl IFileDialogEvents_Impl for Redirect_Impl {
+    fn OnFolderChange(&self, dlg: Ref<IFileDialog>) -> windows_core::Result<()> {
+        let Some(dlg) = dlg.as_ref() else { return Ok(()) };
+        let Some(at) = unsafe { dlg.GetFolder() }.ok().and_then(|f| path_of(&f)) else {
+            return Ok(());
+        };
+        let real = native(&at);
+        if real != at
+            && let Some(to) = item(&real)
+        {
+            unsafe { dlg.SetFolder(&to)? };
+        }
+        Ok(())
+    }
+
+    fn OnFileOk(&self, _: Ref<IFileDialog>) -> windows_core::Result<()> {
+        Ok(())
+    }
+    fn OnFolderChanging(&self, _: Ref<IFileDialog>, _: Ref<IShellItem>) -> windows_core::Result<()> {
+        Ok(())
+    }
+    fn OnSelectionChange(&self, _: Ref<IFileDialog>) -> windows_core::Result<()> {
+        Ok(())
+    }
+    fn OnShareViolation(
+        &self,
+        _: Ref<IFileDialog>,
+        _: Ref<IShellItem>,
+    ) -> windows_core::Result<FDE_SHAREVIOLATION_RESPONSE> {
+        Ok(FDE_SHAREVIOLATION_RESPONSE(0))
+    }
+    fn OnTypeChange(&self, _: Ref<IFileDialog>) -> windows_core::Result<()> {
+        Ok(())
+    }
+    fn OnOverwrite(
+        &self,
+        _: Ref<IFileDialog>,
+        _: Ref<IShellItem>,
+    ) -> windows_core::Result<FDE_OVERWRITE_RESPONSE> {
+        Ok(FDE_OVERWRITE_RESPONSE(0))
+    }
+}
