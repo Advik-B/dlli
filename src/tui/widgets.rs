@@ -376,6 +376,17 @@ impl Toasts {
 
 /// A one-line hint under a hovered target after 450ms: a `bg-raised` run with an `accent` rail.
 pub fn tooltip(ctx: &Context, resp: &Response, text: &str) {
+    tooltip_at(ctx, resp, text, false);
+}
+
+/// The same hint, over the target instead, so it covers the row above
+/// rather than the one below (where the next thing to click usually is).
+/// With no room above, it goes under after all.
+pub fn tooltip_above(ctx: &Context, resp: &Response, text: &str) {
+    tooltip_at(ctx, resp, text, true);
+}
+
+fn tooltip_at(ctx: &Context, resp: &Response, text: &str, above: bool) {
     if !resp.hovered() {
         return;
     }
@@ -389,9 +400,16 @@ pub fn tooltip(ctx: &Context, resp: &Response, text: &str) {
     let p = pal(ctx);
     let t = motion::progress(ctx, since, delay, tokens::DURATION_FAST, Ease::Glide);
     let w = (width(text) + 2) as f32 * CW;
+    let screen = ctx.content_rect();
     // Kept inside the window: near its right edge, it shifts left.
-    let x = resp.rect.min.x.min(ctx.content_rect().max.x - w).max(0.0);
-    let pos = Pos2::new(x, resp.rect.max.y + (1.0 - t) * -3.0);
+    let x = resp.rect.min.x.min(screen.max.x - w).max(0.0);
+    // It slides the last few pixels in, away from the target.
+    let y = if above && resp.rect.min.y - CH >= screen.min.y {
+        resp.rect.min.y - CH + (1.0 - t) * 3.0
+    } else {
+        resp.rect.max.y + (1.0 - t) * -3.0
+    };
+    let pos = Pos2::new(x, y);
     let layer = LayerId::new(Order::Tooltip, resp.id.with("tiplayer"));
     let mut term = Term::new(ctx.layer_painter(layer));
     term.painter.multiply_opacity(t);

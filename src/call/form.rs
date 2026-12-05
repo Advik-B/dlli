@@ -20,7 +20,7 @@ use crate::tui::list::{ListOpts, list};
 use crate::tui::palette::score;
 use crate::tui::pick::{PickItem, PickOut, PickState, pick};
 use crate::tui::theme::pal;
-use crate::tui::widgets::{Tone, badge, button, spinner, tooltip};
+use crate::tui::widgets::{Tone, badge, button, spinner, tooltip, tooltip_above};
 
 /// Keys for the hint row: (keys, what they do).
 pub type Hints = Vec<(&'static str, &'static str)>;
@@ -514,7 +514,7 @@ pub(super) fn ui(
             if tr.hovered() {
                 ctx.set_cursor_icon(CursorIcon::Text);
             }
-            tooltip(&ctx, &tr, "click to change its type");
+            tooltip_above(&ctx, &tr, "click to change its type");
             if tr.clicked() {
                 acts.push(Act::Retype(r.path[0]));
                 hit = true;
@@ -525,7 +525,7 @@ pub(super) fn ui(
                 ctx.set_cursor_icon(CursorIcon::PointingHand);
                 term.text(x_r.min, "×", Ink::new(p.error));
             }
-            tooltip(&ctx, &xr, "remove this argument");
+            tooltip_above(&ctx, &xr, "remove this argument");
             if xr.clicked() {
                 acts.push(Act::Remove(r.path[0]));
                 hit = true;
@@ -562,7 +562,7 @@ pub(super) fn ui(
             if dr.hovered() {
                 ctx.set_cursor_icon(CursorIcon::PointingHand);
             }
-            tooltip(&ctx, &dr, "choose what it is");
+            tooltip_above(&ctx, &dr, "choose what it is");
             if dr.clicked() {
                 acts.push(Act::Choose(r.path.clone(), value_r.union(d)));
                 hit = true;
