@@ -105,6 +105,16 @@ pub(super) fn floats<P: Panel>(
     // it and the rest stay hidden with dlli: where things are in a window
     // that isn't on screen means nothing.
     let minimised = ctx.input(|i| i.viewport().minimized == Some(true));
+    // How far dlli's window moved since the last frame, in points.
+    let moved = match ptr.origin {
+        Some(o) if !minimised => ctx.data_mut(|d| {
+            let last = d.get_temp::<Pos2>(id.with("origin"));
+            d.insert_temp(id.with("origin"), o);
+            last.map(|last| (o - last) / ptr.ppp)
+        }),
+        _ => None,
+    }
+    .unwrap_or(Vec2::ZERO);
     let mut reqs = Reqs {
         to_front: None,
         dock: None,
@@ -112,13 +122,34 @@ pub(super) fn floats<P: Panel>(
     };
     let n = layout.floating.len();
     for fi in 0..n {
+        let panel = layout.floating[fi].panel;
+        let wid = id.with(("win", format!("{panel:?}")));
+        let op: Option<Op> = ctx.data(|d| d.get_temp(wid.with("op")));
+
+        // A panel with a window of its own stays where it is on screen when
+        // dlli's window moves. Its place is kept relative to dlli's window,
+        // so it moves the other way: whole cells in the layout, the rest here.
+        let mut nudge: Vec2 = ctx
+            .data(|d| d.get_temp(wid.with("nudge")))
+            .unwrap_or_default();
+        let was_native = ctx
+            .data(|d| d.get_temp(wid.with("native")))
+            .unwrap_or(false);
+        let held = was_native && moved != Vec2::ZERO && op.is_none();
+        if held {
+            nudge -= moved;
+            let cells = Vec2::new((nudge.x / CW).trunc(), (nudge.y / CH).trunc());
+            let fl = &mut layout.floating[fi];
+            fl.x += cells.x as i32;
+            fl.y += cells.y as i32;
+            nudge -= cells * Vec2::new(CW, CH);
+        }
+
         let f = layout.floating[fi].clone();
-        let wid = id.with(("win", format!("{:?}", f.panel)));
         let cells_at = |f: &Floating<P>| rect.min + Vec2::new(f.x as f32 * CW, f.y as f32 * CH);
-        let mut at = cells_at(&f);
+        let mut at = cells_at(&f) + nudge;
         let mut full = Vec2::new(f.cols as f32 * CW, f.rows as f32 * CH);
 
-        let op: Option<Op> = ctx.data(|d| d.get_temp(wid.with("op")));
         if let (Some(op), Some(c)) = (op, ptr.pos) {
             match op {
                 Op::Move(grab) => at = c - grab,
@@ -140,6 +171,7 @@ pub(super) fn floats<P: Panel>(
                     fl.x = (cell.x / CW) as i32;
                     fl.y = (cell.y / CH) as i32;
                     at = cells_at(fl);
+                    nudge = Vec2::ZERO;
                     if let Some(c) = ptr.pos
                         && let Target::Side(s) = super::target_at(rect, geo, c)
                     {
@@ -154,12 +186,17 @@ pub(super) fn floats<P: Panel>(
             }
             ctx.data_mut(|d| d.remove::<Op>(wid.with("op")));
         }
+        ctx.data_mut(|d| d.insert_temp(wid.with("nudge"), nudge));
 
         let shown = motion::tween(
             ctx,
             wid.with("pos"),
             at,
-            if busy { 0.0 } else { tokens::DURATION_FAST },
+            if busy || held {
+                0.0
+            } else {
+                tokens::DURATION_FAST
+            },
             Ease::Snap,
         );
         let size = if f.collapsed {
