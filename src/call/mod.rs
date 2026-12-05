@@ -55,7 +55,10 @@ pub struct CallView {
     edit: Option<Edit>,
     /// The dropdown that's open, if any.
     pick: Option<Pick>,
+    /// What went wrong, for the line under the buttons.
     error: Option<String>,
+    /// A value that was typed and didn't fit, shown under its row.
+    field_error: Option<FieldError>,
     /// Asking before the first run of this file's code.
     confirm: bool,
     confirmed: HashSet<PathBuf>,
@@ -88,6 +91,13 @@ struct Target {
     winmd: sigs::winmd::Status,
     /// Why it can't be called.
     refusal: Option<String>,
+}
+
+struct FieldError {
+    path: Vec<usize>,
+    /// About the type of a `...` argument, not its value.
+    ty: bool,
+    text: String,
 }
 
 struct Edit {
@@ -142,6 +152,7 @@ impl CallView {
             self.edit = None;
             self.pick = None;
             self.error = None;
+            self.field_error = None;
             self.confirm = false;
         }
     }
@@ -310,6 +321,7 @@ impl CallView {
 
     fn start(&mut self, doc: &PeDoc) {
         self.error = None;
+        self.field_error = None;
         if self.running.is_some() {
             return;
         }

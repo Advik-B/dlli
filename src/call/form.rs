@@ -3,18 +3,18 @@
 //! choices, ▸ to open it), Run / Stop / Declare, and the runs so far.
 //! Keys are shortcuts only; the hint row lists them.
 
-use egui::{CursorIcon, FocusDirection, Id, Key, Modifiers, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+use egui::{CursorIcon, FocusDirection, Id, Key, LayerId, Modifiers, Order, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 
 use super::args::{self, Row};
 use super::runs::{Line, Role};
-use super::{CallView, Edit, Pick, Target, arg_names, extra_type};
+use super::{CallView, Edit, FieldError, Pick, Target, arg_names, extra_type};
 use crate::ctype::Type;
 use crate::ctype::encode::default_value;
 use crate::panels::shown_name;
 use crate::pe::{Kind, PeDoc};
 use crate::runner;
 use crate::sigs::{self, Source};
-use crate::tui::grid::{CH, CW, Ink, STROKE_LIGHT, Term, truncate, width};
+use crate::tui::grid::{CH, CW, Ink, STROKE_HEAVY, STROKE_LIGHT, Term, truncate, width};
 use crate::tui::input::{input, select_all};
 use crate::tui::list::{ListOpts, list};
 use crate::tui::palette::score;
@@ -193,6 +193,7 @@ pub(super) fn ui(
             && args::choose(&t.res.db, &mut t.args, &path, k)
         {
             v.error = None;
+            v.field_error = None;
         }
     }
 
@@ -356,6 +357,10 @@ pub(super) fn ui(
         );
         (value, drop)
     };
+    // Where a `...` argument's type starts, after its name.
+    let type_x = |r: &Row, row: Rect| {
+        row.min.x + CW + (width(&format!("{}  {}", "  ".repeat(r.depth), r.name)) + 1) as f32 * CW
+    };
     let mut shown: Vec<(usize, Rect)> = Vec::new();
     let lo = if rows.is_empty() {
         term.text(Pos2::new(x0, y), "(no arguments)", Ink::new(p.fg_faint));
@@ -425,8 +430,10 @@ pub(super) fn ui(
                 Some(&(_, row)) => {
                     let r = &rows[i];
                     let fr = if ed.ty {
-                        let x = row.min.x + CW + (width(&format!("{}  {}", "  ".repeat(r.depth), r.name)) + 1) as f32 * CW;
-                        Rect::from_min_max(Pos2::new(x, row.min.y), Pos2::new(row.min.x + value_x - CW, row.max.y))
+                        Rect::from_min_max(
+                            Pos2::new(type_x(r, row), row.min.y),
+                            Pos2::new(row.min.x + value_x - CW, row.max.y),
+                        )
                     } else {
                         cells(r, row).0
                     };
@@ -440,7 +447,7 @@ pub(super) fn ui(
                     let clicked_away = out.response.lost_focus() && !out.submitted && !tab && !back_tab;
                     if out.cancelled {
                         keep = false;
-                        v.error = None;
+                        v.field_error = None;
                     } else if out.submitted || tab || back_tab || run || clicked_away {
                         let done = if ed.ty {
                             extra_type(&mut t.res.db, &ed.text).map(|ty| {
@@ -454,7 +461,7 @@ pub(super) fn ui(
                         match done {
                             Ok(()) => {
                                 keep = false;
-                                v.error = None;
+                                v.field_error = None;
                                 if tab || back_tab {
                                     let rows = args::rows(&t.res.db, &t.names, &t.args, &t.open);
                                     let here = rows.iter().position(|r| r.path == ed.path).unwrap_or(i);
@@ -464,16 +471,16 @@ pub(super) fn ui(
                             // Clicked elsewhere with something that doesn't fit: keep the old value.
                             Err(err) if clicked_away => {
                                 keep = false;
-                                v.error = Some(format!("{err}: kept the value it had"));
+                                v.field_error = Some(FieldError { path: ed.path.clone(), ty: ed.ty, text: format!("{err}: kept the value it had") });
                             }
                             Err(err) => {
-                                v.error = Some(err);
+                                v.field_error = Some(FieldError { path: ed.path.clone(), ty: ed.ty, text: err });
                                 ed.focus = true;
                                 run = false;
                             }
                         }
                     } else if out.changed {
-                        v.error = None;
+                        v.field_error = None;
                     }
                 }
             },
@@ -566,6 +573,30 @@ pub(super) fn ui(
         }
     }
 
+    // A value that didn't fit: why, just under its row, over whatever is
+    // below it, so nothing moves while you fix it.
+    if let Some(fe) = &v.field_error
+        && let Some(i) = rows.iter().position(|r| r.path == fe.path)
+        && let Some(&(_, row)) = shown.iter().find(|s| s.0 == i)
+    {
+        let x = if fe.ty { type_x(&rows[i], row) } else { row.min.x + value_x };
+        let room = ((rect.max.x - CW - x) / CW) as usize;
+        let text = truncate(&fe.text, room.saturating_sub(2).max(8));
+        let strip = Rect::from_min_size(
+            Pos2::new(x - CW, row.max.y),
+            Vec2::new((width(&text) + 2) as f32 * CW, CH),
+        );
+        let et = Term::new(ctx.layer_painter(LayerId::new(Order::Foreground, id.with("field-error"))));
+        et.fill(strip, p.bg_raised);
+        et.painter
+            .vline(strip.min.x + 1.5, strip.y_range(), Stroke::new(STROKE_HEAVY, p.error));
+        et.text(Pos2::new(strip.min.x + CW, strip.min.y), &text, Ink::new(p.error));
+    }
+
+    // Anything else done to the arguments makes an old complaint moot.
+    if !acts.is_empty() && !acts.iter().all(|a| matches!(a, Act::Fold(_))) {
+        v.field_error = None;
+    }
     for a in acts {
         match a {
             Act::Edit(path) => {
@@ -615,6 +646,7 @@ pub(super) fn ui(
             }
             v.edit = Some(start_retype(t, k));
             v.error = None;
+            v.field_error = None;
         }
         y += CH;
     }
