@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 eframe = { version = "0.38", features = ["glow"] }
 egui = "0.38"
+arboard = "3"
 serde = { version = "1", features = ["derive"] }
 pelite = "0.10"
 msvc-demangler = "0.11"
@@ -32,6 +33,8 @@ ropey = { version = "2.0.0-beta.1", features = ["metric_chars", "metric_utf16", 
 textwrap = { version = "0.16", default-features = false }
 nucleo-matcher = "0.3"
 self_cell = "1.3.0"
+winsplit = "0.1.0"
+which = "8.0.7"
 
 [build-dependencies]
 wuff = "0.2"

@@ -590,44 +590,54 @@ height = 600
     }
 }
 
-/// The `editor` command for a file and place: `{file}` (quoted), `{line}`
-/// and `{col}` filled in; the file goes on the end when it names no
+/// The `editor` command for a file and place, as a program and its
+/// arguments: split the way Windows splits a command line, then `{file}`,
+/// `{line}` and `{col}` filled in within each argument (so a path with
+/// spaces stays one). The file goes on the end when no argument names
 /// `{file}`. None when the setting is empty.
-pub fn editor_command(cmd: &str, path: &Path, line: u32, col: u32) -> Option<String> {
-    let cmd = cmd.trim();
-    if cmd.is_empty() {
+pub fn editor_command(cmd: &str, path: &Path, line: u32, col: u32) -> Option<Vec<String>> {
+    let mut argv = winsplit::split(cmd.trim());
+    if argv.is_empty() {
         return None;
     }
-    let file = format!("\"{}\"", path.display());
-    let mut s = cmd
-        .replace("{line}", &line.to_string())
-        .replace("{col}", &col.to_string());
-    if s.contains("{file}") {
-        s = s.replace("{file}", &file);
-    } else {
-        s = format!("{s} {file}");
+    let file = path.display().to_string();
+    let mut named = false;
+    for a in &mut argv {
+        named |= a.contains("{file}");
+        *a = a
+            .replace("{file}", &file)
+            .replace("{line}", &line.to_string())
+            .replace("{col}", &col.to_string());
     }
-    Some(s)
+    if !named {
+        argv.push(file);
+    }
+    Some(argv)
 }
 
 /// Opens `path` at `line`:`col` (from 1) in the `editor` setting's editor,
-/// or whatever Windows opens it with when that's empty.
+/// or whatever Windows opens it with when that's empty. The program is
+/// looked for on PATH as a shell would (`code` is `code.cmd`) and started
+/// directly, not through `cmd`.
 pub fn open_in_editor(cmd: &str, path: &Path, line: u32, col: u32) -> Result<(), String> {
     let mut c = match editor_command(cmd, path, line, col) {
-        #[cfg(windows)]
-        Some(s) => {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            // cmd reads the line as Windows does: quoting and all.
-            let mut c = std::process::Command::new("cmd");
-            c.raw_arg(format!("/C {s}"))
-                .creation_flags(CREATE_NO_WINDOW);
-            c
-        }
-        #[cfg(not(windows))]
-        Some(s) => {
-            let mut c = std::process::Command::new("sh");
-            c.arg("-c").arg(s);
+        Some(argv) => {
+            let program = which::which(&argv[0])
+                .map_err(|_| format!("can't start {}: it isn't on PATH", argv[0]))?;
+            let mut c = std::process::Command::new(&program);
+            c.args(&argv[1..]);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                // A .cmd runs in a console: don't flash one up.
+                let batch = program.extension().is_some_and(|e| {
+                    e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat")
+                });
+                if batch {
+                    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                    c.creation_flags(CREATE_NO_WINDOW);
+                }
+            }
             c
         }
         None => {
@@ -638,7 +648,7 @@ pub fn open_in_editor(cmd: &str, path: &Path, line: u32, col: u32) -> Result<(),
     };
     c.spawn()
         .map(drop)
-        .map_err(|e| format!("can't open {}: {e}", path.display()))
+        .map_err(|e| format!("can't start {}: {e}", c.get_program().to_string_lossy()))
 }
 
 #[cfg(test)]
@@ -647,14 +657,29 @@ mod editor_tests {
 
     #[test]
     fn fills_in_the_editor_command() {
-        let p = Path::new(r"C:\dlli\decls\SDL2.dll.h");
+        let p = Path::new(r"C:\my files\SDL2.dll.h");
+        let v = |a: &[&str]| Some(a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert_eq!(
-            editor_command("code -g {file}:{line}:{col}", p, 12, 3).as_deref(),
-            Some(r#"code -g "C:\dlli\decls\SDL2.dll.h":12:3"#)
+            editor_command("code -g {file}:{line}:{col}", p, 12, 3),
+            v(&["code", "-g", r"C:\my files\SDL2.dll.h:12:3"])
         );
         assert_eq!(
-            editor_command("notepad", p, 1, 1).as_deref(),
-            Some(r#"notepad "C:\dlli\decls\SDL2.dll.h""#)
+            editor_command(
+                r#""C:\Program Files\Notepad++\notepad++.exe" -n{line}"#,
+                p,
+                7,
+                1
+            ),
+            v(&[
+                r"C:\Program Files\Notepad++\notepad++.exe",
+                "-n7",
+                r"C:\my files\SDL2.dll.h"
+            ])
+        );
+        // Backslashes in a bare path stay as they are.
+        assert_eq!(
+            editor_command(r"C:\tools\ed.exe", p, 1, 1),
+            v(&[r"C:\tools\ed.exe", r"C:\my files\SDL2.dll.h"])
         );
         assert_eq!(editor_command("  ", p, 1, 1), None);
     }

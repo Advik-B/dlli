@@ -10,7 +10,7 @@ use egui::{
 use super::{CallView, decls, form, script};
 use crate::config;
 use crate::pe::PeDoc;
-use crate::tui::grid::{CH, CW, Ink, Term, width};
+use crate::tui::grid::{CH, CW};
 use crate::tui::tabs::{self, tabs};
 use crate::tui::theme::pal;
 use crate::tui::titlebar::{self, titlebar};
@@ -33,6 +33,7 @@ pub fn show(
     generation: u64,
     demangle: bool,
     place: &mut Option<config::Window>,
+    help: &mut bool,
 ) {
     if !v.open {
         return;
@@ -128,20 +129,9 @@ pub fn show(
         };
         hints.push(("ctrl+1 2 3", "tabs"));
 
-        // The key hints, on the bar colour like dlli's status bar.
-        let term = Term::new(ui.painter().clone());
-        term.fill(Rect::from_min_max(hint_r.min, screen.max), p.bg_bar);
-        let mut x = hint_r.min.x + CW;
-        for (i, (k, d)) in hints.iter().enumerate() {
-            if x + (width(k) + width(d) + 4) as f32 * CW > hint_r.max.x {
-                break;
-            }
-            if i > 0 {
-                x = term.text(Pos2::new(x, hint_r.min.y), " • ", Ink::new(p.fg_faint));
-            }
-            x = term.text(Pos2::new(x, hint_r.min.y), k, Ink::new(p.fg_bar));
-            x = term.text(Pos2::new(x + CW, hint_r.min.y), d, Ink::new(p.fg_muted));
-        }
+        // The key hints: `?` or a click hides them, as in dlli's own window,
+        // and the choice is the same `help` setting.
+        *help = crate::tui::statusbar::help(ui, hint_r, &hints, *help, true);
 
         let close = close_key || ctx.input(|i| i.viewport().close_requested());
         crate::app::track(&ctx, place);

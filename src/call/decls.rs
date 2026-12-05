@@ -171,7 +171,7 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
         // Autosave writes it in a moment.
         term.text(Pos2::new(x + CW, y), "● unsaved", Ink::new(p.fg_muted));
     }
-    let ext = button(ui, Pos2::new(rect.max.x - 10.0 * CW, y), "open ↗", false);
+    let ext = button(ui, Pos2::new(rect.max.x - 10.0 * CW, y), "Open ↗", false);
     tooltip(
         &ctx,
         &ext,
@@ -180,26 +180,35 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
     let end = ed
         .problems_badge(ui, Pos2::new(ext.rect.min.x - 2.0 * CW, y))
         .unwrap_or(ext.rect.min.x);
-    let shown = ed.path().display().to_string();
+    // The path, or what happens to a common.h that isn't there yet.
+    let missing = !ed.path().exists() && ed.text().is_empty();
+    let shown = if missing {
+        format!("new: what you write is saved to {}", ed.path().display())
+    } else {
+        ed.path().display().to_string()
+    };
     let cols = ((end - x) / CW) as usize;
     if !ed.dirty() && !ed.disk_changed && cols > 20 {
         term.text_right(
             Pos2::new(end - 2.0 * CW, y),
             &truncate(&shown, cols - 4),
-            Ink::new(p.fg_faint),
+            Ink::new(p.fg_muted),
         );
     }
-    let mut problem = None;
     if ext.clicked() {
         // Saved first, so the other editor sees what's here.
         let saved = if ed.dirty() {
-            ed.save().map_err(|e| e.to_string())
+            ed.save()
+                .map_err(|e| format!("can't save {}: {e}", ed.path().display()))
         } else {
             Ok(())
         };
+        let (line, col) = ed.cursor_line_col(ui.ctx());
         let opened =
-            saved.and_then(|()| crate::config::open_in_editor(&editor_cmd, ed.path(), 1, 1));
-        problem = opened.err();
+            saved.and_then(|()| crate::config::open_in_editor(&editor_cmd, ed.path(), line, col));
+        if let Err(e) = opened {
+            ed.problem = Some(e);
+        }
     }
     if reload {
         ed.reload();
@@ -207,7 +216,7 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
     if keep {
         ed.keep_mine();
     }
-    let mut problem = problem.or_else(|| ed.problem.clone());
+    let mut problem = ed.problem.clone();
 
     // The editor, under a blank row.
     let body = Rect::from_min_max(
@@ -225,6 +234,9 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
         } else if let Err(e) =
             crate::config::open_in_editor(&editor_cmd, &t.path, t.pos.line + 1, t.pos.col + 1)
         {
+            if let Some(ed) = editor(v, doc) {
+                ed.problem = Some(e.clone());
+            }
             problem = Some(e);
         }
     }

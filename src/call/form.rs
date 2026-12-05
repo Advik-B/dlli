@@ -929,7 +929,7 @@ pub(super) fn ui(
         let cr = ui.interact(clear_r, id.with("clear"), Sense::click());
         term.fill(clear_r, p.bg);
         let c = if cr.hovered() { p.error } else { p.fg_muted };
-        term.text(clear_r.min + Vec2::new(CW, 0.0), "clear", Ink::new(c));
+        term.text(clear_r.min + Vec2::new(CW, 0.0), "Clear", Ink::new(c));
         if cr.hovered() {
             ctx.set_cursor_icon(CursorIcon::PointingHand);
         }
@@ -1012,9 +1012,9 @@ pub(super) fn ui(
                 }
                 if copy {
                     let (label, c) = if just_copied(k) {
-                        ("✓ copied", p.success)
+                        ("✓ Copied", p.success)
                     } else {
-                        ("copy", p.accent)
+                        ("Copy", p.accent)
                     };
                     term.text(
                         Pos2::new(copy_x, r.min.y),

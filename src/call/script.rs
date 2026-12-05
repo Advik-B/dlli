@@ -529,7 +529,7 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
             );
         }
     }
-    let ext = button(ui, Pos2::new(rect.max.x - 10.0 * CW, y), "open ↗", false);
+    let ext = button(ui, Pos2::new(rect.max.x - 10.0 * CW, y), "Open ↗", false);
     tooltip(
         &ctx,
         &ext,
@@ -544,10 +544,9 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
         } else {
             Ok(())
         };
-        let line = s.editor.text().lines().count() as u32;
-        let opened = saved.and_then(|()| {
-            crate::config::open_in_editor(&editor_cmd, s.editor.path(), line.max(1), 1)
-        });
+        let (line, col) = s.editor.cursor_line_col(ui.ctx());
+        let opened = saved
+            .and_then(|()| crate::config::open_in_editor(&editor_cmd, s.editor.path(), line, col));
         if let Err(e) = opened {
             s.say(Out::Error, &format!("error: {e}"));
         }
@@ -597,7 +596,7 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
         term.fill(cr, p.bg);
         term.text(
             cr.min + Vec2::new(CW, 0.0),
-            "clear",
+            "Clear",
             Ink::new(if resp.hovered() { p.error } else { p.fg_muted }),
         );
         tooltip(&ctx, &resp, "forget the output");
@@ -609,7 +608,7 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
         let now = ctx.input(|i| i.time);
         let copied: Option<f64> = ctx.data(|d| d.get_temp(sel_id.with("copied")));
         let just = copied.is_some_and(|t| now - t < 1.5);
-        let label = if just { "✓ copied" } else { "copy" };
+        let label = if just { "✓ Copied" } else { "Copy" };
         let w = label.chars().count() as f32 + 2.0;
         let cp = Rect::from_min_size(Pos2::new(cr.min.x - w * CW, sep), Vec2::new(w * CW, CH));
         let resp = ui.interact(cp, ui.scope_id().with("script-copy"), Sense::click());

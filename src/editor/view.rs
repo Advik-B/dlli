@@ -55,6 +55,8 @@ struct HoverCard {
     req: u64,
     word: Range<usize>,
     markdown: Option<String>,
+    /// F1 asked for it: it follows the cursor, not the pointer.
+    pinned: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -84,7 +86,19 @@ pub struct EditorOut {
     pub saved: bool,
     /// Go to definition landed in another file.
     pub open: Option<Target>,
-    pub changed: bool,
+}
+
+/// What the right-click menu offers.
+#[derive(Clone, Copy)]
+enum MenuAct {
+    Cut,
+    Copy,
+    Paste,
+    Comment,
+    Indent,
+    Outdent,
+    Definition,
+    Find,
 }
 
 /// What the keys pressed this frame ask for, gathered before the TextEdit
@@ -108,6 +122,13 @@ enum Act {
     Save,
     Comment,
     Definition,
+    /// F1: the hover card for what the cursor is on.
+    Hover,
+    Cut,
+    Copy,
+    Paste,
+    /// Indent the lines (false) or outdent them (true).
+    Shift(bool),
     Bar(BarMode),
 }
 
@@ -140,6 +161,11 @@ pub struct Editor {
     sig_at: usize,
     def: Option<u64>,
     bar: Option<Bar>,
+    /// What the right-click menu picked, done next frame with the keys.
+    queued: Option<Act>,
+    /// The right-click menu is open: it has the keys, and they come back here
+    /// when it closes.
+    menu_open: bool,
     /// A line to point out (a script's error), and why.
     mark: Option<(u32, String)>,
     /// Select this and bring it into view next frame.
@@ -202,6 +228,8 @@ impl Editor {
             mark: None,
             jump: None,
             jump_quiet: false,
+            queued: None,
+            menu_open: false,
             follow: None,
             matcher: Matcher::new(Config::DEFAULT),
             had_focus: false,
@@ -446,6 +474,13 @@ impl Editor {
         (!r.is_empty()).then(|| self.text.chars().skip(r.start).take(r.len()).collect())
     }
 
+    /// Where the cursor is, as line and column from 1 (for another editor).
+    pub fn cursor_line_col(&mut self, ctx: &Context) -> (u32, u32) {
+        let at = self.cursor(ctx).map(|r| r.end).unwrap_or(0);
+        let p = self.lines().pos(at);
+        (p.line + 1, p.col + 1)
+    }
+
     pub fn focus(&self, ctx: &Context) {
         ctx.memory_mut(|m| m.request_focus(self.id));
     }
@@ -660,8 +695,7 @@ impl Editor {
         p.query = Some(query.clone());
         if p.incomplete && !first {
             // The server wants asking again as the word grows.
-            let (start, req) = (p.start, p.req);
-            let _ = req;
+            let start = p.start;
             self.open_popup(start, cursor);
             return;
         }
@@ -779,6 +813,7 @@ impl Editor {
                             Key::Space if ctrl => Some(Act::Complete),
                             Key::Slash if ctrl => Some(Act::Comment),
                             Key::F12 => Some(Act::Definition),
+                            Key::F1 => Some(Act::Hover),
                             Key::F8 => Some(Act::Problem(!m.shift)),
                             Key::Backspace if pair && m.is_none() => Some(Act::Unpair),
                             Key::ArrowUp if popup && m.is_none() => Some(Act::Up),
@@ -823,7 +858,6 @@ impl Editor {
         let mut out = EditorOut {
             open: self.open_target.take(),
             saved,
-            ..Default::default()
         };
         if self.save_pending() {
             ctx.request_repaint_after(AUTOSAVE);
@@ -960,7 +994,7 @@ impl Editor {
                 if bar.mode == BarMode::Replace {
                     if chip(
                         &mut x,
-                        "all",
+                        "All",
                         None,
                         "replace every match (alt+enter)",
                         "all",
@@ -969,7 +1003,7 @@ impl Editor {
                     }
                     if chip(
                         &mut x,
-                        "replace",
+                        "Replace",
                         None,
                         "replace this match and go to the next (enter)",
                         "one",
@@ -1106,7 +1140,11 @@ impl Editor {
         }
         let focused = escaped || ctx.memory(|m| m.has_focus(self.id));
         let before = self.version;
-        let acts = self.keys(ui, focused, bar_focused);
+        let mut acts = self.keys(ui, focused, bar_focused);
+        if let Some(a) = self.queued.take() {
+            acts.insert(0, a);
+            self.focus(&ctx);
+        }
         let mut typed: Vec<char> = ui.input(|i| {
             i.events
                 .iter()
@@ -1171,6 +1209,54 @@ impl Editor {
                 Act::Comment => {
                     let c = edit::toggle_comment(&self.text, sel, self.lang.line_comment());
                     self.apply(&ctx, &c);
+                }
+                Act::Cut | Act::Copy => {
+                    if !sel.is_empty() {
+                        let s: String = self.text.chars().skip(sel.start).take(sel.len()).collect();
+                        ctx.copy_text(s);
+                        if matches!(act, Act::Cut) {
+                            let c = Change {
+                                range: sel.clone(),
+                                text: String::new(),
+                                select: sel.start..sel.start,
+                            };
+                            self.apply(&ctx, &c);
+                        }
+                    }
+                }
+                Act::Paste => match arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
+                    Ok(t) => {
+                        let t = t.replace("\r\n", "\n");
+                        let end = sel.start + t.chars().count();
+                        let c = Change {
+                            range: sel.clone(),
+                            text: t,
+                            select: end..end,
+                        };
+                        self.apply(&ctx, &c);
+                    }
+                    Err(e) => self.problem = Some(format!("can't paste: {e}")),
+                },
+                Act::Shift(out) => {
+                    let c = edit::shift_lines(&self.text, sel, out);
+                    self.apply(&ctx, &c);
+                }
+                Act::Hover => {
+                    self.sync();
+                    let at = sel.end;
+                    let l = self.lines();
+                    let (word, pos) = (l.word_at(at), l.pos(at));
+                    let req = if word.is_empty() {
+                        0
+                    } else {
+                        self.service.hover(pos)
+                    };
+                    self.hover = Some(HoverCard {
+                        req,
+                        word,
+                        markdown: None,
+                        pinned: true,
+                    });
                 }
                 Act::Definition => {
                     self.sync();
@@ -1251,6 +1337,8 @@ impl Editor {
                 self.focus(&ctx);
             }
         }
+        // The wheel over a card that scrolls is the card's, not the text's.
+        card::grab_wheel(&ctx);
         let mut child = ui.new_child(
             UiBuilder::new()
                 .max_rect(body)
@@ -1301,7 +1389,6 @@ impl Editor {
         }
         let edited = self.version != before;
         if edited {
-            out.changed = true;
             self.mark = None;
         }
         let cursor = o.cursor_range.map(|r| r.primary.index.0).unwrap_or(0);
@@ -1503,6 +1590,7 @@ impl Editor {
             );
         }
         self.hover_card(&ctx, &p, &resp, &galley, origin, &lines, screen);
+        self.context_menu(&ctx, &resp, &galley, origin);
         out
     }
 
@@ -1791,8 +1879,71 @@ impl Editor {
         }
     }
 
-    /// The card for what the pointer rests on: problems there, then what
-    /// the service says of the word.
+    /// The right-click menu. A right click outside the selection moves the
+    /// cursor there first, as a left click would.
+    fn context_menu(
+        &mut self,
+        ctx: &Context,
+        resp: &egui::Response,
+        galley: &egui::Galley,
+        origin: Pos2,
+    ) {
+        use crate::tui::menubar::{Item as MItem, context_menu};
+        let mut open = None;
+        if resp.secondary_clicked()
+            && let Some(ptr) = resp.interact_pointer_pos()
+        {
+            let idx = galley.cursor_from_pos(ptr - origin).index.0;
+            let sel = self.cursor(ctx).unwrap_or(idx..idx);
+            let inside = !sel.is_empty() && (sel.start..=sel.end).contains(&idx);
+            if !inside {
+                self.set_cursor(ctx, idx..idx);
+            }
+            ctx.memory_mut(|m| m.surrender_focus(self.id));
+            self.menu_open = true;
+            self.hover = None;
+            let items = vec![
+                MItem::new("Cut", MenuAct::Cut)
+                    .key("ctrl+x")
+                    .enabled(inside),
+                MItem::new("Copy", MenuAct::Copy)
+                    .key("ctrl+c")
+                    .enabled(inside),
+                MItem::new("Paste", MenuAct::Paste).key("ctrl+v"),
+                MItem::Separator,
+                MItem::new("Toggle comment", MenuAct::Comment).key("ctrl+/"),
+                MItem::new("Indent", MenuAct::Indent).key("tab"),
+                MItem::new("Outdent", MenuAct::Outdent).key("shift+tab"),
+                MItem::Separator,
+                MItem::new("Go to definition", MenuAct::Definition).key("F12"),
+                MItem::new("Find", MenuAct::Find).key("ctrl+f"),
+            ];
+            open = Some((ptr, items));
+        }
+        let chosen = context_menu(ctx, self.id.with("menu"), open);
+        if self.menu_open
+            && !crate::tui::menubar::context_menu_open::<MenuAct>(ctx, self.id.with("menu"))
+        {
+            self.menu_open = false;
+            self.focus(ctx);
+        }
+        if let Some(m) = chosen {
+            self.queued = Some(match m {
+                MenuAct::Cut => Act::Cut,
+                MenuAct::Copy => Act::Copy,
+                MenuAct::Paste => Act::Paste,
+                MenuAct::Comment => Act::Comment,
+                MenuAct::Indent => Act::Shift(false),
+                MenuAct::Outdent => Act::Shift(true),
+                MenuAct::Definition => Act::Definition,
+                MenuAct::Find => Act::Bar(BarMode::Find),
+            });
+            ctx.request_repaint();
+        }
+    }
+
+    /// The card for what the pointer rests on (or F1 asked about): problems
+    /// there, then what the service says of the word.
     #[allow(clippy::too_many_arguments)]
     fn hover_card(
         &mut self,
@@ -1805,22 +1956,41 @@ impl Editor {
         screen: Rect,
     ) {
         let pointer = ctx.pointer_hover_pos();
-        let Some(ptr) = pointer
-            .filter(|_| resp.hovered() && self.popup.as_ref().is_none_or(|p| p.shown.is_empty()))
-        else {
-            self.hover = None;
-            return;
-        };
-        let rel = ptr - origin;
-        let idx = galley.cursor_from_pos(rel).index.0;
-        // Only over text, not the space past a line's end.
-        let over = galley.pos_from_cursor(CCursor::new(idx));
-        let near =
-            (over.min.x - rel.x).abs() <= CW * 1.2 && rel.y >= over.min.y && rel.y <= over.max.y;
-        let idx = if over.min.x > rel.x {
-            idx.saturating_sub(1)
+        // The pointer on a card that scrolls keeps it, to scroll it.
+        let on_card = pointer.is_some_and(|p| card::over_card(ctx, p));
+        let held = self
+            .hover
+            .as_ref()
+            .filter(|h| h.pinned || on_card)
+            .map(|h| (h.word.clone(), h.pinned));
+        let (idx, near) = if let Some((word, pinned)) = held {
+            // F1's card goes when the cursor leaves its word.
+            let cursor = self.cursor(ctx).map(|r| r.end);
+            if pinned && !on_card && cursor.is_none_or(|c| !(word.start..=word.end).contains(&c)) {
+                self.hover = None;
+                return;
+            }
+            (word.start, true)
         } else {
-            idx
+            let Some(ptr) = pointer.filter(|_| {
+                resp.hovered() && self.popup.as_ref().is_none_or(|p| p.shown.is_empty())
+            }) else {
+                self.hover = None;
+                return;
+            };
+            let rel = ptr - origin;
+            let idx = galley.cursor_from_pos(rel).index.0;
+            // Only over text, not the space past a line's end.
+            let over = galley.pos_from_cursor(CCursor::new(idx));
+            let near = (over.min.x - rel.x).abs() <= CW * 1.2
+                && rel.y >= over.min.y
+                && rel.y <= over.max.y;
+            let idx = if over.min.x > rel.x {
+                idx.saturating_sub(1)
+            } else {
+                idx
+            };
+            (idx, near)
         };
         let word = lines.word_at(idx);
         let diags: Vec<Diag> = self
@@ -1854,6 +2024,7 @@ impl Editor {
                 req,
                 word: word.clone(),
                 markdown: None,
+                pinned: false,
             });
         }
         let mut md = String::new();

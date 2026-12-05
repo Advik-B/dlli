@@ -263,9 +263,6 @@ pub fn layout(md: &str, cols: usize, p: &Palette) -> Vec<Line> {
     out
 }
 
-/// Draws a card of `lines` with its top-left at `at`, kept on `screen`.
-/// `above`: when it doesn't fit below `at`, it goes above `flip_y`.
-/// Returns where it went.
 /// How big a card of `lines` is.
 pub fn size(lines: &[Line]) -> Vec2 {
     let cols = lines
@@ -276,20 +273,39 @@ pub fn size(lines: &[Line]) -> Vec2 {
     Vec2::new((cols + 2) as f32 * CW, lines.len() as f32 * CH + 8.0)
 }
 
-pub fn paint(ctx: &Context, id: &str, at: Pos2, flip_y: f32, lines: &[Line], screen: Rect) -> Rect {
-    paint_with(ctx, id, at, flip_y, lines, screen, |_| {})
+/// Cards that scroll were painted here last frame, by the id of their
+/// scroll state.
+fn wheel_rects_id() -> Id {
+    Id::unique("editor-card-wheel-rects")
 }
 
-/// The same, with `extra` drawing over the card's body (a highlighted row).
-pub fn paint_with(
-    ctx: &Context,
-    id: &str,
-    at: Pos2,
-    flip_y: f32,
-    lines: &[Line],
-    screen: Rect,
-    extra: impl FnOnce(&Term),
-) -> Rect {
+/// Before anything else scrolls this frame: the wheel over a card that
+/// scrolls goes to that card, not to the text under it.
+pub fn grab_wheel(ctx: &Context) {
+    let rects: Vec<(Id, Rect)> =
+        ctx.data_mut(|d| d.remove_temp(wheel_rects_id()).unwrap_or_default());
+    let Some(ptr) = ctx.pointer_hover_pos() else {
+        return;
+    };
+    if let Some((sid, _)) = rects.iter().find(|(_, r)| r.contains(ptr)) {
+        let dy = ctx.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta.y));
+        if dy != 0.0 {
+            ctx.data_mut(|d| *d.get_temp_mut_or_default::<f32>(sid.with("wheel")) += dy);
+        }
+    }
+}
+
+/// Whether `pos` is over a card that scrolls, as painted last frame.
+pub fn over_card(ctx: &Context, pos: Pos2) -> bool {
+    ctx.data(|d| d.get_temp::<Vec<(Id, Rect)>>(wheel_rects_id()))
+        .is_some_and(|rs| rs.iter().any(|(_, r)| r.contains(pos)))
+}
+
+/// Draws a card of `lines` with its top-left at `at`, kept on `screen`:
+/// when it doesn't fit below `at`, it goes above `flip_y`. A card taller
+/// than 60 % of the screen shows what fits and scrolls under the wheel.
+/// Returns where it went.
+pub fn paint(ctx: &Context, id: &str, at: Pos2, flip_y: f32, lines: &[Line], screen: Rect) -> Rect {
     const PAD: f32 = 4.0;
     let p = pal(ctx);
     let cols = lines
@@ -297,7 +313,14 @@ pub fn paint_with(
         .map(|l| l.iter().map(|(s, _)| width(s)).sum::<usize>())
         .max()
         .unwrap_or(0);
-    let size = Vec2::new((cols + 2) as f32 * CW, lines.len() as f32 * CH + 2.0 * PAD);
+    // No wider than the screen: a long code line is cut at the edge.
+    let cols = cols.min(((screen.width() / CW) as usize).saturating_sub(4));
+    let fit = (((screen.height() * 0.6 - 2.0 * PAD) / CH).floor().max(3.0)) as usize;
+    let rows = lines.len().min(fit);
+    let scrolls = lines.len() > rows;
+    // A column for the scroll bar.
+    let extra = if scrolls { 1 } else { 0 };
+    let size = Vec2::new((cols + 2 + extra) as f32 * CW, rows as f32 * CH + 2.0 * PAD);
     let mut min = at;
     if min.x + size.x > screen.max.x - 1.0 {
         min.x = (screen.max.x - 1.0 - size.x).max(screen.min.x + 1.0);
@@ -306,6 +329,24 @@ pub fn paint_with(
         min.y = (flip_y - size.y).max(screen.min.y + 1.0);
     }
     let rect = Rect::from_min_size(min, size);
+
+    // Where it's scrolled to; a card with other lines starts at the top.
+    let sid = Id::unique(("editor-card-scroll", id));
+    let (seen, mut top): (usize, f32) = ctx.data(|d| d.get_temp(sid)).unwrap_or_default();
+    if seen != lines.len() || !scrolls {
+        top = 0.0;
+    }
+    if scrolls {
+        let wheel: f32 = ctx.data_mut(|d| d.remove_temp(sid.with("wheel")).unwrap_or(0.0));
+        top = (top - wheel / CH).clamp(0.0, (lines.len() - rows) as f32);
+        ctx.data_mut(|d| {
+            d.get_temp_mut_or_default::<Vec<(Id, Rect)>>(wheel_rects_id())
+                .push((sid, rect))
+        });
+    }
+    ctx.data_mut(|d| d.insert_temp(sid, (lines.len(), top)));
+    let first = top.round() as usize;
+
     let layer = LayerId::new(Order::Tooltip, Id::unique(("editor-card", id)));
     let term = Term::new(ctx.layer_painter(layer));
     let radius = CornerRadius::same(RADIUS_ROUND as u8);
@@ -321,13 +362,32 @@ pub fn paint_with(
         Stroke::new(STROKE_LIGHT, p.border),
         StrokeKind::Inside,
     );
-    extra(&term);
-    for (k, line) in lines.iter().enumerate() {
+    let text_clip = Rect::from_min_max(
+        rect.min,
+        Pos2::new(rect.max.x - (1 + extra) as f32 * CW + CW * 0.5, rect.max.y),
+    );
+    let body = Term::new(term.painter.with_clip_rect(text_clip));
+    for (k, line) in lines.iter().skip(first).take(rows).enumerate() {
         let mut x = rect.min.x + CW;
         let y = rect.min.y + PAD + k as f32 * CH;
         for (s, ink) in line {
-            x = term.text(Pos2::new(x, y), s, *ink);
+            x = body.text(Pos2::new(x, y), s, *ink);
         }
+    }
+    if scrolls {
+        // A thumb in the last column: how much shows, and where.
+        let track = Rect::from_min_max(
+            Pos2::new(rect.max.x - CW, rect.min.y + PAD),
+            Pos2::new(rect.max.x - CW + 3.0, rect.max.y - PAD),
+        );
+        let h = track.height() * rows as f32 / lines.len() as f32;
+        let y = track.min.y + (track.height() - h) * first as f32 / (lines.len() - rows) as f32;
+        term.painter.rect_filled(track, 1.5, p.bg_control);
+        term.painter.rect_filled(
+            Rect::from_min_size(Pos2::new(track.min.x, y), Vec2::new(track.width(), h)),
+            1.5,
+            p.fg_faint,
+        );
     }
     rect
 }

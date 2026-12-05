@@ -126,7 +126,7 @@ pub trait Service {
     fn complete(&mut self, at: Pos) -> u64;
     /// Asks for item `index` of completion `req` in full; None if there's
     /// nothing more to get.
-    fn resolve(&mut self, req: u64, index: usize, item: &Item) -> Option<u64>;
+    fn resolve(&mut self, req: u64, index: usize, item: &Item);
     fn hover(&mut self, at: Pos) -> u64;
     fn signature(&mut self, at: Pos) -> u64;
     fn definition(&mut self, at: Pos) -> u64;

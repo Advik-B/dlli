@@ -448,9 +448,7 @@ impl Service for CService {
         req
     }
 
-    fn resolve(&mut self, _: u64, _: usize, _: &Item) -> Option<u64> {
-        None
-    }
+    fn resolve(&mut self, _: u64, _: usize, _: &Item) {}
 
     fn hover(&mut self, at: Pos) -> u64 {
         let req = self.id();

@@ -514,9 +514,10 @@ impl Service for LuaService {
         self.ask("textDocument/completion", self.at(at), Want::Completion)
     }
 
-    fn resolve(&mut self, req: u64, index: usize, item: &Item) -> Option<u64> {
-        let data = item.data.clone()?;
-        Some(self.ask("completionItem/resolve", data, Want::Resolve(req, index)))
+    fn resolve(&mut self, req: u64, index: usize, item: &Item) {
+        if let Some(data) = item.data.clone() {
+            self.ask("completionItem/resolve", data, Want::Resolve(req, index));
+        }
     }
 
     fn hover(&mut self, at: Pos) -> u64 {
@@ -665,9 +666,9 @@ mod tests {
         let doc = match &w.doc {
             Some(d) => d.clone(),
             None => {
-                let r = s.resolve(req, k, w).expect("resolvable");
+                s.resolve(req, k, w);
                 wait(&mut s, |a| match a {
-                    Answer::Resolved { req, doc, .. } if req == r || req > 0 => doc,
+                    Answer::Resolved { req: r, doc, .. } if r == req => doc,
                     _ => None,
                 })
             }
