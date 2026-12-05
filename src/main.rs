@@ -14,6 +14,7 @@ mod opendlg;
 mod panels;
 mod pe;
 mod runner;
+mod search;
 mod session;
 mod sigs;
 mod tour;

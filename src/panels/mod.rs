@@ -146,9 +146,39 @@ pub struct Filtered {
     pub focus_filter: bool,
     /// `refresh_more`: rows up to here have been tested.
     tested: usize,
+    /// An item to select once the rows are back (see `reveal`).
+    pending: Option<usize>,
 }
 
 impl Filtered {
+    /// Clears the filter and selects item `i` once the rows have it again.
+    pub fn reveal(&mut self, i: usize) {
+        self.filter.clear();
+        self.pending = Some(i);
+    }
+
+    /// Puts the selection on the item `reveal` asked for, when it's in the
+    /// rows; `done` when they are all there, so one that isn't is let go.
+    /// True when it moved the selection.
+    pub fn take_reveal(&mut self, visible: usize, done: bool) -> bool {
+        let Some(i) = self.pending else {
+            return false;
+        };
+        match self.rows.binary_search(&i) {
+            Ok(at) => {
+                self.list.center_on(at, self.rows.len(), visible);
+                self.pending = None;
+                true
+            }
+            Err(_) => {
+                if done {
+                    self.pending = None;
+                }
+                false
+            }
+        }
+    }
+
     /// Recomputes `rows` when the document, the filter or `flag` change.
     /// True when the filter changed, which puts the highlight back on top.
     pub fn refresh(

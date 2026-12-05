@@ -54,6 +54,7 @@ pub enum Cmd {
     /// Help › Keys: shows the help line (? toggles it).
     ShowHelp,
     Tour,
+    Search,
     /// A command asked about first (clearing recent files, resetting the
     /// layout), now confirmed.
     Confirmed(Box<Cmd>),
@@ -95,6 +96,7 @@ pub struct App {
     about: bool,
     /// The first-run tour, at this step.
     tour: Option<usize>,
+    search: crate::search::Search,
     /// A command waiting for a yes (see `Cmd::Confirmed`).
     confirm: Option<Cmd>,
     gridlint: bool,
@@ -138,6 +140,7 @@ impl App {
             settings: None,
             about: false,
             tour,
+            search: Default::default(),
             confirm: None,
             gridlint: false,
             title_sent: String::new(),
@@ -434,6 +437,9 @@ impl App {
         ]);
 
         let go = vec![
+            Item::new("Search everything…", Cmd::Search)
+                .key("ctrl+shift+f")
+                .enabled(has_doc),
             Item::new("Go to offset…", Cmd::Goto)
                 .key("ctrl+g")
                 .enabled(has_doc),
@@ -612,6 +618,11 @@ impl App {
             Cmd::EditorCommand(c) => self.s.editor = c,
             Cmd::ShowHelp => self.s.help = true,
             Cmd::Tour => self.tour = Some(0),
+            Cmd::Search => {
+                if self.doc.is_some() {
+                    self.search.show();
+                }
+            }
         }
     }
 
@@ -655,7 +666,63 @@ impl App {
                             .center_on(*i, doc.sections.len(), section_rows);
                         self.show(PanelId::Sections);
                     }
-                    Sel::Import(m, _) => {
+                    Sel::Export(i) => {
+                        self.views.exports.reveal(*i);
+                        self.show(PanelId::Exports);
+                    }
+                    Sel::Str(i) => {
+                        self.views.strings.reveal(*i);
+                        self.show(PanelId::Strings);
+                    }
+                    Sel::Field(g, f) => {
+                        // The rows Headers draws: each group's title, then its fields;
+                        // then the directories' title and those that are set.
+                        let above: usize =
+                            doc.headers[..*g].iter().map(|x| 1 + x.fields.len()).sum();
+                        let total = doc
+                            .headers
+                            .iter()
+                            .map(|x| 1 + x.fields.len())
+                            .sum::<usize>()
+                            + 1
+                            + doc.data_dirs.iter().filter(|d| d.size != 0).count();
+                        self.views.headers.center_on(
+                            above + 1 + f,
+                            total,
+                            rows_of(PanelId::Headers),
+                        );
+                        self.show(PanelId::Headers);
+                    }
+                    Sel::Resource(i) => {
+                        let v = &mut self.views.resources;
+                        v.open.insert(doc.resources[*i].kind.clone());
+                        // The rows Resources draws: each kind in the order it first
+                        // comes, and the resources of open ones under it.
+                        let mut kinds: Vec<&str> = Vec::new();
+                        for r in &doc.resources {
+                            if !kinds.contains(&r.kind.as_str()) {
+                                kinds.push(&r.kind);
+                            }
+                        }
+                        let (mut row, mut total) = (0, 0);
+                        for k in kinds {
+                            total += 1;
+                            if v.open.contains(k) {
+                                for (j, r) in doc.resources.iter().enumerate() {
+                                    if r.kind == k {
+                                        if j == *i {
+                                            row = total;
+                                        }
+                                        total += 1;
+                                    }
+                                }
+                            }
+                        }
+                        v.list.center_on(row, total, rows_of(PanelId::Resources));
+                        self.show(PanelId::Resources);
+                    }
+                    Sel::Import(m, f) => {
+                        let f = *f;
                         let v = &mut self.views.imports;
                         v.filter.clear();
                         v.open.insert(doc.imports[*m].name.clone());
@@ -681,6 +748,7 @@ impl App {
                                 }
                             })
                             .sum();
+                        let row = row + f.map_or(0, |f| f + 1);
                         v.list.center_on(row, total, import_rows);
                         self.show(PanelId::Imports);
                     }
@@ -698,6 +766,10 @@ impl App {
         let mut run = Vec::new();
         ctx.input_mut(|i| {
             for (sc, cmd) in [
+                (
+                    KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::F),
+                    Cmd::Search,
+                ),
                 (ctrl(Key::O), Cmd::Open),
                 (ctrl(Key::K), Cmd::Palette),
                 (ctrl(Key::G), Cmd::Goto),
@@ -883,6 +955,7 @@ impl App {
             || self.about
             || self.confirm.is_some()
             || self.tour.is_some()
+            || self.search.open
     }
 
     /// Shows `dlli.toml` in Explorer, selected (writing it first, so it exists).
@@ -1715,6 +1788,24 @@ impl eframe::App for App {
         }
         if let Some(n) = self.goto_dialog(&ctx) {
             self.navigate(n, visible);
+        }
+        if self.search.open {
+            let nav = match &self.doc {
+                Some(doc) => crate::search::show(
+                    &ctx,
+                    &mut self.search,
+                    doc,
+                    self.s.demangle,
+                    self.generation,
+                ),
+                None => {
+                    self.search.open = false;
+                    None
+                }
+            };
+            if let Some(n) = nav {
+                self.navigate(n, visible);
+            }
         }
         if self.settings.is_some() {
             self.settings_dialog(&ctx);

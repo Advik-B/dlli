@@ -5,7 +5,7 @@ use egui::{Rect, Ui};
 use super::{Cx, Nav, PanelId, RowAct, Sel, filter_row, thousands};
 use crate::pe::{Encoding, PeDoc};
 use crate::tui::dock::BodyOut;
-use crate::tui::grid::Ink;
+use crate::tui::grid::{CH, Ink};
 use crate::tui::list::ListOpts;
 use crate::tui::table::{Col, table};
 use crate::tui::theme::pal;
@@ -33,6 +33,7 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
     let (refiltered, filtering) = v.refresh_more(cx.generation, doc.strings.len(), |i, q| {
         contains_ci(&doc.strings[i].text, q)
     });
+    let revealed = v.take_reveal((rect.height() / CH) as usize - 3, !filtering);
     if filtering {
         ui.ctx().request_repaint();
     }
@@ -83,7 +84,7 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
             _ => (s.text.clone(), Some(Ink::new(p.success).plain())),
         }
     });
-    if (refiltered || out.changed || out.clicked.is_some()) && !rows.is_empty() {
+    if (refiltered || revealed || out.changed || out.clicked.is_some()) && !rows.is_empty() {
         *cx.sel = Sel::Str(rows[v.list.selected]);
     }
     if let Some(i) = out.activated {

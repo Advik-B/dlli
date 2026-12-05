@@ -63,9 +63,9 @@ const STEPS: [Step; 5] = [
         target: Target::Top,
         title: "Find anything",
         text: &[
-            "ctrl+k opens the palette: every command,",
-            "by name. Go (ctrl+g) jumps to an offset,",
-            "an RVA, an export or an import.",
+            "ctrl+shift+f searches exports, imports,",
+            "strings, sections, resources and headers",
+            "at once. ctrl+k finds any command.",
         ],
     },
     Step {

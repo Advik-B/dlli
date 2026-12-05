@@ -5,7 +5,7 @@ use egui::{Rect, Ui};
 use super::{Cx, Nav, PanelId, RowAct, Sel, filter_row, hex32, shown_name, thousands};
 use crate::pe::PeDoc;
 use crate::tui::dock::BodyOut;
-use crate::tui::grid::Ink;
+use crate::tui::grid::{CH, Ink};
 use crate::tui::list::ListOpts;
 use crate::tui::table::{Col, table};
 use crate::tui::theme::pal;
@@ -31,6 +31,7 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
                 .is_some_and(|f| f.to_lowercase().contains(q))
             || e.ordinal.to_string() == q
     });
+    let revealed = v.take_reveal((rect.height() / CH) as usize - 3, true);
     if doc.exports.is_empty() {
         crate::tui::grid::Term::new(ui.painter().clone()).text_center(
             rect,
@@ -93,7 +94,7 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
             }
         }
     });
-    if (refiltered || out.changed || out.clicked.is_some()) && !rows.is_empty() {
+    if (refiltered || revealed || out.changed || out.clicked.is_some()) && !rows.is_empty() {
         *cx.sel = Sel::Export(rows[v.list.selected]);
     }
     if let Some(i) = out.activated
