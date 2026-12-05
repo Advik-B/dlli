@@ -102,55 +102,17 @@ pub fn child_main() -> i32 {
 
 #[cfg(windows)]
 mod win {
-    use std::os::windows::io::AsRawHandle;
-    use std::sync::OnceLock;
-
-    use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-        SetInformationJobObject,
-    };
     use windows_sys::Win32::UI::HiDpi::{
         DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 
-    /// A handle as a number, so it can live in a static.
-    struct Job(isize);
-
-    /// One job for all previews, never closed: Windows closes it when dlli
-    /// exits, and the job kills what is left in it.
-    fn job() -> Option<isize> {
-        static JOB: OnceLock<Option<Job>> = OnceLock::new();
-        JOB.get_or_init(|| unsafe {
-            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-            if job.is_null() {
-                return None;
-            }
-            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            SetInformationJobObject(
-                job,
-                JobObjectExtendedLimitInformation,
-                (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
-                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-            );
-            Some(Job(job as isize))
-        })
-        .as_ref()
-        .map(|j| j.0)
-    }
-
     pub fn adopt(child: &std::process::Child) {
-        // SAFETY: the child's handle is open for as long as `child` lives.
-        unsafe {
-            if let Some(job) = job() {
-                AssignProcessToJobObject(job as _, child.as_raw_handle());
-            }
-            // dlli has the foreground (a click or a key opened this), so it may
-            // hand it on; without this the window opens behind dlli.
-            AllowSetForegroundWindow(child.id());
-        }
+        crate::jobs::tie(child);
+        // dlli has the foreground (a click or a key opened this), so it may
+        // hand it on; without this the window opens behind dlli.
+        // SAFETY: a plain call with the child's id.
+        unsafe { AllowSetForegroundWindow(child.id()) };
     }
 
     /// dlli's main process gets this from winit; the child must ask itself,

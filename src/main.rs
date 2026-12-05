@@ -7,6 +7,8 @@ mod config;
 mod ctype;
 mod dlglive;
 mod dlgrender;
+mod jobs;
+mod lsp;
 mod opendlg;
 mod panels;
 mod pe;
@@ -28,6 +30,10 @@ fn main() -> eframe::Result {
     #[cfg(windows)]
     if flag.as_ref().is_some_and(|a| a == runner::CHILD_FLAG) {
         std::process::exit(runner::child_main());
+    }
+    // The Lua language server, for the editor or an outside one (see lsp).
+    if flag.as_ref().is_some_and(|a| a == lsp::LUA_FLAG) {
+        std::process::exit(lsp::lua_main());
     }
     let path = std::env::args_os().nth(1).map(std::path::PathBuf::from);
     // Portable: every setting lives in dlli.toml beside dlli.exe.
