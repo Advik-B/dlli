@@ -30,7 +30,7 @@ pub const CHILD_FLAG: &str = "--call";
 /// How a call ended.
 #[derive(Clone, Debug, PartialEq)]
 pub enum End {
-    /// The child's last word: `Done`, `Crashed` or `Failed`.
+    /// The child's last word.
     Reply(Reply),
     TimedOut(Duration),
     Stopped,

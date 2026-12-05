@@ -37,6 +37,27 @@ pub struct Run {
     pub open: bool,
 }
 
+impl Run {
+    /// All of it as plain text, a line each, the detail too.
+    pub fn text(&self) -> String {
+        let lines: Vec<String> = self
+            .lines
+            .iter()
+            .map(|l| {
+                l.iter()
+                    .map(|(s, _)| s.as_str())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_owned()
+            })
+            .collect();
+        lines.join(
+            "
+",
+        )
+    }
+}
+
 pub(crate) fn exception_name(code: u32) -> &'static str {
     match code {
         0xC000_0005 => "access violation",
@@ -228,11 +249,6 @@ pub(super) fn run_lines(p: &Pending, o: &Outcome) -> (Vec<Line>, Level, String) 
             lines.push(vec![(format!("  {detail}"), Role::Muted)]);
             level = Level::Error;
             summary = format!("{name}: {what}: {detail}");
-        }
-        End::Reply(Reply::Loaded { .. }) => {
-            lines.push(head);
-            level = Level::Warning;
-            summary = format!("{name}: no answer after loading");
         }
         End::TimedOut(t) => {
             let what = format!("timed out after {}: stopped it", duration(*t));

@@ -126,10 +126,17 @@ pub struct Regs {
     pub popped: Option<u32>,
 }
 
+/// What the child writes back on its pipe, a line of JSON each.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Message {
+    /// The module is loaded; the call comes next.
+    Loaded,
+    /// Its last word.
+    End(Reply),
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Reply {
-    /// The module is loaded; the call comes next.
-    Loaded { base: u64 },
     Failed {
         stage: Stage,
         code: u32,

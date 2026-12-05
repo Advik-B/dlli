@@ -28,7 +28,7 @@ use windows_sys::Win32::System::Pipes::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 
-use super::wire::{Reply, Request};
+use super::wire::{Message, Reply, Request};
 use super::{CHILD_FLAG, End, Event, Outcome};
 
 /// What the module may print before we stop keeping it.
@@ -147,7 +147,7 @@ pub fn run(
 
     // Replies, a line at a time, from the pipe. Listening starts before the
     // child does, so one that answers and quits at once isn't missed.
-    let (ptx, prx) = channel::<Reply>();
+    let (ptx, prx) = channel::<Message>();
     let reader = std::thread::spawn(move || {
         let server = server;
         // SAFETY: our pipe; blocks until the child connects (or we do, to unblock it).
@@ -181,7 +181,7 @@ pub fn run(
             pending.extend_from_slice(&buf[..n as usize]);
             while let Some(i) = pending.iter().position(|&b| b == b'\n') {
                 let line: Vec<u8> = pending.drain(..=i).collect();
-                if let Ok(r) = serde_json::from_slice::<Reply>(&line) {
+                if let Ok(r) = serde_json::from_slice::<Message>(&line) {
                     let _ = ptx.send(r);
                 }
             }
@@ -227,10 +227,9 @@ pub fn run(
     let mut answered_at: Option<Instant> = None;
     let mut forced: Option<End> = None;
     let mut exit = None;
-    let mut take = |r: Reply, last: &mut Option<Reply>, answered: &mut Option<Instant>| {
-        if matches!(r, Reply::Loaded { .. }) {
-            event(Event::Loaded);
-        } else {
+    let mut take = |m: Message, last: &mut Option<Reply>, answered: &mut Option<Instant>| match m {
+        Message::Loaded => event(Event::Loaded),
+        Message::End(r) => {
             *last = Some(r);
             answered.get_or_insert_with(Instant::now);
         }

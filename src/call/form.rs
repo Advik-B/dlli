@@ -22,6 +22,7 @@ use crate::tui::input::{input, select_all};
 use crate::tui::list::{ListOpts, list};
 use crate::tui::palette::score;
 use crate::tui::pick::{PickItem, PickOut, PickState, pick};
+use crate::tui::select::Select;
 use crate::tui::theme::pal;
 use crate::tui::widgets::{Tone, badge, button, spinner, tooltip};
 
@@ -936,6 +937,7 @@ pub(super) fn ui(
         if cr.clicked() {
             runs.clear();
             v.results = Default::default();
+            Select::clear(ui, id.with("results-sel"));
         }
     }
     y += CH;
@@ -975,6 +977,13 @@ pub(super) fn ui(
             .focused(false)
             .no_stagger()
             .bar(egui::Color32::TRANSPARENT, egui::Color32::TRANSPARENT);
+        let sel_id = id.with("results-sel");
+        let mut sel: Option<Select> = None;
+        // A header row under the pointer offers "copy" at its right end.
+        let copy_x = res_r.max.x - 9.0 * CW;
+        let now = ctx.input(|i| i.time);
+        let copied: Option<(usize, f64)> = ctx.data(|d| d.get_temp(sel_id.with("copied")));
+        let just_copied = |k: usize| copied.is_some_and(|(c, t)| c == k && now - t < 1.5);
         let out = list(
             ui,
             res_r,
@@ -988,7 +997,11 @@ pub(super) fn ui(
                     let mark = if runs[k].open { "▾ " } else { "▸ " };
                     x = term.text(Pos2::new(x, r.min.y), mark, Ink::new(p.fg_muted));
                 }
-                let mut room = ((r.max.x - x) / CW) as usize;
+                sel.get_or_insert_with(|| Select::begin(&term.painter, sel_id, res_r))
+                    .row(st.index, r, x);
+                let copy = head && st.hovered;
+                let end = if copy { copy_x - CW } else { r.max.x };
+                let mut room = ((end - x) / CW).max(0.0) as usize;
                 for (s, role) in line {
                     if room == 0 {
                         break;
@@ -997,12 +1010,48 @@ pub(super) fn ui(
                     room -= width(&s);
                     x = term.text(Pos2::new(x, r.min.y), &s, ink(*role));
                 }
+                if copy {
+                    let (label, c) = if just_copied(k) {
+                        ("✓ copied", p.success)
+                    } else {
+                        ("copy", p.accent)
+                    };
+                    term.text(
+                        Pos2::new(copy_x, r.min.y),
+                        &format!("{label:>8}"),
+                        Ink::new(c),
+                    );
+                }
             },
         );
+        let line_text =
+            |i: usize| -> String { lines[i].2.iter().map(|(s, _)| s.as_str()).collect() };
+        let copy_run = sel.and_then(|s| {
+            s.finish(ui, lines.len(), line_text, |row| {
+                row.map(|i| vec![("Copy run".to_owned(), lines[i].0)])
+                    .unwrap_or_default()
+            })
+        });
+        let on_copy = ctx.pointer_interact_pos().is_some_and(|p| p.x >= copy_x);
+        let mut toggle = None;
+        let mut copy = copy_run;
         if let Some(i) = out.clicked.or(out.activated)
             && let (k, true, _) = lines[i]
         {
+            if out.clicked.is_some() && on_copy {
+                copy = Some(k);
+            } else {
+                toggle = Some(k);
+            }
+        }
+        if let Some(k) = copy {
+            ctx.copy_text(runs[k].text());
+            let now = ctx.input(|i| i.time);
+            ctx.data_mut(|d| d.insert_temp(sel_id.with("copied"), (k, now)));
+        }
+        if let Some(k) = toggle {
             runs[k].open = !runs[k].open;
+            Select::clear(ui, sel_id);
         }
     }
 

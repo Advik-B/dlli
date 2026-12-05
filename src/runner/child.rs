@@ -27,19 +27,25 @@ use windows_sys::Win32::System::Memory::{
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 
 use super::thunk;
-use super::wire::{Abi, At, Export, Fetch, Fetched, Follow, Regs, Reply, Request, Slot, Stage};
+use super::wire::{
+    Abi, At, Export, Fetch, Fetched, Follow, Message, Regs, Reply, Request, Slot, Stage,
+};
 
 const PAGE: usize = 4096;
 
 /// The reply pipe, for the exception filter too.
 static PIPE: AtomicIsize = AtomicIsize::new(0);
 
-fn send(r: &Reply) {
+fn send(r: Reply) {
+    put(&Message::End(r));
+}
+
+fn put(m: &Message) {
     let h = PIPE.load(Ordering::SeqCst);
     if h == 0 {
         return;
     }
-    let Ok(mut line) = serde_json::to_string(r) else {
+    let Ok(mut line) = serde_json::to_string(m) else {
         return;
     };
     line.push('\n');
@@ -69,7 +75,7 @@ fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
 }
 
 fn fail(stage: Stage, code: u32, message: impl Into<String>) -> i32 {
-    send(&Reply::Failed {
+    send(Reply::Failed {
         stage,
         code,
         message: message.into(),
@@ -104,7 +110,7 @@ pub fn child_main() -> i32 {
     }
     PIPE.store(h as isize, Ordering::SeqCst);
     std::panic::set_hook(Box::new(|info| {
-        send(&Reply::Failed {
+        send(Reply::Failed {
             stage: Stage::Request,
             code: 0,
             message: format!("dlli's helper failed: {info}"),
@@ -141,9 +147,7 @@ pub fn child_main() -> i32 {
         let code = unsafe { GetLastError() };
         return fail(Stage::Load, code, super::error_text(code));
     }
-    send(&Reply::Loaded {
-        base: module as u64,
-    });
+    put(&Message::Loaded);
 
     // SAFETY: the module is loaded; the name is NUL-terminated or an ordinal.
     let f = match &req.export {
@@ -257,7 +261,7 @@ pub fn child_main() -> i32 {
         .iter()
         .map(|fl| follow(fl, ret, &blocks, None))
         .collect();
-    send(&Reply::Done {
+    send(Reply::Done {
         regs: Regs {
             ret: raw.ret,
             float: raw.float,
@@ -417,7 +421,7 @@ unsafe extern "system" fn crashed(info: *const EXCEPTION_POINTERS) -> i32 {
                     rec.ExceptionInformation[1] as u64,
                 )
             });
-        send(&Reply::Crashed {
+        send(Reply::Crashed {
             code,
             addr,
             module: module_of(addr),

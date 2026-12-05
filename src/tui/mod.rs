@@ -14,6 +14,7 @@ pub mod menubar;
 pub mod motion;
 pub mod palette;
 pub mod pick;
+pub mod select;
 pub mod statusbar;
 pub mod table;
 pub mod tabs;

@@ -18,6 +18,7 @@ use crate::pe::PeDoc;
 use crate::runner;
 use crate::session::{Event, Run, Script};
 use crate::tui::grid::{CH, CW, Ink, Term, truncate};
+use crate::tui::select::Select;
 use crate::tui::theme::pal;
 use crate::tui::widgets::{Level, button, spinner, tooltip};
 
@@ -528,6 +529,7 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
     let label_r = Rect::from_min_size(Pos2::new(x0, sep), Vec2::new(8.0 * CW, CH));
     term.fill(label_r, p.bg);
     term.text(Pos2::new(x0 + CW, sep), "output", Ink::new(p.fg_muted));
+    let sel_id = ui.scope_id().with("script-out-sel");
     if !s.out.is_empty() {
         let cr = Rect::from_min_size(
             Pos2::new(rect.max.x - 8.0 * CW, sep),
@@ -540,8 +542,40 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
             "clear",
             Ink::new(if resp.hovered() { p.error } else { p.fg_muted }),
         );
+        tooltip(&ctx, &resp, "forget the output");
         if resp.clicked() {
             s.out.clear();
+            Select::clear(ui, sel_id);
+        }
+        // Copies the whole output; drag over it to copy a part.
+        let now = ctx.input(|i| i.time);
+        let copied: Option<f64> = ctx.data(|d| d.get_temp(sel_id.with("copied")));
+        let just = copied.is_some_and(|t| now - t < 1.5);
+        let label = if just { "✓ copied" } else { "copy" };
+        let w = label.chars().count() as f32 + 2.0;
+        let cp = Rect::from_min_size(Pos2::new(cr.min.x - w * CW, sep), Vec2::new(w * CW, CH));
+        let resp = ui.interact(cp, ui.scope_id().with("script-copy"), Sense::click());
+        term.fill(cp, p.bg);
+        let c = if just {
+            p.success
+        } else if resp.hovered() {
+            p.accent
+        } else {
+            p.fg_muted
+        };
+        term.text(cp.min + Vec2::new(CW, 0.0), label, Ink::new(c));
+        tooltip(
+            &ctx,
+            &resp,
+            "copy all of the output; drag over lines to copy some",
+        );
+        if resp.clicked() {
+            let all: Vec<&str> = s.out.iter().map(|(_, t)| t.as_str()).collect();
+            ctx.copy_text(all.join(
+                "
+",
+            ));
+            ctx.data_mut(|d| d.insert_temp(sel_id.with("copied"), now));
         }
     }
     let out_r = Rect::from_min_max(Pos2::new(rect.min.x, split), rect.max);
@@ -554,15 +588,18 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
         );
     } else {
         let n = s.out.len();
+        let mut sel = None;
         egui::ScrollArea::vertical()
             .id_salt("script-out-scroll")
             .auto_shrink([false, false])
             .stick_to_bottom(true)
             .show_rows(&mut child, CH, n, |ui, range| {
                 let t = Term::new(ui.painter().clone());
+                let sel = sel.get_or_insert_with(|| Select::begin(ui.painter(), sel_id, out_r));
                 for i in range {
                     let (r, _) =
                         ui.allocate_exact_size(Vec2::new(out_r.width(), CH), Sense::hover());
+                    sel.row(i, r, r.min.x + CW);
                     let (kind, text) = &s.out[i];
                     let ink = match kind {
                         Out::Info => Ink::new(p.fg_muted),
@@ -576,6 +613,9 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
                     t.text(Pos2::new(r.min.x + CW, r.min.y), &truncate(text, cols), ink);
                 }
             });
+        if let Some(sel) = sel {
+            sel.finish::<()>(ui, n, |i| s.out[i].1.clone(), |_| Vec::new());
+        }
     }
 
     // --- what was asked for -------------------------------------------------------------
