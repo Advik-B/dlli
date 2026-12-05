@@ -45,10 +45,10 @@ fn main() {
         // The app icon, linked in as icon resource 1 (link.exe takes a
         // .res as it is, so no resource compiler is needed).
         println!("cargo:rerun-if-changed=assets/dlli.svg");
-        let (side, px) = svg_pixels(&fs::read_to_string("assets/dlli.svg").unwrap());
+        let icon = SvgIcon::parse(&fs::read_to_string("assets/dlli.svg").unwrap());
         let images: Vec<_> = ICON_SIZES
             .iter()
-            .map(|&s| (s, icon_dib(&resample(&px, side, s), s)))
+            .map(|&s| (s, icon_dib(&icon.at(s), s)))
             .collect();
         let res = out.join("dlli.res");
         fs::write(&res, icon_res(&images)).unwrap();
@@ -379,60 +379,74 @@ fn resolve<'a>(colors: &'a [serde_json::Value], t: &'a serde_json::Value, key: &
     }
 }
 
-/// `assets/dlli.svg` as premultiplied RGBA, row by row. It is pixel art and
-/// read as such: a square viewBox of one unit per pixel, and paths of
-/// 1 × 1 squares (`Mx yh1v1h-1z`), each path one flat fill, painted in order.
-fn svg_pixels(svg: &str) -> (usize, Vec<[f32; 4]>) {
-    fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
-        let at = tag.find(&format!(" {name}=\""))? + name.len() + 3;
-        tag[at..].split('"').next()
-    }
-    let root = &svg[svg.find("<svg").expect("dlli.svg: no <svg>")..];
-    let view: Vec<usize> = attr(root, "viewBox")
-        .expect("dlli.svg: no viewBox")
-        .split(' ')
-        .map(|v| v.parse().expect("dlli.svg: viewBox"))
-        .collect();
-    assert!(
-        view[..2] == [0, 0] && view[2] == view[3],
-        "dlli.svg: the viewBox must be a square from 0 0"
-    );
-    let side = view[2];
-    let mut px = vec![[0.0; 4]; side * side];
-    for tag in svg.split("<path").skip(1) {
-        let tag = &tag[..tag.find('>').unwrap()];
-        let hex = attr(tag, "fill").and_then(|f| f.strip_prefix('#'));
-        let rgb = u32::from_str_radix(hex.expect("dlli.svg: a fill must be #rrggbb"), 16).unwrap();
-        let a: f32 = attr(tag, "fill-opacity").map_or(1.0, |v| v.parse().unwrap());
-        let ch = |shift: u32| ((rgb >> shift) & 255) as f32 / 255.0 * a;
-        let src = [ch(16), ch(8), ch(0), a];
-        for sq in attr(tag, "d").expect("dlli.svg: a path without d").split_terminator('z') {
-            let (x, y) = sq
-                .strip_prefix('M')
-                .and_then(|s| s.strip_suffix("h1v1h-1"))
-                .and_then(|s| s.split_once(' '))
-                .unwrap_or_else(|| panic!("dlli.svg: not a 1 × 1 square: {sq}"));
-            let (x, y): (usize, usize) = (x.parse().unwrap(), y.parse().unwrap());
-            let p = &mut px[y * side + x];
-            *p = std::array::from_fn(|i| src[i] + p[i] * (1.0 - a));
-        }
-    }
-    (side, px)
+/// `assets/dlli.svg`, drawn by resvg. Text and embedded bitmaps aren't
+/// drawn (resvg is built without them, so the icon can't depend on the
+/// fonts of the machine building it): outline text before exporting.
+struct SvgIcon {
+    tree: resvg::usvg::Tree,
+    /// The side of the drawing's own grid, in viewBox units: 32 for pixel
+    /// art drawn one unit a pixel, often 24 or 512 for other icons.
+    grid: usize,
 }
 
-/// The icon at `s` × `s`. Larger than drawn, each pixel is copied whole, so
-/// edges stay crisp (the SVG asks for crispEdges); smaller, each pixel is
-/// the average of what it covers, so 1-pixel lines fade instead of vanishing.
-fn resample(px: &[[f32; 4]], side: usize, s: usize) -> Vec<[f32; 4]> {
+impl SvgIcon {
+    fn parse(svg: &str) -> Self {
+        let tree = resvg::usvg::Tree::from_str(svg, &Default::default())
+            .unwrap_or_else(|e| panic!("assets/dlli.svg: {e}"));
+        let size = tree.size();
+        let grid = view_box_side(svg).unwrap_or(size.width().max(size.height()));
+        Self {
+            tree,
+            grid: (grid.ceil() as usize).clamp(1, 2048),
+        }
+    }
+
+    /// The icon at `s` × `s`, premultiplied RGBA, row by row, centred if the
+    /// drawing isn't square. At its grid size or larger it is drawn straight
+    /// at `s`, so it keeps the edges the SVG asks for (crispEdges pixel art
+    /// stays crisp). Smaller, it is drawn at its grid size and each icon
+    /// pixel is the average of what it covers, so 1-unit lines fade rather
+    /// than vanish or land unevenly.
+    fn at(&self, s: usize) -> Vec<[f32; 4]> {
+        use resvg::tiny_skia::{Pixmap, Transform};
+        let n = s.max(self.grid);
+        let mut canvas = Pixmap::new(n as u32, n as u32).unwrap();
+        let (w, h) = (self.tree.size().width(), self.tree.size().height());
+        let k = n as f32 / w.max(h);
+        let at = Transform::from_row(k, 0.0, 0.0, k, (n as f32 - w * k) / 2.0, (n as f32 - h * k) / 2.0);
+        resvg::render(&self.tree, at, &mut canvas.as_mut());
+        let px: Vec<[f32; 4]> = canvas
+            .data()
+            .chunks(4)
+            .map(|p| [0, 1, 2, 3].map(|i| p[i] as f32 / 255.0))
+            .collect();
+        if n == s { px } else { shrink(&px, n, s) }
+    }
+}
+
+/// The viewBox's longer side, read off the root element (usvg folds the
+/// viewBox into a transform and doesn't give it back).
+fn view_box_side(svg: &str) -> Option<f32> {
+    let root = &svg[svg.find("<svg")?..];
+    let root = &root[..root.find('>')?];
+    let at = root.find("viewBox=")? + "viewBox=".len();
+    let quote = root[at..].chars().next()?;
+    let value = root[at + 1..].split(quote).next()?;
+    let v: Vec<f32> = value
+        .split([' ', ','])
+        .filter(|s| !s.is_empty())
+        .map(|s| s.parse().ok())
+        .collect::<Option<_>>()?;
+    (v.len() == 4 && v[2] > 0.0 && v[3] > 0.0).then(|| v[2].max(v[3]))
+}
+
+/// `px` (`side` × `side`) shrunk to `s` × `s`: each pixel the average of
+/// the area it covers.
+fn shrink(px: &[[f32; 4]], side: usize, s: usize) -> Vec<[f32; 4]> {
     let k = side as f32 / s as f32; // drawn pixels per icon pixel
     let mut out = Vec::with_capacity(s * s);
     for y in 0..s {
         for x in 0..s {
-            if s >= side {
-                let at = |v: usize| ((v as f32 + 0.5) * k) as usize;
-                out.push(px[at(y) * side + at(x)]);
-                continue;
-            }
             let (x0, y0) = (x as f32 * k, y as f32 * k);
             let (x1, y1) = (x0 + k, y0 + k);
             let mut sum = [0.0; 4];
