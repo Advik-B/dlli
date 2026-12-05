@@ -30,12 +30,14 @@ const HEADER: &str = "\
 #                 open live dialog previews in a process of their own, so
 #                 one that hangs or crashes can't take dlli down with it
 # floats_stay     floating panels stay on screen when dlli is minimised
+# call_timeout    seconds a called function may run before it is stopped
+#                 (0: no limit)
 # recent          files opened lately, newest first (up to 8)
 # [window]        where the window was: position and size in points
 # [layout.*]      the dock: panels in each region, the front tab (`active`,
 #                 counting from 0) and the size in cells (columns or rows).
 #                 Panels: structure dependencies overview headers sections
-#                 exports imports resources hex details strings log
+#                 exports imports resources hex call details strings log
 
 ";
 
@@ -62,6 +64,8 @@ pub struct Settings {
     pub isolate_previews: bool,
     /// Floating panels stay on screen when dlli's window is minimised.
     pub floats_stay: bool,
+    /// Seconds a called function may run; 0 for no limit.
+    pub call_timeout: u64,
     pub recent: Vec<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window: Option<Window>,
@@ -79,6 +83,7 @@ impl Default for Settings {
             help: true,
             isolate_previews: true,
             floats_stay: true,
+            call_timeout: 10,
             recent: Vec::new(),
             window: None,
             layout: default_layout(),
@@ -92,7 +97,7 @@ pub fn default_layout() -> Layout<PanelId> {
         left: Region::new(vec![Structure, Dependencies], 26),
         center: Region::new(
             vec![
-                Overview, Headers, Sections, Exports, Imports, Resources, Hex,
+                Overview, Headers, Sections, Exports, Imports, Resources, Hex, Call,
             ],
             0,
         ),

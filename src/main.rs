@@ -3,10 +3,13 @@
 
 mod app;
 mod config;
+mod ctype;
 mod dlglive;
 mod dlgrender;
 mod panels;
 mod pe;
+mod runner;
+mod sigs;
 mod tui;
 mod win;
 
@@ -14,11 +17,14 @@ use tui::grid::{CH, CW};
 
 fn main() -> eframe::Result {
     // A live dialog preview running apart from the app (see dlglive).
-    if std::env::args_os()
-        .nth(1)
-        .is_some_and(|a| a == dlglive::CHILD_FLAG)
-    {
+    let flag = std::env::args_os().nth(1);
+    if flag.as_ref().is_some_and(|a| a == dlglive::CHILD_FLAG) {
         std::process::exit(dlglive::child_main());
+    }
+    // A call into the open file's code, also apart from the app (see runner).
+    #[cfg(windows)]
+    if flag.as_ref().is_some_and(|a| a == runner::CHILD_FLAG) {
+        std::process::exit(runner::child_main());
     }
     let path = std::env::args_os().nth(1).map(std::path::PathBuf::from);
     // Portable: every setting lives in dlli.toml beside dlli.exe.

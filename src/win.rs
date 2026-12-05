@@ -73,8 +73,8 @@ mod imp {
                 &pref as *const _ as *const _,
                 std::mem::size_of_val(&pref) as u32,
             );
-            let old = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, wndproc as *const () as isize);
-            ORIGINAL.store(old, Ordering::SeqCst);
+            let old = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, wndproc as *const () as _);
+            ORIGINAL.store(old as isize, Ordering::SeqCst);
         }
     }
 
@@ -212,9 +212,9 @@ mod imp {
             None => {
                 let Some(h) = find_window(title) else { return };
                 unsafe {
-                    SetWindowLongPtrW(h, GWLP_HWNDPARENT, main as isize);
-                    let old = SetWindowLongPtrW(h, GWLP_WNDPROC, float_proc as *const () as isize);
-                    FLOAT_ORIGINAL.store(old, Ordering::SeqCst);
+                    SetWindowLongPtrW(h, GWLP_HWNDPARENT, main as _);
+                    let old = SetWindowLongPtrW(h, GWLP_WNDPROC, float_proc as *const () as _);
+                    FLOAT_ORIGINAL.store(old as isize, Ordering::SeqCst);
                     SetWindowPos(
                         h,
                         std::ptr::null_mut(),

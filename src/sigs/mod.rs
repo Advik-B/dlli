@@ -1,0 +1,302 @@
+//! Where an export's signature comes from. An export table has names and
+//! addresses only, so the types come from elsewhere, best first:
+//!
+//! - declarations you wrote: `decls/<file name>.h` and `decls/common.h`
+//!   beside dlli.exe, in C;
+//! - the module's PDB, when it is a private one with types;
+//! - Windows' own metadata (`Windows.Win32.winmd`), for system DLLs;
+//! - the export's mangled C++ name;
+//! - a guess: `intptr_t Name(void)`, or `@N` stack bytes on x86.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use crate::ctype::cparse::{self, Mode};
+use crate::ctype::{Conv, Param, Sig, Type, TypeDb};
+use crate::pe::{Export, PeDoc};
+
+mod mangled;
+pub mod pdb;
+pub mod winmd;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    Decl,
+    Pdb,
+    Winmd,
+    Mangled,
+    Guess,
+}
+
+impl Source {
+    pub fn label(self) -> &'static str {
+        match self {
+            Source::Decl => "decl",
+            Source::Pdb => "PDB",
+            Source::Winmd => "winmd",
+            Source::Mangled => "mangled",
+            Source::Guess => "guess",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Resolved {
+    pub sig: Sig,
+    pub db: Arc<TypeDb>,
+    pub source: Source,
+    /// Something to say about it: "PDB has no types", "unknown: edit".
+    pub note: Option<String>,
+}
+
+/// Every declaration source for one open file at one pointer size.
+pub struct Sources {
+    pub ptr: u32,
+    /// The prelude and your declarations.
+    pub db: Arc<TypeDb>,
+    /// Problems in your declarations: `kernel32.dll.h line 3: ...`.
+    pub errors: Vec<String>,
+    stamp: Vec<Option<SystemTime>>,
+    pdb: Option<pdb::Symbols>,
+    pub pdb_note: Option<String>,
+}
+
+/// `decls` beside dlli.exe.
+pub fn decls_dir() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|d| d.join("decls")))
+}
+
+/// `decls/<file name>.h`
+pub fn decl_path(doc: &PeDoc) -> Option<PathBuf> {
+    decls_dir().map(|d| d.join(format!("{}.h", doc.file_name)))
+}
+
+fn modified(p: &Path) -> Option<SystemTime> {
+    std::fs::metadata(p).and_then(|m| m.modified()).ok()
+}
+
+fn stamps(doc: &PeDoc) -> Vec<Option<SystemTime>> {
+    let dir = decls_dir();
+    vec![
+        dir.as_ref().and_then(|d| modified(&d.join("common.h"))),
+        decl_path(doc).as_deref().and_then(modified),
+    ]
+}
+
+impl Sources {
+    pub fn load(doc: &PeDoc, ptr: u32) -> Self {
+        let mut db = TypeDb::with_prelude(ptr);
+        let mut errors = Vec::new();
+        let files = [
+            decls_dir().map(|d| d.join("common.h")),
+            decl_path(doc),
+        ];
+        for f in files.iter().flatten() {
+            let Ok(text) = std::fs::read_to_string(f) else {
+                continue;
+            };
+            if let Err(es) = cparse::parse(&mut db, &text, Mode::C) {
+                let name = f.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
+                errors.extend(es.iter().map(|e| format!("{name} {e}")));
+            }
+        }
+        let (pdb, pdb_note) = match pdb::Symbols::open(doc) {
+            Ok(s) => (s, None),
+            Err(e) => (None, Some(e)),
+        };
+        Self {
+            ptr,
+            db: Arc::new(db),
+            errors,
+            stamp: stamps(doc),
+            pdb,
+            pdb_note,
+        }
+    }
+
+    /// Whether the declaration files changed since `load`.
+    pub fn stale(&self, doc: &PeDoc) -> bool {
+        self.stamp != stamps(doc)
+    }
+
+    pub fn resolve(&self, doc: &PeDoc, e: &Export) -> Resolved {
+        let raw = e.name.clone().unwrap_or_else(|| format!("#{}", e.ordinal));
+        let names = candidates(&raw, e.demangled.as_deref());
+        for n in &names {
+            if let Some(sig) = self.db.funcs.get(n) {
+                let mut sig = sig.clone();
+                sig.name = raw.clone();
+                return Resolved {
+                    sig,
+                    db: self.db.clone(),
+                    source: Source::Decl,
+                    note: None,
+                };
+            }
+        }
+        if let Some(p) = &self.pdb
+            && let Some(e_rva) = e.rva
+        {
+            let mut db = (*self.db).clone();
+            match p.function(&mut db, e_rva) {
+                Ok(Some(mut sig)) => {
+                    sig.name = raw.clone();
+                    return Resolved {
+                        sig,
+                        db: Arc::new(db),
+                        source: Source::Pdb,
+                        note: None,
+                    };
+                }
+                Ok(None) => {}
+                Err(_) => {}
+            }
+        }
+        if let Some(w) = winmd::global() {
+            let mut db = (*self.db).clone();
+            for n in &names {
+                if let Some(mut sig) = w.function(&mut db, &doc.file_name, n) {
+                    sig.name = raw.clone();
+                    return Resolved {
+                        sig,
+                        db: Arc::new(db),
+                        source: Source::Winmd,
+                        note: None,
+                    };
+                }
+            }
+        }
+        if let Some(name) = &e.name {
+            let mut db = (*self.db).clone();
+            if let Some((mut sig, note)) = mangled::signature(&mut db, name, e.demangled.as_deref()) {
+                sig.name = raw.clone();
+                return Resolved {
+                    sig,
+                    db: Arc::new(db),
+                    source: Source::Mangled,
+                    note,
+                };
+            }
+        }
+        Resolved {
+            sig: guess(&raw, self.ptr),
+            db: self.db.clone(),
+            source: Source::Guess,
+            note: Some(match &self.pdb_note {
+                Some(n) => format!("no declaration found ({n}): press e to write one"),
+                None => "no declaration found: press e to write one".into(),
+            }),
+        }
+    }
+}
+
+/// The names a declaration may go by: the export's own, without x86
+/// decoration (`_Foo@12`, `@Foo@8`, `_Foo`), and a C++ symbol's function name.
+pub fn candidates(raw: &str, demangled: Option<&str>) -> Vec<String> {
+    let mut out = vec![raw.to_owned()];
+    let mut push = |s: &str| {
+        if !s.is_empty() && !out.iter().any(|o| o == s) {
+            out.push(s.to_owned());
+        }
+    };
+    let undecorated = raw.trim_start_matches(['_', '@']);
+    let undecorated = match undecorated.rsplit_once('@') {
+        Some((n, bytes)) if !n.is_empty() && bytes.chars().all(|c| c.is_ascii_digit()) => n,
+        _ => undecorated,
+    };
+    if !raw.starts_with('?') {
+        push(undecorated);
+    }
+    if let Some(d) = demangled
+        && let Some(open) = d.find('(')
+    {
+        let head = &d[..open];
+        let qualified = head.rsplit(' ').next().unwrap_or(head);
+        push(qualified);
+        push(qualified.rsplit("::").next().unwrap_or(qualified));
+    }
+    out
+}
+
+/// What to call an export nobody declared: no arguments and a pointer-sized
+/// result, or on x86 as many DWORDs as `@N` says it pops.
+pub fn guess(raw: &str, ptr: u32) -> Sig {
+    let stack = raw
+        .rsplit_once('@')
+        .filter(|(n, _)| !n.is_empty() && !raw.starts_with('?'))
+        .and_then(|(_, b)| b.parse::<u32>().ok());
+    let (conv, params) = match stack {
+        Some(bytes) if ptr == 4 => (
+            if raw.starts_with('@') { Conv::Fastcall } else { Conv::Stdcall },
+            (0..bytes / 4)
+                .map(|i| Param {
+                    name: Some(format!("arg{}", i + 1)),
+                    ty: Type::alias("DWORD", Type::int(4, false)),
+                })
+                .collect(),
+        ),
+        _ => (Conv::Cdecl, Vec::new()),
+    };
+    Sig {
+        name: raw.to_owned(),
+        conv,
+        ret: Type::alias("intptr_t", Type::int(ptr as u8, true)),
+        params,
+        variadic: false,
+    }
+}
+
+/// A starting point for `decls/<file>.h`, with `sig` in it when it isn't yet.
+pub fn template(doc: &PeDoc, existing: Option<&str>, db: &TypeDb, sig: &Sig, undecorated: &str) -> String {
+    let mut text = existing.map(str::to_owned).unwrap_or_else(|| {
+        format!(
+            "/* Declarations for {}: prototypes, structs, typedefs, #defines, in C.\n   \
+             Windows types (DWORD, HANDLE, LPCWSTR, RECT, ...) are already known.\n   \
+             common.h in this folder is read for every file. */\n",
+            doc.file_name
+        )
+    });
+    let declared = text.contains(&format!("{undecorated}("));
+    if !declared {
+        let mut s = sig.clone();
+        s.name = undecorated.to_owned();
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push('\n');
+        text.push_str(&db.prototype(&s));
+        text.push_str(";\n");
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_a_declaration_may_have() {
+        assert_eq!(candidates("_Foo@12", None), vec!["_Foo@12", "Foo"]);
+        assert_eq!(candidates("@Bar@8", None), vec!["@Bar@8", "Bar"]);
+        assert_eq!(candidates("_baz", None), vec!["_baz", "baz"]);
+        assert_eq!(candidates("Plain", None), vec!["Plain"]);
+        assert_eq!(
+            candidates("?foo@ns@@YAHH@Z", Some("int __cdecl ns::foo(int)")),
+            vec!["?foo@ns@@YAHH@Z", "ns::foo", "foo"]
+        );
+    }
+
+    #[test]
+    fn guesses_from_decoration() {
+        let s = guess("_Thing@12", 4);
+        assert_eq!((s.conv, s.params.len()), (Conv::Stdcall, 3));
+        let s = guess("@Fast@8", 4);
+        assert_eq!((s.conv, s.params.len()), (Conv::Fastcall, 2));
+        let s = guess("Plain", 8);
+        assert!(s.params.is_empty());
+        assert_eq!(TypeDb::new(8).size_of(&s.ret), 8);
+    }
+}

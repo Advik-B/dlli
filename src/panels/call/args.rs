@@ -1,0 +1,453 @@
+//! The argument tree: rows for each parameter and what it contains, and
+//! the edits a row takes (typed text, or `[`/`]` to step through choices).
+//!
+//! A path names a value: its first step is the argument, then a field,
+//! union member or element; a pointer to a new object steps into it with 0.
+
+use std::collections::HashSet;
+
+use crate::ctype::encode::{Pointer, Value, default_ptr, default_value};
+use crate::ctype::format::{escape, float_text, int_text, parse_float, parse_int, ptr_text, unescape};
+use crate::ctype::{RecordKind, Type, TypeDb};
+
+/// Elements of an array shown as rows.
+const ROWS_MAX: usize = 256;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub path: Vec<usize>,
+    pub depth: usize,
+    pub name: String,
+    pub ty: String,
+    pub value: String,
+    /// None for a leaf, else whether it's open.
+    pub open: Option<bool>,
+    /// Enter edits it as text.
+    pub editable: bool,
+    /// `[`/`]` step through choices.
+    pub choices: bool,
+}
+
+/// The (type, value) of each argument.
+pub type Args = Vec<(Type, Value)>;
+
+fn compound(v: &Value) -> bool {
+    matches!(v, Value::Record(_) | Value::Union { .. } | Value::Array(_))
+}
+
+/// The steps below a value: (step, name, type).
+fn children(db: &TypeDb, ty: &Type, v: &Value) -> Vec<(usize, String, Type)> {
+    match (ty.bare(), v) {
+        (Type::Record(i), Value::Record(_)) => db.records[*i]
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(k, f)| {
+                let name = f.name.clone().unwrap_or_else(|| "(anonymous)".into());
+                (k, name, f.ty.clone())
+            })
+            .collect(),
+        (Type::Record(i), Value::Union { active, .. }) => db.records[*i]
+            .fields
+            .get(*active)
+            .map(|f| vec![(*active, f.name.clone().unwrap_or_else(|| "(anonymous)".into()), f.ty.clone())])
+            .unwrap_or_default(),
+        (Type::Array(e, _), Value::Array(vs)) => (0..vs.len().min(ROWS_MAX))
+            .map(|k| (k, format!("[{k}]"), (**e).clone()))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+pub fn rows(db: &TypeDb, names: &[String], args: &Args, open: &HashSet<Vec<usize>>) -> Vec<Row> {
+    let mut out = Vec::new();
+    for (i, (ty, v)) in args.iter().enumerate() {
+        walk(db, &names[i], ty, v, vec![i], 0, open, &mut out);
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn walk(
+    db: &TypeDb,
+    name: &str,
+    ty: &Type,
+    v: &Value,
+    path: Vec<usize>,
+    depth: usize,
+    open: &HashSet<Vec<usize>>,
+    out: &mut Vec<Row>,
+) {
+    // A pointer to a new struct opens onto the struct's fields.
+    let (inner_ty, inner_v, inner_path) = match (ty.bare(), v) {
+        (Type::Ptr(to), Value::Ptr(Pointer::To(b))) if compound(b) => {
+            let mut p = path.clone();
+            p.push(0);
+            ((**to).clone(), &**b, p)
+        }
+        _ => (ty.clone(), v, path.clone()),
+    };
+    let kids = children(db, &inner_ty, inner_v);
+    let is_open = open.contains(&path);
+    out.push(Row {
+        path: path.clone(),
+        depth,
+        name: name.to_owned(),
+        ty: db.spell(ty, ""),
+        value: text(db, ty, v),
+        open: (!kids.is_empty()).then_some(is_open),
+        editable: edit_text(db, ty, v).is_some(),
+        choices: has_choices(db, ty, v),
+    });
+    if is_open {
+        for (k, kname, kty) in kids {
+            let Some(kv) = child(inner_v, k) else { continue };
+            let mut p = inner_path.clone();
+            p.push(k);
+            walk(db, &kname, &kty, kv, p, depth + 1, open, out);
+        }
+    }
+}
+
+fn child(v: &Value, k: usize) -> Option<&Value> {
+    match v {
+        Value::Record(fs) | Value::Union { fields: fs, .. } | Value::Array(fs) => fs.get(k),
+        Value::Ptr(Pointer::To(b)) if k == 0 => Some(b),
+        _ => None,
+    }
+}
+
+fn child_mut(v: &mut Value, k: usize) -> Option<&mut Value> {
+    match v {
+        Value::Record(fs) | Value::Union { fields: fs, .. } | Value::Array(fs) => fs.get_mut(k),
+        Value::Ptr(Pointer::To(b)) if k == 0 => Some(b),
+        _ => None,
+    }
+}
+
+fn child_ty(db: &TypeDb, ty: &Type, k: usize) -> Option<Type> {
+    match ty.bare() {
+        Type::Record(i) => db.records[*i].fields.get(k).map(|f| f.ty.clone()),
+        Type::Array(e, _) => Some((**e).clone()),
+        Type::Ptr(to) if k == 0 => Some((**to).clone()),
+        _ => None,
+    }
+}
+
+/// The value at `path`, and its type.
+pub fn at<'a>(db: &TypeDb, args: &'a mut Args, path: &[usize]) -> Option<(Type, &'a mut Value)> {
+    let (first, rest) = path.split_first()?;
+    let (ty, v) = args.get_mut(*first)?;
+    let mut ty = ty.clone();
+    let mut v = v;
+    for &k in rest {
+        ty = child_ty(db, &ty, k)?;
+        v = child_mut(v, k)?;
+    }
+    Some((ty, v))
+}
+
+/// How a value reads in its row.
+pub fn text(db: &TypeDb, ty: &Type, v: &Value) -> String {
+    match v {
+        Value::Int(i) => int_text(*i, ty, db),
+        Value::Float(f) => float_text(*f),
+        Value::Text(s) => format!("\"{}\"", escape(s)),
+        Value::Record(_) => "{…}".into(),
+        Value::Array(vs) => format!("[{}]", vs.len()),
+        Value::Union { active, .. } => {
+            let member = db
+                .record(ty)
+                .and_then(|r| r.fields.get(*active))
+                .and_then(|f| f.name.clone())
+                .unwrap_or_else(|| format!("member {active}"));
+            format!("union: {member}")
+        }
+        Value::Ptr(p) => match p {
+            Pointer::Null => "NULL".into(),
+            Pointer::Addr(a) => ptr_text(*a, db.ptr),
+            Pointer::Str(s) => format!("\"{}\"", escape(s)),
+            Pointer::Buf(n) => format!("buffer of {n}, for the function to fill"),
+            Pointer::To(b) if compound(b) => {
+                let to = ty.pointee().map(|t| db.spell(t, "")).unwrap_or_default();
+                format!("→ new {to}")
+            }
+            Pointer::To(b) => {
+                let to = ty.pointee().cloned().unwrap_or(Type::Void);
+                format!("→ {}", text(db, &to, b))
+            }
+        },
+    }
+}
+
+/// The text a row's editor starts with, or None if it isn't edited as text.
+pub fn edit_text(db: &TypeDb, ty: &Type, v: &Value) -> Option<String> {
+    Some(match v {
+        Value::Int(i) => {
+            if matches!(ty.bare(), Type::Int { signed: false, .. }) && *i < 0 {
+                let size = db.size_of(ty);
+                format!("0x{:X}", crate::ctype::format::extend(*i as u64, size, false))
+            } else {
+                i.to_string()
+            }
+        }
+        Value::Float(f) => float_text(*f),
+        Value::Text(s) => escape(s),
+        Value::Ptr(Pointer::Str(s)) => escape(s),
+        Value::Ptr(Pointer::Buf(n)) => n.to_string(),
+        Value::Ptr(Pointer::Addr(a)) => format!("0x{a:X}"),
+        Value::Ptr(Pointer::To(b)) if !compound(b) => {
+            let to = ty.pointee()?;
+            return edit_text(db, to, b);
+        }
+        _ => return None,
+    })
+}
+
+/// Takes typed text into the value at `path`.
+pub fn apply(db: &TypeDb, args: &mut Args, path: &[usize], input: &str) -> Result<(), String> {
+    let (ty, v) = at(db, args, path).ok_or("that value is gone")?;
+    set(db, &ty, v, input)
+}
+
+fn set(db: &TypeDb, ty: &Type, v: &mut Value, input: &str) -> Result<(), String> {
+    match v {
+        Value::Int(i) => *i = parse_int(input, db)?,
+        Value::Float(f) => *f = parse_float(input)?,
+        Value::Text(s) => {
+            let t = unescape(input);
+            if let Type::Array(_, n) = ty.bare()
+                && t.chars().count() >= *n as usize
+            {
+                return Err(format!("too long: it holds {} characters and a NUL", n - 1));
+            }
+            *s = t;
+        }
+        Value::Ptr(Pointer::Str(s)) => *s = unescape(input),
+        Value::Ptr(Pointer::Buf(n)) => {
+            let c = parse_int(input, db)?;
+            if !(1..=1 << 24).contains(&c) {
+                return Err("a buffer holds 1 to 16777216 elements".into());
+            }
+            *n = c as u32;
+        }
+        Value::Ptr(Pointer::Addr(a)) => *a = parse_int(input, db)? as u64,
+        Value::Ptr(Pointer::To(b)) if !compound(b) => {
+            let to = ty.pointee().cloned().ok_or("not a pointer")?;
+            return set(db, &to, b, input);
+        }
+        _ => return Err("this isn't edited as text: [ and ] change it".into()),
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Null,
+    Addr,
+    To,
+    Str,
+    Buf,
+}
+
+fn kinds(db: &TypeDb, to: &Type) -> Vec<Kind> {
+    match to.bare() {
+        Type::Char8 | Type::Char16 => vec![Kind::Str, Kind::Buf, Kind::Null, Kind::Addr],
+        Type::Void => vec![Kind::Null, Kind::Buf, Kind::Addr],
+        Type::Fn(_) | Type::Opaque(_) => vec![Kind::Null, Kind::Addr],
+        _ if !db.complete(to) => vec![Kind::Null, Kind::Addr],
+        _ => vec![Kind::To, Kind::Buf, Kind::Null, Kind::Addr],
+    }
+}
+
+fn kind_of(p: &Pointer) -> Kind {
+    match p {
+        Pointer::Null => Kind::Null,
+        Pointer::Addr(_) => Kind::Addr,
+        Pointer::To(_) => Kind::To,
+        Pointer::Str(_) => Kind::Str,
+        Pointer::Buf(_) => Kind::Buf,
+    }
+}
+
+fn has_choices(db: &TypeDb, ty: &Type, v: &Value) -> bool {
+    match (ty.bare(), v) {
+        (Type::Ptr(to), Value::Ptr(_)) => kinds(db, to).len() > 1,
+        (Type::Record(_), Value::Union { fields, .. }) => fields.len() > 1,
+        (Type::Enum(i), _) => !db.enums[*i].consts.is_empty(),
+        (Type::Bool, _) => true,
+        _ => ty.is_alias("BOOL") || ty.is_alias("BOOLEAN"),
+    }
+}
+
+/// Steps the value at `path` to its next (`dir` 1) or previous (-1) choice:
+/// what a pointer passes, which union member is set, an enum constant, TRUE/FALSE.
+pub fn cycle(db: &TypeDb, args: &mut Args, path: &[usize], dir: i32) -> bool {
+    let Some((ty, v)) = at(db, args, path) else {
+        return false;
+    };
+    let step = |i: usize, n: usize| (i as i32 + dir).rem_euclid(n as i32) as usize;
+    match (ty.bare(), &mut *v) {
+        (Type::Ptr(to), Value::Ptr(p)) => {
+            let ks = kinds(db, to);
+            if ks.len() < 2 {
+                return false;
+            }
+            let i = ks.iter().position(|k| *k == kind_of(p)).unwrap_or(0);
+            *p = match ks[step(i, ks.len())] {
+                Kind::Null => Pointer::Null,
+                Kind::Addr => Pointer::Addr(0),
+                Kind::Str => Pointer::Str(String::new()),
+                Kind::Buf => Pointer::Buf(match to.bare() {
+                    Type::Void => 256,
+                    Type::Char8 | Type::Char16 => 260,
+                    _ => 1,
+                }),
+                Kind::To => match default_ptr(db, to, 0) {
+                    Pointer::To(b) => Pointer::To(b),
+                    _ => Pointer::To(Box::new(default_value(db, to))),
+                },
+            };
+            true
+        }
+        (Type::Record(_), Value::Union { active, fields }) if fields.len() > 1 => {
+            *active = step(*active, fields.len());
+            true
+        }
+        (Type::Enum(i), Value::Int(x)) => {
+            let consts = &db.enums[*i].consts;
+            if consts.is_empty() {
+                return false;
+            }
+            let cur = consts.iter().position(|(_, c)| c == x);
+            let next = match cur {
+                Some(c) => step(c, consts.len()),
+                None => 0,
+            };
+            *x = consts[next].1;
+            true
+        }
+        (_, Value::Int(x)) if has_choices(db, &ty, &Value::Int(*x)) => {
+            *x = (*x == 0) as i64;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Whether `v` has the shape of a `ty`: values kept from before your
+/// declarations changed are used again only if they still fit.
+pub fn fits(db: &TypeDb, ty: &Type, v: &Value) -> bool {
+    match (ty.bare(), v) {
+        (Type::Record(i), Value::Record(fs)) => {
+            let r = &db.records[*i];
+            r.kind == RecordKind::Struct
+                && r.fields.len() == fs.len()
+                && r.fields.iter().zip(fs).all(|(f, v)| fits(db, &f.ty, v))
+        }
+        (Type::Record(i), Value::Union { active, fields }) => {
+            let r = &db.records[*i];
+            r.kind == RecordKind::Union
+                && r.fields.len() == fields.len()
+                && *active < fields.len()
+                && r.fields.iter().zip(fields).all(|(f, v)| fits(db, &f.ty, v))
+        }
+        (Type::Array(e, n), Value::Array(vs)) => {
+            vs.len() == (*n).min(4096) as usize && vs.iter().all(|v| fits(db, e, v))
+        }
+        (Type::Array(e, _), Value::Text(_)) => matches!(e.bare(), Type::Char8 | Type::Char16),
+        (Type::Ptr(to), Value::Ptr(Pointer::To(b))) => fits(db, to, b),
+        (Type::Ptr(_), Value::Ptr(_)) => true,
+        (Type::Float | Type::Double, Value::Float(_)) => true,
+        (
+            Type::Int { .. } | Type::Bool | Type::Char8 | Type::Char16 | Type::Enum(_),
+            Value::Int(_),
+        ) => true,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ctype::cparse::{Mode, parse};
+
+    fn setup() -> (TypeDb, Args, Vec<String>) {
+        let mut db = TypeDb::with_prelude(8);
+        parse(
+            &mut db,
+            "enum mode { FAST = 1, SLOW = 2 };
+             BOOL WINAPI F(LPCWSTR name, LPSYSTEMTIME st, LPDWORD n, enum mode m, BOOL flag, PLARGE_INTEGER li);",
+            Mode::C,
+        )
+        .unwrap();
+        let sig = db.funcs["F"].clone();
+        let args: Args = sig
+            .params
+            .iter()
+            .map(|p| (p.ty.clone(), default_value(&db, &p.ty)))
+            .collect();
+        let names = sig.params.iter().map(|p| p.name.clone().unwrap()).collect();
+        (db, args, names)
+    }
+
+    #[test]
+    fn rows_open_into_structs() {
+        let (db, args, names) = setup();
+        let mut open = HashSet::new();
+        let r = rows(&db, &names, &args, &open);
+        assert_eq!(r.len(), 6);
+        assert_eq!(r[1].value, "→ new struct _SYSTEMTIME");
+        assert_eq!(r[1].open, Some(false));
+        assert_eq!(r[2].value, "→ 0");
+        open.insert(vec![1]);
+        let r = rows(&db, &names, &args, &open);
+        assert_eq!(r.len(), 14);
+        assert_eq!(r[2].name, "wYear");
+        assert_eq!(r[2].path, vec![1, 0, 0]);
+        assert_eq!(r[2].depth, 1);
+    }
+
+    #[test]
+    fn typed_text_lands_in_place() {
+        let (db, mut args, _) = setup();
+        apply(&db, &mut args, &[0], "hi\\n").unwrap();
+        assert_eq!(args[0].1, Value::Ptr(Pointer::Str("hi\n".into())));
+        apply(&db, &mut args, &[1, 0, 0], "2026").unwrap();
+        apply(&db, &mut args, &[2], "0x40").unwrap();
+        assert_eq!(args[2].1, Value::Ptr(Pointer::To(Box::new(Value::Int(64)))));
+        apply(&db, &mut args, &[3], "SLOW").unwrap();
+        assert_eq!(args[3].1, Value::Int(2));
+        let Value::Ptr(Pointer::To(st)) = &args[1].1 else { panic!() };
+        let Value::Record(f) = &**st else { panic!() };
+        assert_eq!(f[0], Value::Int(2026));
+        assert!(apply(&db, &mut args, &[1], "5").is_err());
+        assert!(apply(&db, &mut args, &[3], "nope").unwrap_err().contains("nope"));
+    }
+
+    #[test]
+    fn brackets_step_through_choices() {
+        let (db, mut args, _) = setup();
+        // LPCWSTR: string → buffer → NULL → address → string
+        assert!(cycle(&db, &mut args, &[0], 1));
+        assert_eq!(args[0].1, Value::Ptr(Pointer::Buf(260)));
+        cycle(&db, &mut args, &[0], 1);
+        assert_eq!(args[0].1, Value::Ptr(Pointer::Null));
+        cycle(&db, &mut args, &[0], -1);
+        assert_eq!(args[0].1, Value::Ptr(Pointer::Buf(260)));
+        // enum constants, BOOL
+        cycle(&db, &mut args, &[3], 1);
+        assert_eq!(args[3].1, Value::Int(1));
+        cycle(&db, &mut args, &[3], 1);
+        assert_eq!(args[3].1, Value::Int(2));
+        cycle(&db, &mut args, &[4], 1);
+        assert_eq!(args[4].1, Value::Int(1));
+        // LARGE_INTEGER is a union: QuadPart next
+        let li = vec![5, 0];
+        assert!(cycle(&db, &mut args, &li, 1));
+        let (_, v) = at(&db, &mut args, &li).unwrap();
+        assert!(matches!(v, Value::Union { active: 1, .. }));
+        // plain integers have no choices
+        assert!(!cycle(&db, &mut args, &[1, 0, 0], 1));
+    }
+}

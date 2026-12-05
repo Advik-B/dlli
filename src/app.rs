@@ -45,6 +45,8 @@ pub enum Cmd {
     FocusNext,
     Fullscreen,
     About,
+    RunExport,
+    CallTimeout(u64),
 }
 
 enum Loaded {
@@ -204,6 +206,13 @@ impl App {
         }
     }
 
+    /// A new file: fresh views, except the Call panel keeps its runs.
+    fn reset_views(&mut self) {
+        let call = std::mem::take(&mut self.views.call);
+        self.views = Views::default();
+        self.views.call = call;
+    }
+
     fn log(&mut self, level: Level, text: impl Into<String>) {
         self.log.push(LogLine {
             level,
@@ -275,7 +284,7 @@ impl App {
                 self.doc = Some(*doc);
                 self.deps = Some(cache);
                 self.generation += 1;
-                self.views = Views::default();
+                self.reset_views();
                 self.sel = Sel::None;
                 self.failed = false;
             }
@@ -386,6 +395,9 @@ impl App {
             Item::new("Go to offset…", Cmd::Goto)
                 .key("ctrl+g")
                 .enabled(has_doc),
+            Item::new("Run function…", Cmd::RunExport)
+                .key("r")
+                .enabled(matches!(self.sel, Sel::Export(_))),
             Item::new("Next panel", Cmd::FocusNext).key("f6"),
             Item::new("Commands…", Cmd::Palette).key("ctrl+k"),
         ];
@@ -462,7 +474,7 @@ impl App {
                 }
                 self.deps = None;
                 self.sel = Sel::None;
-                self.views = Views::default();
+                self.reset_views();
                 self.generation += 1;
             }
             Cmd::Quit => {
@@ -519,6 +531,13 @@ impl App {
                 ctx.send_viewport_cmd(ViewportCommand::Maximized(!max));
             }
             Cmd::About => self.about = true,
+            Cmd::RunExport => {
+                if let Sel::Export(i) = self.sel {
+                    self.views.call.target_export(i);
+                    self.show(PanelId::Call);
+                }
+            }
+            Cmd::CallTimeout(s) => self.s.call_timeout = s,
         }
     }
 
@@ -535,6 +554,10 @@ impl App {
         let Some(doc) = &self.doc else { return };
         match nav {
             Nav::Show(p) => self.show(p),
+            Nav::Call(i) => {
+                self.views.call.target_export(i);
+                self.show(PanelId::Call);
+            }
             Nav::Hex(off) => {
                 let off = off.min(doc.bytes.len().saturating_sub(1));
                 let rows = doc.bytes.len().div_ceil(16);
@@ -625,6 +648,7 @@ impl App {
                 Key::Num5,
                 Key::Num6,
                 Key::Num7,
+                Key::Num8,
             ];
             for (k, p) in digits.into_iter().zip(PanelId::ALL) {
                 if i.consume_key(Modifiers::ALT, k) {
@@ -643,11 +667,27 @@ impl App {
             b.push(("ctrl+o", "open"));
         }
         match self.focused {
-            PanelId::Exports | PanelId::Strings => b.extend([
+            PanelId::Exports => b.extend([
                 ("↑/k", "up"),
                 ("↓/j", "down"),
                 ("/", "filter"),
                 ("enter", "hex"),
+                ("r", "call"),
+            ]),
+            PanelId::Strings => b.extend([
+                ("↑/k", "up"),
+                ("↓/j", "down"),
+                ("/", "filter"),
+                ("enter", "hex"),
+            ]),
+            PanelId::Call => b.extend([
+                ("↑↓", "move"),
+                ("enter", "edit"),
+                ("[ ]", "choose"),
+                ("←/→", "fold"),
+                ("f5", "run"),
+                ("s", "stop"),
+                ("e", "declare"),
             ]),
             PanelId::Imports | PanelId::Structure | PanelId::Dependencies | PanelId::Resources => b
                 .extend([
@@ -755,7 +795,8 @@ impl App {
     /// File › Settings: every setting in one list. Enter, space or a click changes
     /// the row; ←/→ step the theme. Changes apply and save straight away.
     fn settings_dialog(&mut self, ctx: &Context) {
-        const ROWS: usize = 10;
+        const ROWS: usize = 12;
+        const TIMEOUTS: [u64; 6] = [5, 10, 30, 60, 300, 0];
         let Some(mut state) = self.settings.take() else {
             return;
         };
@@ -763,6 +804,15 @@ impl App {
         let s = self.s.clone();
         let path = self.config.path.clone();
         let error = self.config.error.clone();
+        // The build of dlli that calls into modules of the other bitness.
+        let other: u16 = if crate::runner::own_machine() == 0x8664 { 0x014c } else { 0x8664 };
+        let (other_helper, other_about) = match crate::runner::helper(other) {
+            Ok(p) => (
+                p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                if other == 0x014c { "calls 32-bit modules" } else { "calls 64-bit modules" },
+            ),
+            Err(_) => ("missing".to_owned(), "see build-helpers.ps1"),
+        };
         let theme_step = |t: Theme, d: i32| {
             let i = Theme::ALL.iter().position(|&x| x == t).unwrap_or(0) as i32;
             Theme::ALL[(i + d).rem_euclid(Theme::ALL.len() as i32) as usize]
@@ -773,7 +823,7 @@ impl App {
             egui::Id::unique("settings"),
             "Settings",
             70,
-            17,
+            19,
             |ui, r| {
                 let p = pal(ui.ctx());
                 let list_r = Rect::from_min_size(r.min, Vec2::new(r.width(), ROWS as f32 * CH));
@@ -829,11 +879,25 @@ impl App {
                             "when dlli is minimised",
                         ),
                         7 => (
+                            "Call time-out",
+                            if s.call_timeout == 0 {
+                                "‹ none ›".into()
+                            } else {
+                                format!("‹ {} s ›", s.call_timeout)
+                            },
+                            "a called function is stopped",
+                        ),
+                        8 => (
+                            "Other-bit helper",
+                            other_helper.clone(),
+                            other_about,
+                        ),
+                        9 => (
                             "Recent files",
                             format!("{} kept", s.recent.len()),
                             "enter clears them",
                         ),
-                        8 => ("Layout", "reset".into(), "enter puts panels back"),
+                        10 => ("Layout", "reset".into(), "enter puts panels back"),
                         _ => ("Settings file", config::FILE_NAME.into(), "enter shows it"),
                     };
                     t.text(Pos2::new(x0, y), label, Ink::new(fg));
@@ -844,7 +908,7 @@ impl App {
                 let row = state.selected;
                 let changed = lo.activated.or(lo.clicked).is_some() || (space && row != 0);
                 let step =
-                    if right || (row == 0 && (space || lo.activated.or(lo.clicked).is_some())) {
+                    if right || ((row == 0 || row == 7) && (space || lo.activated.or(lo.clicked).is_some())) {
                         1
                     } else if left {
                         -1
@@ -859,9 +923,14 @@ impl App {
                     4 if changed => run.push(Cmd::HelpLine),
                     5 if changed => run.push(Cmd::IsolatePreviews),
                     6 if changed => run.push(Cmd::FloatsStay),
-                    7 if changed => run.push(Cmd::ClearRecent),
-                    8 if changed => run.push(Cmd::ResetLayout),
-                    9 if changed => run.push(Cmd::ShowConfig),
+                    7 if step != 0 => {
+                        let i = TIMEOUTS.iter().position(|&t| t == s.call_timeout).unwrap_or(1) as i32;
+                        let n = TIMEOUTS.len() as i32;
+                        run.push(Cmd::CallTimeout(TIMEOUTS[(i + step).rem_euclid(n) as usize]));
+                    }
+                    9 if changed => run.push(Cmd::ClearRecent),
+                    10 if changed => run.push(Cmd::ResetLayout),
+                    11 if changed => run.push(Cmd::ShowConfig),
                     _ => {}
                 }
 
@@ -1019,6 +1088,11 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         let p = pal(&ctx);
         self.poll_loading(&ctx);
+        self.views.call.timeout = std::time::Duration::from_secs(self.s.call_timeout);
+        self.views.call.poll(&ctx);
+        for (level, text) in std::mem::take(&mut self.views.call.log) {
+            self.log(level, text);
+        }
         self.track_window(&ctx);
         // Saved about once a second when something changed, and on the way out.
         let closing = ctx.input(|i| i.viewport().close_requested());

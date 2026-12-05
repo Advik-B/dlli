@@ -681,7 +681,7 @@ pub fn run(req: Request, opened: impl FnOnce(Result<(), String>)) {
         if let Some(items) = menu {
             attach_menu(dlg, items, (*host).scale);
         }
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, host as isize);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, host as _);
         let square = DWMWCP_ROUND;
         DwmSetWindowAttribute(
             hwnd,

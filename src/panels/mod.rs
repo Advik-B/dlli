@@ -14,6 +14,7 @@ use crate::tui::list::ListState;
 use crate::tui::theme::pal;
 use crate::tui::widgets::{Level, skeleton};
 
+pub mod call;
 pub mod deps;
 pub mod details;
 pub mod exports;
@@ -40,13 +41,14 @@ pub enum PanelId {
     Imports,
     Resources,
     Hex,
+    Call,
     Details,
     Strings,
     Log,
 }
 
 impl PanelId {
-    pub const ALL: [PanelId; 12] = [
+    pub const ALL: [PanelId; 13] = [
         PanelId::Overview,
         PanelId::Headers,
         PanelId::Sections,
@@ -54,6 +56,7 @@ impl PanelId {
         PanelId::Imports,
         PanelId::Resources,
         PanelId::Hex,
+        PanelId::Call,
         PanelId::Structure,
         PanelId::Dependencies,
         PanelId::Details,
@@ -81,6 +84,7 @@ impl PanelId {
             PanelId::Imports => "alt+5",
             PanelId::Resources => "alt+6",
             PanelId::Hex => "alt+7",
+            PanelId::Call => "alt+8",
             _ => "",
         }
     }
@@ -98,6 +102,7 @@ impl Panel for PanelId {
             PanelId::Imports => "Imports",
             PanelId::Resources => "Resources",
             PanelId::Hex => "Hex",
+            PanelId::Call => "Call",
             PanelId::Details => "Details",
             PanelId::Strings => "Strings",
             PanelId::Log => "Log",
@@ -132,6 +137,8 @@ pub enum Nav {
     Hex(usize),
     /// Select something in its own panel and show that panel.
     Reveal(Sel),
+    /// Call this export (an index into the exports) in the Call panel.
+    Call(usize),
 }
 
 /// A list with a filter field on top.
@@ -208,6 +215,7 @@ pub struct Views {
     pub details_top: usize,
     /// The selection Details last showed, so a new one starts at the top.
     pub details_key: u64,
+    pub call: call::CallView,
 }
 
 pub struct LogLine {
@@ -259,6 +267,7 @@ pub fn ui(ui: &mut Ui, panel: PanelId, rect: Rect, cx: &mut Cx) -> BodyOut {
         PanelId::Imports => imports::ui(ui, rect, doc, cx),
         PanelId::Resources => resources::ui(ui, rect, doc, cx),
         PanelId::Hex => hex::ui(ui, rect, doc, cx),
+        PanelId::Call => call::ui(ui, rect, doc, cx),
         PanelId::Details => details::ui(ui, rect, doc, cx),
         PanelId::Strings => strings::ui(ui, rect, doc, cx),
         PanelId::Structure => structure::ui(ui, rect, doc, cx),
