@@ -11,7 +11,7 @@
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use egui::text::{CCursor, CCursorRange, LayoutJob};
 use egui::text_edit::TextEditState;
@@ -34,6 +34,8 @@ use crate::tui::tokens::Palette;
 
 /// Rows of completion shown at once.
 const ROWS: usize = 10;
+/// How long after the last edit the file is saved.
+const AUTOSAVE: Duration = Duration::from_secs(1);
 
 struct Popup {
     req: u64,
@@ -108,6 +110,11 @@ pub struct Editor {
     checked: f64,
     /// The file changed on disk while there were edits here.
     pub disk_changed: bool,
+    /// The file had `\r\n` line breaks.
+    crlf: bool,
+    /// When the text last changed and wasn't saved yet: autosave waits a
+    /// moment after the last edit.
+    edited: Option<Instant>,
     service: Box<dyn Service>,
     diags: Vec<Diag>,
     version: u64,
@@ -132,20 +139,24 @@ pub struct Editor {
     open_target: Option<Target>,
 }
 
-fn read(path: &Path) -> (String, Option<SystemTime>) {
+/// The file's text with `\n` line breaks, when it was last changed, and
+/// whether it had `\r\n` ones (saving writes those back).
+fn read(path: &Path) -> (String, Option<SystemTime>, bool) {
     let text = std::fs::read_to_string(path).unwrap_or_default();
+    let crlf = text.contains("\r\n");
     // Keep it simple for the TextEdit: one kind of line break.
     let text = text.replace("\r\n", "\n");
     (
         text,
         std::fs::metadata(path).and_then(|m| m.modified()).ok(),
+        crlf,
     )
 }
 
 impl Editor {
     /// Opens `path` (which may not exist yet) with `service` answering for it.
     pub fn open(path: &Path, mut service: Box<dyn Service>) -> Self {
-        let (text, stamp) = read(path);
+        let (text, stamp, crlf) = read(path);
         service.open(path, &text);
         Self {
             id: Id::unique(("editor", path)),
@@ -156,6 +167,8 @@ impl Editor {
             stamp,
             checked: 0.0,
             disk_changed: false,
+            crlf,
+            edited: None,
             service,
             diags: Vec::new(),
             version: 1,
@@ -178,7 +191,9 @@ impl Editor {
 
     /// Shows another file, keeping the service (and its server).
     pub fn retarget(&mut self, path: &Path) {
-        let (text, stamp) = read(path);
+        let (text, stamp, crlf) = read(path);
+        self.crlf = crlf;
+        self.edited = None;
         self.service.open(path, &text);
         self.id = Id::unique(("editor", path));
         self.path = path.to_path_buf();
@@ -227,8 +242,14 @@ impl Editor {
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::write(&self.path, &self.text)?;
+        if self.crlf {
+            std::fs::write(&self.path, self.text.replace('\n', "\r\n"))?;
+        } else {
+            std::fs::write(&self.path, &self.text)?;
+        }
         self.saved = self.text.clone();
+        self.edited = None;
+        self.problem = None;
         self.stamp = std::fs::metadata(&self.path)
             .and_then(|m| m.modified())
             .ok();
@@ -240,7 +261,9 @@ impl Editor {
 
     /// Takes the file as it is on disk, dropping edits here.
     pub fn reload(&mut self) {
-        let (text, stamp) = read(&self.path);
+        let (text, stamp, crlf) = read(&self.path);
+        self.crlf = crlf;
+        self.edited = None;
         self.saved = text.clone();
         self.stamp = stamp;
         self.disk_changed = false;
@@ -309,6 +332,44 @@ impl Editor {
     fn changed(&mut self) {
         self.version += 1;
         self.unsent.get_or_insert(0.0);
+        self.edited = Some(Instant::now());
+    }
+
+    /// Keeps the edits here over the file that changed on disk: the next
+    /// save writes them.
+    pub fn keep_mine(&mut self) {
+        self.stamp = std::fs::metadata(&self.path)
+            .and_then(|m| m.modified())
+            .ok();
+        self.disk_changed = false;
+        self.edited = Some(Instant::now());
+    }
+
+    /// Edits wait to be saved.
+    pub fn save_pending(&self) -> bool {
+        self.edited.is_some() && self.dirty()
+    }
+
+    /// Saves a moment after the last edit, unless the file changed on disk
+    /// meanwhile (then Reload or Keep mine decides). True when it saved.
+    fn autosave(&mut self) -> bool {
+        let due = self.edited.is_some_and(|t| t.elapsed() >= AUTOSAVE);
+        if !due || self.disk_changed {
+            return false;
+        }
+        if !self.dirty() {
+            self.edited = None;
+            return false;
+        }
+        match self.save() {
+            Ok(()) => true,
+            Err(e) => {
+                // Tried again after the next edit.
+                self.edited = None;
+                self.problem = Some(format!("can't save {}: {e}", self.path.display()));
+                false
+            }
+        }
     }
 
     /// Tells the service the text, if it doesn't have it yet.
@@ -354,10 +415,12 @@ impl Editor {
     /// Takes what the service has said. `show` does this too; call it
     /// every frame while the editor isn't shown, so answers don't pile up
     /// and the service can look after itself (restart its server).
-    pub fn poll(&mut self) {
+    /// True when it saved the file (a moment after the last edit).
+    pub fn poll(&mut self) -> bool {
         if let Some(t) = self.take_answers() {
             self.open_target = Some(t);
         }
+        self.autosave()
     }
 
     /// Answers from the service.
@@ -611,11 +674,15 @@ impl Editor {
         let ctx = ui.ctx().clone();
         let p = pal(&ctx);
         let now = ctx.input(|i| i.time);
-        self.poll();
+        let saved = self.poll();
         let mut out = EditorOut {
             open: self.open_target.take(),
+            saved,
             ..Default::default()
         };
+        if self.save_pending() {
+            ctx.request_repaint_after(AUTOSAVE);
+        }
 
         // The service hears of edits once typing pauses.
         if let Some(at) = &mut self.unsent {
@@ -776,7 +843,7 @@ impl Editor {
                         self.problem = None;
                     }
                     Err(e) => {
-                        self.problem = Some(format!("couldn't save {}: {e}", self.path.display()))
+                        self.problem = Some(format!("can't save {}: {e}", self.path.display()))
                     }
                 },
                 Act::Bar(mode) => {
@@ -1598,4 +1665,52 @@ fn sig_card(sig: &Signature, p: &Palette, cols: usize) -> Vec<card::Line> {
         out.extend(card::layout(&md, w, p));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::editor::c::CService;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("dlli-editor-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join(name)
+    }
+
+    fn editor(path: &Path) -> Editor {
+        Editor::open(path, Box::new(CService::new(8, None, Vec::new())))
+    }
+
+    #[test]
+    fn autosave_waits_then_keeps_crlf() {
+        let path = scratch("crlf.h");
+        std::fs::write(&path, "int a;\r\nint b;\r\n").unwrap();
+        let mut e = editor(&path);
+        assert_eq!(e.text(), "int a;\nint b;\n");
+        e.set_text("int a;\nint c;\n".into());
+        assert!(e.save_pending());
+        // Not yet: it waits for a pause.
+        assert!(!e.poll());
+        std::thread::sleep(AUTOSAVE + Duration::from_millis(50));
+        assert!(e.poll());
+        assert!(!e.save_pending());
+        assert_eq!(std::fs::read(&path).unwrap(), b"int a;\r\nint c;\r\n");
+    }
+
+    #[test]
+    fn disk_change_holds_autosave_until_keep_mine() {
+        let path = scratch("keep.h");
+        std::fs::write(&path, "int a;\n").unwrap();
+        let mut e = editor(&path);
+        e.set_text("int mine;\n".into());
+        e.disk_changed = true;
+        std::thread::sleep(AUTOSAVE + Duration::from_millis(50));
+        assert!(!e.poll(), "saved over a file that changed on disk");
+        e.keep_mine();
+        assert!(!e.disk_changed);
+        std::thread::sleep(AUTOSAVE + Duration::from_millis(50));
+        assert!(e.poll());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "int mine;\n");
+    }
 }

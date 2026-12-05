@@ -175,6 +175,23 @@ impl CallView {
     /// Saves what was edited, ends a script under way and lets the Lua
     /// language server go: the Call window closed, or dlli is quitting.
     /// The next window starts afresh.
+    /// Saves every editor with edits now (the tab or the file shown changed).
+    pub fn save_all(&mut self) {
+        let mut editors: Vec<&mut crate::editor::view::Editor> =
+            self.decl_editors.values_mut().collect();
+        if let Some(s) = &mut self.script {
+            editors.push(&mut s.editor);
+        }
+        for e in editors {
+            if e.dirty()
+                && !e.disk_changed
+                && let Err(err) = e.save()
+            {
+                e.problem = Some(format!("can't save {}: {err}", e.path().display()));
+            }
+        }
+    }
+
     pub fn shut(&mut self, why: &str) {
         let mut editors: Vec<&mut crate::editor::view::Editor> =
             self.decl_editors.values_mut().collect();
@@ -199,14 +216,28 @@ impl CallView {
     /// have said; called by the app every frame, whether the window is up
     /// or not.
     pub fn poll(&mut self, ctx: &Context, doc: Option<&PeDoc>) {
-        for e in self.decl_editors.values_mut() {
-            e.poll();
+        let mut saved = Vec::new();
+        for (path, e) in &mut self.decl_editors {
+            if e.poll() {
+                saved.push(path.clone());
+            }
+            if e.save_pending() {
+                ctx.request_repaint_after(Duration::from_millis(250));
+            }
+        }
+        if let Some(doc) = doc {
+            for path in saved {
+                decls::saved(self, doc, &path);
+            }
         }
         if let Some(s) = &mut self.script {
             if let (Some(doc), Some((_, src))) = (doc, &self.sources) {
                 s.follow(doc, &src.db);
             }
             s.editor.poll();
+            if s.editor.save_pending() {
+                ctx.request_repaint_after(Duration::from_millis(250));
+            }
             s.poll(self.script_timeout);
             // The timer by Run, the time-out and Stop's grace need frames.
             if s.is_running() {

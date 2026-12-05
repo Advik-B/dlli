@@ -20,7 +20,7 @@ use crate::session::{Event, Run, Script};
 use crate::tui::grid::{CH, CW, Ink, Term, truncate};
 use crate::tui::select::Select;
 use crate::tui::theme::pal;
-use crate::tui::widgets::{Level, button, spinner, tooltip};
+use crate::tui::widgets::{button, spinner, tooltip};
 
 /// How long a script has to notice Stop (native code can't), or its
 /// process to exit after the script ended, before the process is ended.
@@ -480,10 +480,37 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
         };
         x = term.text(Pos2::new(x, y), &note, ink);
     }
-    let mut status = s.editor.status();
-    if s.editor.dirty() {
-        status = Some("● unsaved".into());
+    // The file changed on disk under edits here: which one wins.
+    let (mut reload, mut keep) = (false, false);
+    if s.editor.disk_changed {
+        let w = term.text(
+            Pos2::new(x + 2.0 * CW, y),
+            "changed on disk ",
+            Ink::new(p.warning),
+        );
+        let r = button(ui, Pos2::new(w, y), "Reload", false);
+        let k = button(ui, r.rect.max + Vec2::new(CW, -CH), "Keep mine", false);
+        tooltip(
+            &ctx,
+            &r,
+            "take the file as it is on disk, dropping the edits here",
+        );
+        tooltip(
+            &ctx,
+            &k,
+            "keep the edits here; they are saved over the file",
+        );
+        (reload, keep) = (r.clicked(), k.clicked());
     }
+    let status = if s.editor.disk_changed {
+        None
+    } else if let Some(e) = &s.editor.problem {
+        Some(format!("error: {e}"))
+    } else if s.editor.save_pending() {
+        Some("● unsaved".into())
+    } else {
+        s.editor.status()
+    };
     if let Some(st) = status {
         let room = ((rect.max.x - x) / CW) as usize;
         if room > 14 {
@@ -505,12 +532,27 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
         "open the script in your editor (the `editor` setting in dlli.toml)",
     );
     if ext.clicked() {
-        let _ = s.editor.save();
+        // Saved first, so the other editor sees what's here.
+        let saved = if s.editor.dirty() {
+            s.editor
+                .save()
+                .map_err(|e| format!("can't save {}: {e}", s.editor.path().display()))
+        } else {
+            Ok(())
+        };
         let line = s.editor.text().lines().count() as u32;
-        if let Err(e) = crate::config::open_in_editor(&editor_cmd, s.editor.path(), line.max(1), 1)
-        {
-            s.say(Out::Error, &e);
+        let opened = saved.and_then(|()| {
+            crate::config::open_in_editor(&editor_cmd, s.editor.path(), line.max(1), 1)
+        });
+        if let Err(e) = opened {
+            s.say(Out::Error, &format!("error: {e}"));
         }
+    }
+    if reload {
+        s.editor.reload();
+    }
+    if keep {
+        s.editor.keep_mine();
     }
 
     // The editor above, the output below.
@@ -636,10 +678,6 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
     }
     if run {
         s.run(&ctx, doc, confirmed);
-    }
-    if eo.saved {
-        v.log
-            .push((Level::Info, format!("saved {}", s.editor.path().display())));
     }
 
     let mut hints: Hints = vec![("ctrl+enter", "run")];

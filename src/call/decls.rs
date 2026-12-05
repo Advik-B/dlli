@@ -14,7 +14,7 @@ use crate::runner;
 use crate::sigs;
 use crate::tui::grid::{CH, CW, Ink, Term, truncate};
 use crate::tui::theme::pal;
-use crate::tui::widgets::{Level, button, tooltip};
+use crate::tui::widgets::{button, tooltip};
 
 /// The C service for `path`: a module's file sees `common.h` first, and is
 /// offered the module's exports.
@@ -48,6 +48,28 @@ fn service(
             .collect()
     };
     CService::new(ptr, with, exports)
+}
+
+/// `path` was saved: the form and scripts read the declarations again now,
+/// not at the next second's check, and after common.h the services of the
+/// module's files hear the new one (they read it first).
+pub(super) fn saved(v: &mut CallView, doc: &PeDoc, path: &Path) {
+    v.checked = None;
+    let common = sigs::decls_dir().map(|d| d.join("common.h"));
+    if common.as_deref() == Some(path) {
+        let paths: Vec<PathBuf> = v
+            .decl_editors
+            .keys()
+            .filter(|k| k.as_path() != path)
+            .cloned()
+            .collect();
+        for k in paths {
+            let s = service(doc, &k, &v.decl_editors);
+            if let Some(e) = v.decl_editors.get_mut(&k) {
+                e.set_service(Box::new(s));
+            }
+        }
+    }
 }
 
 /// The file shown: the module's own, or common.h.
@@ -118,7 +140,8 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
         if k == 1 {
             tooltip(&ctx, &resp, "read before every file's own declarations");
         }
-        if resp.clicked() {
+        if resp.clicked() && v.decls_common != (k == 1) {
+            v.save_all();
             v.decls_common = k == 1;
         }
         x = r.max.x + CW;
@@ -144,12 +167,9 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
         let k = button(ui, r.rect.max + Vec2::new(CW, -CH), "Keep mine", false);
         reload = r.clicked();
         keep = k.clicked();
-    } else if ed.dirty() {
-        term.text(
-            Pos2::new(x + CW, y),
-            "● unsaved — ctrl+s saves and rereads",
-            Ink::new(p.warning),
-        );
+    } else if ed.save_pending() {
+        // Autosave writes it in a moment.
+        term.text(Pos2::new(x + CW, y), "● unsaved", Ink::new(p.fg_muted));
     }
     let ext = button(ui, Pos2::new(rect.max.x - 10.0 * CW, y), "open ↗", false);
     tooltip(
@@ -182,7 +202,7 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
         ed.reload();
     }
     if keep {
-        ed.disk_changed = false;
+        ed.keep_mine();
     }
     let mut problem = problem.or_else(|| ed.problem.clone());
 
@@ -206,30 +226,9 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
         }
     }
     if out.saved {
-        // Reread now, not at the next second's check.
-        v.checked = None;
         let path = shown_path(v, doc);
-        v.log.push((
-            Level::Info,
-            format!(
-                "saved {}",
-                path.map(|p| p.display().to_string()).unwrap_or_default()
-            ),
-        ));
-        // A module's file reads common.h first: its service hears the new one.
-        if v.decls_common {
-            let paths: Vec<PathBuf> = v
-                .decl_editors
-                .keys()
-                .filter(|k| Some(*k) != shown_path(v, doc).as_ref())
-                .cloned()
-                .collect();
-            for k in paths {
-                let s = service(doc, &k, &v.decl_editors);
-                if let Some(e) = v.decl_editors.get_mut(&k) {
-                    e.set_service(Box::new(s));
-                }
-            }
+        if let Some(path) = path {
+            saved(v, doc, &path);
         }
     }
     if let Some(e) = problem {

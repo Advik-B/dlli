@@ -96,6 +96,9 @@ pub fn show(
                 .into_iter()
                 .position(|k| i.consume_key(Modifiers::COMMAND, k))
         });
+        // Before the editors see it: TextEdit takes ctrl+w for "delete a word".
+        let close_key = ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::W));
+        let was = v.tab;
         if let Some(k) = picked {
             v.tab = k;
         }
@@ -106,6 +109,9 @@ pub fn show(
             &["Form", "Declarations", "Script"],
             &mut v.tab,
         );
+        if v.tab != was {
+            v.save_all();
+        }
         let body = Rect::from_min_max(
             Pos2::new(screen.min.x, tabs_r.max.y + CH),
             Pos2::new(screen.max.x, hint_r.min.y),
@@ -137,9 +143,7 @@ pub fn show(
             x = term.text(Pos2::new(x + CW, hint_r.min.y), d, Ink::new(p.fg_muted));
         }
 
-        let close = ctx.input_mut(|i| {
-            i.viewport().close_requested() || i.consume_key(Modifiers::COMMAND, Key::W)
-        });
+        let close = close_key || ctx.input(|i| i.viewport().close_requested());
         crate::app::track(&ctx, place);
         if close {
             // A script dies with its window, as one run from a terminal would.
