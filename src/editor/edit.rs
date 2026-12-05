@@ -370,23 +370,69 @@ pub fn matching_bracket(text: &str, at: usize) -> Option<(usize, usize)> {
     at.checked_sub(1).and_then(try_at).or_else(|| try_at(at))
 }
 
-/// Every place `query` occurs, ignoring ASCII case, as char ranges.
-pub fn find_all(text: &str, query: &str) -> Vec<Range<usize>> {
+/// How Find matches.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FindOpts {
+    /// Case counts (Aa).
+    pub case: bool,
+    /// Only whole words (W).
+    pub word: bool,
+}
+
+/// A char as Find compares it: lowercased when case doesn't count, where
+/// that gives one char (so places in the text stay where they are).
+fn fold(c: char, opts: FindOpts) -> char {
+    if opts.case {
+        return c;
+    }
+    let mut l = c.to_lowercase();
+    match (l.next(), l.next()) {
+        (Some(one), None) => one,
+        _ => c,
+    }
+}
+
+/// Every place `query` occurs, as char ranges.
+pub fn find_all(text: &str, query: &str, opts: FindOpts) -> Vec<Range<usize>> {
     if query.is_empty() {
         return Vec::new();
     }
-    let hay = text.to_ascii_lowercase();
-    let q = query.to_ascii_lowercase();
-    let qn = q.chars().count();
+    let hay: Vec<char> = text.chars().map(|c| fold(c, opts)).collect();
+    let q: Vec<char> = query.chars().map(|c| fold(c, opts)).collect();
+    let ident = super::text::is_ident;
     let mut out = Vec::new();
-    let mut chars_before = 0;
-    let mut last_b = 0;
-    for (b, _) in hay.match_indices(&q) {
-        chars_before += hay[last_b..b].chars().count();
-        last_b = b;
-        out.push(chars_before..chars_before + qn);
+    let mut i = 0;
+    while i + q.len() <= hay.len() {
+        if hay[i..i + q.len()] == q[..] {
+            let end = i + q.len();
+            let whole = !opts.word
+                || (i.checked_sub(1).is_none_or(|b| !ident(hay[b]))
+                    && hay.get(end).is_none_or(|&c| !ident(c)));
+            if whole {
+                out.push(i..end);
+                i = end;
+                continue;
+            }
+        }
+        i += 1;
     }
     out
+}
+
+/// Backspace at `at` with nothing selected, between a pair typing made
+/// (`(|)`, `"|"`): takes both.
+pub fn unpair(text: &str, at: usize) -> Option<Change> {
+    let c = chars(text);
+    let (open, close) = (*c.get(at.checked_sub(1)?)?, *c.get(at)?);
+    matches!(
+        (open, close),
+        ('(', ')') | ('[', ']') | ('{', '}') | ('"', '"') | ('\x27', '\x27')
+    )
+    .then(|| Change {
+        range: at - 1..at + 1,
+        text: String::new(),
+        select: at - 1..at - 1,
+    })
 }
 
 #[cfg(test)]
@@ -458,6 +504,24 @@ mod tests {
         assert_eq!(typed("x", 0..0, '('), None, "nothing pulled inside");
         assert_eq!(matching_bracket("f(a[1])", 7), Some((6, 1)));
         assert_eq!(matching_bracket("f(a[1])", 1), Some((1, 6)));
-        assert_eq!(find_all("Ab ab AB", "ab"), vec![0..2, 3..5, 6..8]);
+        let any = FindOpts::default();
+        assert_eq!(find_all("Ab ab AB", "ab", any), vec![0..2, 3..5, 6..8]);
+        let case = FindOpts {
+            case: true,
+            word: false,
+        };
+        assert_eq!(find_all("Ab ab AB", "ab", case), vec![3..5]);
+        let word = FindOpts {
+            case: false,
+            word: true,
+        };
+        assert_eq!(
+            find_all("ab abc ab_x xab ab", "ab", word),
+            vec![0..2, 16..18]
+        );
+        // Beyond ASCII, and places stay in chars.
+        assert_eq!(find_all("Ünïcode ünï", "ÜNÏ", any), vec![0..3, 8..11]);
+        assert_eq!(unpair("f()", 2).map(|c| c.range), Some(1..3));
+        assert_eq!(unpair("f(x)", 2), None);
     }
 }

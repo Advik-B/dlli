@@ -68,6 +68,12 @@ struct Bar {
     mode: BarMode,
     query: String,
     with: String,
+    opts: edit::FindOpts,
+    /// The match Find is on. The editor can't hold it as its selection while
+    /// the bar has the keys: egui shrinks an unfocused selection to a caret.
+    current: Option<Range<usize>>,
+    /// Go to line couldn't: why.
+    error: Option<String>,
     /// Focus goes to a field the frame after it opens.
     focus: Option<bool>,
 }
@@ -97,6 +103,8 @@ enum Act {
     Signature,
     /// To the next problem (true) or the one before.
     Problem(bool),
+    /// Backspace between a pair: both go.
+    Unpair,
     Save,
     Comment,
     Definition,
@@ -136,6 +144,11 @@ pub struct Editor {
     mark: Option<(u32, String)>,
     /// Select this and bring it into view next frame.
     jump: Option<Range<usize>>,
+    /// The jump leaves the keys where they are (Find shows a match as it's typed).
+    jump_quiet: bool,
+    /// An edit made here moved the cursor: keep it in view, scrolling no more
+    /// than that takes.
+    follow: Option<usize>,
     matcher: Matcher,
     /// The TextEdit had the keys last frame.
     had_focus: bool,
@@ -188,6 +201,8 @@ impl Editor {
             bar: None,
             mark: None,
             jump: None,
+            jump_quiet: false,
+            follow: None,
             matcher: Matcher::new(Config::DEFAULT),
             had_focus: false,
             problem: None,
@@ -500,6 +515,9 @@ impl Editor {
     }
 
     fn set_cursor(&self, ctx: &Context, sel: Range<usize>) {
+        // After a reload or a replace the text may be shorter than it was.
+        let n = self.text.chars().count();
+        let sel = sel.start.min(n)..sel.end.min(n);
         let mut st = TextEditState::load(ctx, self.id).unwrap_or_default();
         st.cursor.set_char_range(Some(CCursorRange::two(
             CCursor::new(sel.start),
@@ -511,6 +529,7 @@ impl Editor {
     fn apply(&mut self, ctx: &Context, c: &Change) {
         edit::apply(&mut self.text, c);
         self.set_cursor(ctx, c.select.clone());
+        self.follow = Some(c.select.end);
         self.changed();
     }
 
@@ -733,6 +752,11 @@ impl Editor {
     /// something here.
     fn keys(&self, ui: &Ui, focused: bool, bar_focused: bool) -> Vec<Act> {
         let popup = self.popup.as_ref().is_some_and(|p| !p.shown.is_empty());
+        let pair = self
+            .cursor(ui.ctx())
+            .filter(|r| r.is_empty())
+            .and_then(|r| edit::unpair(&self.text, r.start))
+            .is_some();
         let mut acts = Vec::new();
         ui.input_mut(|i| {
             i.events.retain(|e| {
@@ -756,6 +780,7 @@ impl Editor {
                             Key::Slash if ctrl => Some(Act::Comment),
                             Key::F12 => Some(Act::Definition),
                             Key::F8 => Some(Act::Problem(!m.shift)),
+                            Key::Backspace if pair && m.is_none() => Some(Act::Unpair),
                             Key::ArrowUp if popup && m.is_none() => Some(Act::Up),
                             Key::ArrowDown if popup && m.is_none() => Some(Act::Down),
                             Key::PageUp if popup => Some(Act::PageUp),
@@ -840,38 +865,165 @@ impl Editor {
         let mut bar_focused = false;
         let mut bar_act: Option<(bool, bool, bool)> = None; // (submitted, shift, alt)
         let cur = self.cursor(&ctx).unwrap_or(0..0);
+        // The match to show while the query is typed: the first at or after the cursor.
+        let mut peek: Option<Range<usize>> = None;
         if let Some(bar) = &mut self.bar {
             let row = Rect::from_min_size(rect.min, Vec2::new(rect.width(), CH));
             area.min.y += CH + 2.0;
             let term = Term::new(ui.painter_at(row));
             term.fill(row, p.bg_raised);
-            let half = (row.width() / 2.0).floor();
             let q_id = self.id.with("find");
             let w_id = self.id.with("with");
+            let finding = bar.mode != BarMode::Line;
+            let opts_before = bar.opts;
+            let hits = if finding {
+                edit::find_all(&self.text, &bar.query, bar.opts)
+            } else {
+                Vec::new()
+            };
+            // Right to left: ×, ↓ ↑, the count, W Aa, then all and replace.
+            let mut x = row.max.x;
+            let chip =
+                |x: &mut f32, label: &str, on: Option<bool>, tip: &str, salt: &str| -> bool {
+                    let w = (width(label) + 2) as f32 * CW;
+                    *x -= w;
+                    let r = Rect::from_min_size(Pos2::new(*x, row.min.y), Vec2::new(w, CH));
+                    let resp = ui.interact(r, self.id.with(("bar", salt)), Sense::click());
+                    let lit = on == Some(true);
+                    if lit {
+                        term.fill(r, p.bg_control);
+                    }
+                    let c = if resp.hovered() {
+                        p.accent
+                    } else if lit || on.is_none() {
+                        p.fg
+                    } else {
+                        p.fg_faint
+                    };
+                    term.text(Pos2::new(r.min.x + CW, r.min.y), label, Ink::new(c));
+                    if resp.hovered() {
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    crate::tui::widgets::tooltip(&ctx, &resp, tip);
+                    resp.clicked()
+                };
+            if chip(&mut x, "×", None, "close (esc)", "close") {
+                bar_act = Some((false, false, false));
+            }
+            if finding {
+                if chip(&mut x, "↓", None, "next match (enter)", "next") {
+                    bar_act = Some((true, false, false));
+                }
+                if chip(&mut x, "↑", None, "previous match (shift+enter)", "prev") {
+                    bar_act = Some((true, true, false));
+                }
+                let k = hits
+                    .iter()
+                    .position(|h| Some(h) == bar.current.as_ref())
+                    .map(|k| k + 1)
+                    .unwrap_or(0);
+                let note = if bar.query.is_empty() {
+                    String::new()
+                } else if hits.is_empty() {
+                    "no matches".into()
+                } else {
+                    format!("{k}/{}", hits.len())
+                };
+                x -= (width(&note) + 1) as f32 * CW;
+                term.text(
+                    Pos2::new(x, row.min.y),
+                    &note,
+                    Ink::new(if hits.is_empty() && !bar.query.is_empty() {
+                        p.error
+                    } else {
+                        p.fg_muted
+                    }),
+                );
+                if chip(
+                    &mut x,
+                    "W",
+                    Some(bar.opts.word),
+                    "whole words only (alt+w)",
+                    "word",
+                ) {
+                    bar.opts.word = !bar.opts.word;
+                }
+                if chip(
+                    &mut x,
+                    "Aa",
+                    Some(bar.opts.case),
+                    "match case (alt+c)",
+                    "case",
+                ) {
+                    bar.opts.case = !bar.opts.case;
+                }
+                if bar.mode == BarMode::Replace {
+                    if chip(
+                        &mut x,
+                        "all",
+                        None,
+                        "replace every match (alt+enter)",
+                        "all",
+                    ) {
+                        bar_act = Some((true, false, true));
+                    }
+                    if chip(
+                        &mut x,
+                        "replace",
+                        None,
+                        "replace this match and go to the next (enter)",
+                        "one",
+                    ) {
+                        bar_act = Some((true, false, false));
+                    }
+                }
+            } else if let Some(e) = &bar.error {
+                x -= (width(e) + 1) as f32 * CW;
+                term.text(Pos2::new(x, row.min.y), e, Ink::new(p.error));
+            }
+            let end = x - CW;
             let (prompt, place) = match bar.mode {
                 BarMode::Line => (" line ", "number"),
                 _ => (" find ", "text"),
             };
-            let q_rect = Rect::from_min_size(
+            let half = ((end - row.min.x) / 2.0).floor();
+            let q_rect = Rect::from_min_max(
                 row.min,
-                Vec2::new(
+                Pos2::new(
                     if bar.mode == BarMode::Replace {
-                        half
+                        row.min.x + half
                     } else {
-                        row.width() - 14.0 * CW
+                        end
                     },
-                    CH,
+                    row.max.y,
                 ),
             );
+            // alt+c and alt+w flip the toggles while the bar has the keys. They go
+            // before the fields see the keys, or the letter would be typed too.
+            if finding && ui.memory(|m| m.has_focus(q_id) || m.has_focus(w_id)) {
+                let (c, w) = ui.input_mut(|i| {
+                    let c = i.consume_key(egui::Modifiers::ALT, Key::C);
+                    let w = i.consume_key(egui::Modifiers::ALT, Key::W);
+                    if c || w {
+                        i.events.retain(|e| !matches!(e, egui::Event::Text(t) if t.eq_ignore_ascii_case("c") || t.eq_ignore_ascii_case("w")));
+                    }
+                    (c, w)
+                });
+                bar.opts.case ^= c;
+                bar.opts.word ^= w;
+            }
             let focus_q = bar.focus == Some(false);
             let q = input(ui, q_rect, q_id, &mut bar.query, place, prompt, focus_q);
             let mut submitted = q.submitted;
             let cancelled = q.cancelled;
             bar_focused |= q.response.has_focus();
+            if q.changed {
+                bar.error = None;
+            }
             if bar.mode == BarMode::Replace {
                 let w_rect = Rect::from_min_max(
                     Pos2::new(row.min.x + half, row.min.y),
-                    Pos2::new(row.max.x - 14.0 * CW, row.max.y),
+                    Pos2::new(end, row.max.y),
                 );
                 let w = input(
                     ui,
@@ -891,38 +1043,49 @@ impl Editor {
                 }
             }
             bar.focus = None;
-            if bar.mode != BarMode::Line {
-                let hits = edit::find_all(&self.text, &bar.query);
-                let k = hits
+            // Typing in Find goes to the first match from where the cursor was.
+            if finding && (q.changed || bar.opts != opts_before) {
+                let hits = edit::find_all(&self.text, &bar.query, bar.opts);
+                peek = hits
                     .iter()
-                    .position(|h| *h == cur)
-                    .map(|k| k + 1)
-                    .unwrap_or(0);
-                let note = if bar.query.is_empty() {
-                    String::new()
-                } else {
-                    format!("{k}/{} ", hits.len())
-                };
-                term.text_right(
-                    Pos2::new(row.max.x, row.min.y),
-                    &note,
-                    Ink::new(if hits.is_empty() && !bar.query.is_empty() {
-                        p.error
-                    } else {
-                        p.fg_muted
-                    }),
-                );
+                    .find(|h| h.start >= bar.current.as_ref().unwrap_or(&cur).start)
+                    .or(hits.first())
+                    .cloned();
+                bar.current = peek.clone();
             }
             if cancelled {
                 bar_act = Some((false, false, false));
             } else if submitted {
                 let (shift, alt) = ui.input(|i| (i.modifiers.shift, i.modifiers.alt));
+                // The bar used this Enter: the editor, which may get the keys later
+                // this frame, mustn't type it too.
+                ui.input_mut(|i| {
+                    i.events.retain(|e| {
+                        !matches!(
+                            e,
+                            egui::Event::Key {
+                                key: Key::Enter,
+                                ..
+                            }
+                        )
+                    })
+                });
                 bar_act = Some((true, shift, alt));
             }
         }
+        if let Some(h) = peek {
+            self.set_cursor(&ctx, h.clone());
+            self.jump = Some(h);
+            self.jump_quiet = true;
+            // The count and the lit match read the cursor: show them again.
+            ctx.request_repaint();
+        }
         match bar_act {
             Some((false, ..)) => {
-                self.bar = None;
+                // The editor picks up where Find was.
+                if let Some(h) = self.bar.take().and_then(|b| b.current) {
+                    self.set_cursor(&ctx, h);
+                }
                 self.focus(&ctx);
             }
             Some((true, back, all)) => self.bar_submit(&ctx, back, all),
@@ -972,9 +1135,13 @@ impl Editor {
                         mode,
                         query: String::new(),
                         with: String::new(),
+                        opts: edit::FindOpts::default(),
+                        current: None,
+                        error: None,
                         focus: None,
                     });
                     bar.mode = mode;
+                    bar.error = None;
                     if let Some(s) = pick
                         && mode != BarMode::Line
                     {
@@ -992,6 +1159,11 @@ impl Editor {
                     self.open_popup(start, at);
                 }
                 Act::Signature => self.ask_signature(sel.end),
+                Act::Unpair => {
+                    if let Some(c) = edit::unpair(&self.text, sel.start) {
+                        self.apply(&ctx, &c);
+                    }
+                }
                 Act::Problem(forward) => {
                     let at = self.pos_of(sel.end);
                     self.next_problem(at, forward);
@@ -1071,9 +1243,13 @@ impl Editor {
         };
 
         let jump = self.jump.take();
+        let quiet = std::mem::take(&mut self.jump_quiet);
+        let follow = self.follow.take();
         if let Some(j) = &jump {
             self.set_cursor(&ctx, j.clone());
-            self.focus(&ctx);
+            if !quiet {
+                self.focus(&ctx);
+            }
         }
         let mut child = ui.new_child(
             UiBuilder::new()
@@ -1107,6 +1283,13 @@ impl Editor {
                         r.expand2(Vec2::new(4.0 * CW, 2.0 * CH)),
                         Some(Align::Center),
                     );
+                }
+                if let Some(at) = follow {
+                    let r = o
+                        .galley
+                        .pos_from_cursor(CCursor::new(at))
+                        .translate(o.galley_pos.to_vec2());
+                    ui.scroll_to_rect(r.expand2(Vec2::new(2.0 * CW, 0.0)), None);
                 }
                 te_out = Some(o);
             });
@@ -1159,11 +1342,21 @@ impl Editor {
         if let Some(bar) = &self.bar
             && bar.mode != BarMode::Line
         {
-            for h in edit::find_all(&self.text, &bar.query) {
+            for h in edit::find_all(&self.text, &bar.query, bar.opts) {
                 let l = lines.line_of(h.start);
                 if l >= first && l <= last {
                     let r = at(h.start).union(at(h.end));
-                    bg.push(Shape::rect_filled(r, 2.0, p.highlight_dim));
+                    // The match the cursor is on stands out from the rest.
+                    // A tint, so the text on it keeps its colours in every theme.
+                    bg.push(Shape::rect_filled(r, 2.0, p.highlight.gamma_multiply(0.22)));
+                    if Some(&h) == bar.current.as_ref() {
+                        bg.push(Shape::rect_stroke(
+                            r,
+                            2.0,
+                            egui::Stroke::new(1.5, p.highlight),
+                            egui::StrokeKind::Inside,
+                        ));
+                    }
                 }
             }
         }
@@ -1315,17 +1508,31 @@ impl Editor {
 
     fn bar_submit(&mut self, ctx: &Context, back: bool, all: bool) {
         let Some(bar) = &self.bar else { return };
-        let (mode, query, with) = (bar.mode, bar.query.clone(), bar.with.clone());
-        let sel = self.cursor(ctx).unwrap_or(0..0);
+        let (mode, query, with, opts) = (bar.mode, bar.query.clone(), bar.with.clone(), bar.opts);
+        let cursor = self.cursor(ctx).unwrap_or(0..0);
+        let sel = bar.current.clone().unwrap_or(cursor);
+        // Enter takes focus from a one-line field: give it back, whatever happens.
+        if let Some(b) = &mut self.bar {
+            b.focus = Some(mode == BarMode::Replace);
+        }
         match mode {
             BarMode::Line => {
-                if let Ok(n) = query.trim().parse::<u32>() {
-                    self.goto(n.saturating_sub(1), 0);
-                    self.bar = None;
+                let count = self.lines().count();
+                let error = match query.trim().parse::<usize>() {
+                    Ok(n) if (1..=count).contains(&n) => {
+                        self.goto(n as u32 - 1, 0);
+                        self.bar = None;
+                        return;
+                    }
+                    Ok(n) => format!("error: no line {n} (1–{count})"),
+                    Err(_) => "error: not a line number".to_owned(),
+                };
+                if let Some(b) = &mut self.bar {
+                    b.error = Some(error);
                 }
             }
             BarMode::Find | BarMode::Replace => {
-                let hits = edit::find_all(&self.text, &query);
+                let hits = edit::find_all(&self.text, &query, opts);
                 if hits.is_empty() {
                     return;
                 }
@@ -1341,6 +1548,11 @@ impl Editor {
                         );
                     }
                     self.changed();
+                    // The cursor stays near where it was, inside the new text.
+                    self.set_cursor(ctx, sel.start..sel.start);
+                    if let Some(b) = &mut self.bar {
+                        b.current = None;
+                    }
                     return;
                 }
                 let mut from = sel.clone();
@@ -1355,7 +1567,7 @@ impl Editor {
                     let n = with.chars().count();
                     from = sel.start + n..sel.start + n;
                 }
-                let hits = edit::find_all(&self.text, &query);
+                let hits = edit::find_all(&self.text, &query, opts);
                 let next = if back {
                     hits.iter()
                         .rev()
@@ -1367,10 +1579,15 @@ impl Editor {
                 if let Some(h) = next {
                     let h = h.clone();
                     self.set_cursor(ctx, h.clone());
-                    self.jump = Some(h);
+                    self.jump = Some(h.clone());
+                    // Quietly: the Enter that got here is still in this frame's input,
+                    // and a focused editor would type it over the match.
+                    self.jump_quiet = true;
+                    ctx.request_repaint();
                     // The field keeps the keys.
                     if let Some(b) = &mut self.bar {
                         b.focus = Some(mode == BarMode::Replace);
+                        b.current = Some(h);
                     }
                 }
             }
