@@ -177,11 +177,14 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
         &ext,
         "open the file in your editor (the `editor` setting in dlli.toml)",
     );
+    let end = ed
+        .problems_badge(ui, Pos2::new(ext.rect.min.x - 2.0 * CW, y))
+        .unwrap_or(ext.rect.min.x);
     let shown = ed.path().display().to_string();
-    let cols = ((ext.rect.min.x - x) / CW) as usize;
+    let cols = ((end - x) / CW) as usize;
     if !ed.dirty() && !ed.disk_changed && cols > 20 {
         term.text_right(
-            Pos2::new(ext.rect.min.x - CW, y),
+            Pos2::new(end - 2.0 * CW, y),
             &truncate(&shown, cols - 4),
             Ink::new(p.fg_faint),
         );
@@ -245,6 +248,7 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
         ("ctrl+s", "save"),
         ("ctrl+space", "complete"),
         ("F12", "definition"),
+        ("F8", "next problem"),
         ("ctrl+f", "find"),
         ("ctrl+/", "comment"),
     ]

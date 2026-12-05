@@ -95,6 +95,8 @@ enum Act {
     Accept,
     Complete,
     Signature,
+    /// To the next problem (true) or the one before.
+    Problem(bool),
     Save,
     Comment,
     Definition,
@@ -307,6 +309,106 @@ impl Editor {
         let l = self.lines();
         let at = l.index(Pos { line, col });
         self.jump = Some(at..at);
+    }
+
+    /// Goes to the next problem after `from` (or the one before), round
+    /// the end of the file.
+    fn next_problem(&mut self, from: Pos, forward: bool) {
+        let mut at: Vec<Pos> = self.diags.iter().map(|d| d.start).collect();
+        at.sort_by_key(|p| (p.line, p.col));
+        at.dedup();
+        let key = |p: &Pos| (p.line, p.col);
+        let pick = if forward {
+            at.iter().find(|p| key(p) > key(&from)).or(at.first())
+        } else {
+            at.iter().rev().find(|p| key(p) < key(&from)).or(at.last())
+        };
+        if let Some(p) = pick.copied() {
+            self.goto(p.line, p.col);
+        }
+    }
+
+    /// How many problems, in words, right-aligned to `right` on one row:
+    /// "* 2 errors  ! 1 warning". Clicking it lists them; picking one goes
+    /// there. Returns where it starts, or None when there are none.
+    pub fn problems_badge(&mut self, ui: &Ui, right: Pos2) -> Option<f32> {
+        if self.diags.is_empty() {
+            return None;
+        }
+        let ctx = ui.ctx().clone();
+        let p = pal(&ctx);
+        let count = |s: Severity| self.diags.iter().filter(|d| d.severity == s).count();
+        let plural = |n: usize, one: &str| {
+            if n == 1 {
+                format!("1 {one}")
+            } else {
+                format!("{n} {one}s")
+            }
+        };
+        let mut parts: Vec<(String, Color32)> = Vec::new();
+        for (s, word) in [
+            (Severity::Error, "error"),
+            (Severity::Warning, "warning"),
+            (Severity::Info, "note"),
+            (Severity::Hint, "hint"),
+        ] {
+            let n = count(s);
+            if n > 0 {
+                parts.push((
+                    format!("{} {}", severity_glyph(s), plural(n, word)),
+                    severity_color(s, &p),
+                ));
+            }
+        }
+        let text_w: usize =
+            parts.iter().map(|(t, _)| width(t)).sum::<usize>() + 2 * parts.len().saturating_sub(1);
+        let rect = Rect::from_min_size(
+            Pos2::new(right.x - text_w as f32 * CW, right.y),
+            Vec2::new(text_w as f32 * CW, CH),
+        );
+        let resp = ui.interact(rect, self.id.with("problems"), Sense::click());
+        let term = Term::new(ui.painter().clone());
+        let mut x = rect.min.x;
+        for (i, (t, c)) in parts.iter().enumerate() {
+            if i > 0 {
+                x += 2.0 * CW;
+            }
+            let ink = if resp.hovered() {
+                Ink::new(*c).underline()
+            } else {
+                Ink::new(*c)
+            };
+            x = term.text(Pos2::new(x, rect.min.y), t, ink);
+        }
+        if resp.hovered() {
+            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        let list_id = self.id.with("problem list");
+        if !crate::tui::menubar::context_menu_open::<(u32, u32)>(&ctx, list_id) {
+            crate::tui::widgets::tooltip(&ctx, &resp, "list them (F8 goes to the next)");
+        }
+        let open = resp.clicked().then(|| {
+            let mut ds: Vec<&Diag> = self.diags.iter().collect();
+            ds.sort_by_key(|d| (d.start.line, d.start.col));
+            let items = ds
+                .iter()
+                .map(|d| {
+                    let msg = d.message.lines().next().unwrap_or("");
+                    let label = format!(
+                        "{:>4}  {} {}",
+                        d.start.line + 1,
+                        severity_glyph(d.severity),
+                        crate::tui::grid::truncate(msg, 70)
+                    );
+                    crate::tui::menubar::Item::new(label, (d.start.line, d.start.col))
+                })
+                .collect();
+            (Pos2::new(rect.min.x, rect.max.y), items)
+        });
+        if let Some((line, col)) = crate::tui::menubar::context_menu(&ctx, list_id, open) {
+            self.goto(line, col);
+        }
+        Some(rect.min.x)
     }
 
     /// Selects a char range and shows it.
@@ -653,6 +755,7 @@ impl Editor {
                             Key::Space if ctrl => Some(Act::Complete),
                             Key::Slash if ctrl => Some(Act::Comment),
                             Key::F12 => Some(Act::Definition),
+                            Key::F8 => Some(Act::Problem(!m.shift)),
                             Key::ArrowUp if popup && m.is_none() => Some(Act::Up),
                             Key::ArrowDown if popup && m.is_none() => Some(Act::Down),
                             Key::PageUp if popup => Some(Act::PageUp),
@@ -889,6 +992,10 @@ impl Editor {
                     self.open_popup(start, at);
                 }
                 Act::Signature => self.ask_signature(sel.end),
+                Act::Problem(forward) => {
+                    let at = self.pos_of(sel.end);
+                    self.next_problem(at, forward);
+                }
                 Act::Comment => {
                     let c = edit::toggle_comment(&self.text, sel, self.lang.line_comment());
                     self.apply(&ctx, &c);
@@ -1121,7 +1228,7 @@ impl Editor {
             let sign = if marked {
                 Some(("▶", p.error))
             } else {
-                worst.map(|s| ("●", severity_color(s, &p)))
+                worst.map(|s| (severity_glyph(s), severity_color(s, &p)))
             };
             if let Some((s, c)) = sign {
                 term.text(
@@ -1599,6 +1706,16 @@ fn job(text: &str, spans: &[(Range<usize>, Kind)], p: &Palette) -> LayoutJob {
     }
     job.wrap.max_width = f32::INFINITY;
     job
+}
+
+/// The mark for a severity, so it isn't told by colour alone.
+fn severity_glyph(s: Severity) -> &'static str {
+    match s {
+        Severity::Error => "*",
+        Severity::Warning => "!",
+        Severity::Info => "i",
+        Severity::Hint => "·",
+    }
 }
 
 fn severity_color(s: Severity, p: &Palette) -> Color32 {

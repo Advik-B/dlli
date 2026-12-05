@@ -511,12 +511,16 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
     } else {
         s.editor.status()
     };
+    let end = s
+        .editor
+        .problems_badge(ui, Pos2::new(rect.max.x - 12.0 * CW, y))
+        .unwrap_or(rect.max.x - 10.0 * CW);
     if let Some(st) = status {
-        let room = ((rect.max.x - x) / CW) as usize;
-        if room > 14 {
+        let room = ((end - x) / CW) as usize;
+        if room > 4 {
             term.text(
                 Pos2::new(x + 2.0 * CW, y),
-                &truncate(&st, room - 14),
+                &truncate(&st, room - 4),
                 Ink::new(if st.starts_with("error:") {
                     p.error
                 } else {
@@ -687,6 +691,7 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
     hints.extend([
         ("ctrl+space", "complete"),
         ("F12", "definition"),
+        ("F8", "next problem"),
         ("ctrl+s", "save"),
     ]);
     hints
