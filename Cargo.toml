@@ -25,6 +25,12 @@ mlua = { version = "0.12.3", features = ["luajit", "vendored"] }
 emmylua_ls = "0.25.1"
 tokio = { version = "1", features = ["rt-multi-thread"] }
 lsp-types = { package = "emmy_lsp_types", version = "0.1.0" }
+lsp-server = "0.7"
+pulldown-cmark = { version = "0.13", default-features = false }
+syntect = { version = "5.3", default-features = false, features = ["default-syntaxes", "regex-fancy", "parsing"] }
+ropey = { version = "2.0.0-beta.1", features = ["metric_chars", "metric_utf16", "metric_lines_lf"] }
+textwrap = { version = "0.16", default-features = false }
+nucleo-matcher = "0.3"
 
 [build-dependencies]
 wuff = "0.2"

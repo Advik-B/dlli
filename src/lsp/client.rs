@@ -1,64 +1,38 @@
-//! A language server client: JSON-RPC with `Content-Length` framing over a
-//! child's stdin/stdout. Requests go out by number and their replies, and
-//! the server's notifications, come back on a channel the editor polls.
+//! A language server client over a child's stdin/stdout. `lsp-server`
+//! does the framing and the JSON-RPC shapes. Requests go out by number, and
+//! their replies and the server's notifications come back on a channel the
+//! editor polls.
 
-use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::io::BufReader;
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-use serde_json::{Value, json};
+use lsp_server::{Message, Notification, Request, RequestId, Response};
+use serde_json::Value;
+
+pub use lsp_server::RequestId as Id;
 
 #[derive(Debug)]
 pub enum Incoming {
-    Reply { id: i64, result: Result<Value, String> },
+    Reply { id: RequestId, result: Result<Value, String> },
     Notify { method: String, params: Value },
     /// The server is gone: it exited, or its output stopped making sense.
     Gone(String),
 }
 
 pub struct Client {
-    out: Sender<Value>,
-    next: i64,
+    out: Sender<Message>,
+    next: i32,
     pub rx: Receiver<Incoming>,
     child: Child,
 }
 
-fn write_msg(w: &mut ChildStdin, v: &Value) -> std::io::Result<()> {
-    let body = serde_json::to_vec(v)?;
-    write!(w, "Content-Length: {}\r\n\r\n", body.len())?;
-    w.write_all(&body)?;
-    w.flush()
-}
-
-/// One message, or None at the end of the stream.
-fn read_msg(r: &mut impl BufRead) -> Result<Option<Value>, String> {
-    let mut len = None;
-    let mut line = String::new();
-    loop {
-        line.clear();
-        if r.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
-            return Ok(None);
-        }
-        let l = line.trim_end();
-        if l.is_empty() {
-            break;
-        }
-        if let Some(n) = l.strip_prefix("Content-Length:") {
-            len = n.trim().parse::<usize>().ok();
-        }
-    }
-    let len = len.ok_or("a message without Content-Length")?;
-    let mut body = vec![0; len];
-    r.read_exact(&mut body).map_err(|e| e.to_string())?;
-    serde_json::from_slice(&body).map(Some).map_err(|e| e.to_string())
-}
-
 /// What we answer when the server asks us something. Nothing we're asked
 /// needs more than "no settings" or "fine".
-fn answer(method: &str, params: &Value) -> Value {
-    match method {
+fn answer(req: &Request) -> Value {
+    match req.method.as_str() {
         "workspace/configuration" => {
-            let n = params["items"].as_array().map_or(0, Vec::len);
+            let n = req.params["items"].as_array().map_or(0, Vec::len);
             Value::Array(vec![Value::Null; n])
         }
         _ => Value::Null,
@@ -85,10 +59,10 @@ impl Client {
         let mut stdin = child.stdin.take().expect("piped");
         let stdout = child.stdout.take().expect("piped");
 
-        let (out, out_rx) = channel::<Value>();
+        let (out, out_rx) = channel::<Message>();
         std::thread::spawn(move || {
-            for v in out_rx {
-                if write_msg(&mut stdin, &v).is_err() {
+            for m in out_rx {
+                if m.write(&mut stdin).is_err() {
                     break;
                 }
             }
@@ -99,65 +73,44 @@ impl Client {
         std::thread::spawn(move || {
             let mut r = BufReader::new(stdout);
             loop {
-                let msg = match read_msg(&mut r) {
-                    Ok(Some(m)) => m,
-                    Ok(None) => {
-                        let _ = tx.send(Incoming::Gone("the server exited".into()));
-                        break;
-                    }
-                    Err(e) => {
-                        let _ = tx.send(Incoming::Gone(e));
-                        break;
-                    }
-                };
-                let method = msg["method"].as_str().map(str::to_owned);
-                let id = msg.get("id").cloned();
-                let event = match (method, id) {
+                let event = match Message::read(&mut r) {
+                    Ok(None) => Incoming::Gone("the server exited".into()),
+                    Err(e) => Incoming::Gone(e.to_string()),
                     // The server asks us something.
-                    (Some(m), Some(id)) => {
-                        let result = answer(&m, &msg["params"]);
-                        let _ = replies.send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+                    Ok(Some(Message::Request(req))) => {
+                        let _ = replies.send(Message::Response(Response::new_ok(req.id.clone(), answer(&req))));
                         continue;
                     }
-                    (Some(method), None) => Incoming::Notify {
-                        method,
-                        params: msg["params"].clone(),
+                    Ok(Some(Message::Notification(n))) => Incoming::Notify { method: n.method, params: n.params },
+                    Ok(Some(Message::Response(r))) => Incoming::Reply {
+                        id: r.id,
+                        result: match r.error {
+                            Some(e) => Err(e.message),
+                            None => Ok(r.result.unwrap_or(Value::Null)),
+                        },
                     },
-                    (None, Some(id)) => {
-                        let Some(id) = id.as_i64() else { continue };
-                        let result = match msg.get("error") {
-                            Some(e) => Err(e["message"].as_str().unwrap_or("error").to_owned()),
-                            None => Ok(msg["result"].clone()),
-                        };
-                        Incoming::Reply { id, result }
-                    }
-                    (None, None) => continue,
                 };
-                if tx.send(event).is_err() {
+                let gone = matches!(event, Incoming::Gone(_));
+                if tx.send(event).is_err() || gone {
                     break;
                 }
                 wake();
             }
         });
 
-        Ok(Self {
-            out,
-            next: 1,
-            rx,
-            child,
-        })
+        Ok(Self { out, next: 1, rx, child })
     }
 
-    /// Sends a request; its reply comes back with the number returned.
-    pub fn request(&mut self, method: &str, params: Value) -> i64 {
-        let id = self.next;
+    /// Sends a request; its reply comes back with the id returned.
+    pub fn request(&mut self, method: &str, params: impl serde::Serialize) -> RequestId {
+        let id = RequestId::from(self.next);
         self.next += 1;
-        let _ = self.out.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        let _ = self.out.send(Message::Request(Request::new(id.clone(), method.to_owned(), params)));
         id
     }
 
-    pub fn notify(&self, method: &str, params: Value) {
-        let _ = self.out.send(json!({"jsonrpc": "2.0", "method": method, "params": params}));
+    pub fn notify(&self, method: &str, params: impl serde::Serialize) {
+        let _ = self.out.send(Message::Notification(Notification::new(method.to_owned(), params)));
     }
 }
 

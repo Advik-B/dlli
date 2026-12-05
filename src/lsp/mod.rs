@@ -64,11 +64,11 @@ mod tests {
     use super::client::{Client, Incoming};
 
     /// Waits for the reply to `id`, skipping notifications.
-    fn reply(c: &Client, id: i64) -> Value {
+    fn reply(c: &Client, id: super::client::Id) -> Value {
         let end = Instant::now() + Duration::from_secs(60);
         loop {
             match c.rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
-                Ok(Incoming::Reply { id: got, result }) if got == id => return result.unwrap(),
+                Ok(Incoming::Reply { id: got, result }) if got == id.clone() => return result.unwrap(),
                 Ok(Incoming::Gone(e)) => panic!("server gone: {e}"),
                 Ok(_) => {}
                 Err(RecvTimeoutError::Timeout) => panic!("no reply to {id}"),
@@ -172,11 +172,11 @@ mod stub_tests {
     use crate::ctype::TypeDb;
     use crate::ctype::cparse::{self, Mode};
 
-    fn reply(c: &Client, id: i64) -> Value {
+    fn reply(c: &Client, id: super::client::Id) -> Value {
         let end = Instant::now() + Duration::from_secs(60);
         loop {
             match c.rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
-                Ok(Incoming::Reply { id: got, result }) if got == id => return result.unwrap(),
+                Ok(Incoming::Reply { id: got, result }) if got == id.clone() => return result.unwrap(),
                 Ok(Incoming::Gone(e)) => panic!("server gone: {e}"),
                 Ok(_) => {}
                 Err(e) => panic!("no reply to {id}: {e}"),

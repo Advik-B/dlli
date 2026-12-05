@@ -37,21 +37,6 @@ pub enum ItemKind {
 }
 
 impl ItemKind {
-    /// From LSP's numbers.
-    pub fn from_lsp(n: u64) -> Self {
-        match n {
-            2 | 3 | 4 => ItemKind::Function,
-            5 | 10 => ItemKind::Field,
-            6 | 18 => ItemKind::Variable,
-            12 | 20 | 21 => ItemKind::Constant,
-            14 => ItemKind::Keyword,
-            7 | 8 | 13 | 22 | 25 => ItemKind::Type,
-            9 | 19 => ItemKind::Module,
-            15 => ItemKind::Snippet,
-            _ => ItemKind::Text,
-        }
-    }
-
     /// Two cells for the list.
     pub fn badge(self) -> &'static str {
         match self {

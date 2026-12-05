@@ -1,8 +1,10 @@
 //! Cards: the boxes hover, completion docs and signature help show in. They
-//! hold a little Markdown (what language servers send): paragraphs with
-//! **bold** and `code`, lists, rules and fenced code, which is coloured.
+//! hold Markdown (what language servers send), parsed by `pulldown-cmark`
+//! and wrapped by `textwrap` to the grid; fenced code is coloured.
 
 use egui::{Color32, Context, CornerRadius, Id, LayerId, Order, Pos2, Rect, Stroke, StrokeKind, Vec2};
+use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
+use textwrap::core::Fragment;
 
 use super::highlight::{self, Lang};
 use crate::tui::grid::{CH, CW, Ink, RADIUS_ROUND, STROKE_LIGHT, Term, truncate, width};
@@ -11,195 +13,221 @@ use crate::tui::tokens::Palette;
 
 pub type Line = Vec<(String, Ink)>;
 
-/// Inline Markdown: `**bold**` and `` `code` ``; the rest plain.
-fn inline(text: &str, p: &Palette, base: Ink) -> Vec<(String, Ink)> {
-    let mut out: Vec<(String, Ink)> = Vec::new();
-    let mut rest = text;
-    let mut bold = false;
-    let push = |out: &mut Vec<(String, Ink)>, s: &str, ink: Ink| {
-        if !s.is_empty() {
-            out.push((s.to_owned(), ink));
-        }
-    };
-    while !rest.is_empty() {
-        let tick = rest.find('`');
-        let star = rest.find("**");
-        match (tick, star) {
-            (Some(t), s) if s.is_none_or(|s| t < s) => {
-                push(&mut out, &rest[..t], if bold { base.bold() } else { base });
-                let after = &rest[t + 1..];
-                match after.find('`') {
-                    Some(e) => {
-                        push(&mut out, &after[..e], Ink::new(p.info).plain());
-                        rest = &after[e + 1..];
-                    }
-                    None => {
-                        push(&mut out, &rest[t..], base);
-                        rest = "";
-                    }
-                }
+/// A word with its ink, and whether a space follows it.
+#[derive(Debug)]
+struct Word {
+    text: String,
+    ink: Ink,
+    space: bool,
+}
+
+impl Fragment for Word {
+    fn width(&self) -> f64 {
+        width(&self.text) as f64
+    }
+    fn whitespace_width(&self) -> f64 {
+        f64::from(u8::from(self.space))
+    }
+    fn penalty_width(&self) -> f64 {
+        0.0
+    }
+}
+
+/// Styled runs as words: a run's spaces split it, and a space at a run's
+/// edge goes with the word before it.
+fn words(runs: &[(String, Ink)]) -> Vec<Word> {
+    let mut out: Vec<Word> = Vec::new();
+    for (s, ink) in runs {
+        for (k, w) in s.split(' ').enumerate() {
+            if k > 0
+                && let Some(last) = out.last_mut()
+            {
+                last.space = true;
             }
-            (_, Some(s)) => {
-                push(&mut out, &rest[..s], if bold { base.bold() } else { base });
-                bold = !bold;
-                rest = &rest[s + 2..];
-            }
-            _ => {
-                push(&mut out, rest, if bold { base.bold() } else { base });
-                rest = "";
+            if !w.is_empty() {
+                out.push(Word { text: w.to_owned(), ink: *ink, space: false });
             }
         }
     }
     out
 }
 
-/// Words and their inks wrapped to `cols`, the first line after `first`
-/// (a bullet) and the rest indented to match.
-fn wrap(runs: Vec<(String, Ink)>, cols: usize, first: Option<(String, Ink)>, out: &mut Vec<Line>) {
-    let indent = first.as_ref().map(|f| width(&f.0)).unwrap_or(0);
-    let mut line: Line = first.into_iter().collect();
-    let mut used = indent;
-    // Words, each with the space before it.
-    let mut words: Vec<(String, Ink, bool)> = Vec::new();
-    // A space at the end of one run comes before the next run's first word.
-    let mut space = false;
-    for (s, ink) in runs {
-        for (k, w) in s.split(' ').enumerate() {
-            if k > 0 {
-                space = true;
+/// Runs wrapped to `cols`, the first line after `lead` (a bullet) and the
+/// rest indented to match.
+fn wrap(runs: &[(String, Ink)], cols: usize, lead: &str, lead_ink: Ink, out: &mut Vec<Line>) {
+    let indent = width(lead);
+    let room = cols.saturating_sub(indent).max(1);
+    let words = words(runs);
+    for (k, line) in textwrap::wrap_algorithms::wrap_first_fit(&words, &[room as f64]).into_iter().enumerate() {
+        let pad = if k == 0 { lead.to_owned() } else { " ".repeat(indent) };
+        let mut l: Line = Vec::new();
+        if !pad.is_empty() {
+            l.push((pad, if k == 0 { lead_ink } else { Ink::new(Color32::TRANSPARENT) }));
+        }
+        let mut used = 0;
+        for (i, w) in line.iter().enumerate() {
+            if i > 0 && line[i - 1].space {
+                l.push((" ".into(), w.ink));
+                used += 1;
             }
-            if w.is_empty() {
-                continue;
-            }
-            words.push((w.to_owned(), ink, space));
-            space = false;
+            // A word longer than the line is cut.
+            let t = truncate(&w.text, room.saturating_sub(used).max(1));
+            used += width(&t);
+            l.push((t, w.ink));
+        }
+        out.push(l);
+    }
+}
+
+/// Code, coloured, one source line per line, cut at the edge.
+fn code(text: &str, lang: Option<Lang>, cols: usize, p: &Palette, out: &mut Vec<Line>) {
+    let text = text.trim_end_matches('\n');
+    let chars: Vec<char> = text.chars().collect();
+    let mut colour = vec![highlight::Kind::Plain; chars.len()];
+    if let Some(lang) = lang {
+        for (r, k) in highlight::spans(lang, text) {
+            colour[r].fill(k);
         }
     }
-    let mut first_word = true;
-    for (w, ink, space) in words {
-        let gap = usize::from(space && !first_word && used > indent);
-        if used + gap + width(&w) > cols && used > indent {
+    let mut line: Line = Vec::new();
+    let mut used = 0;
+    for (i, ch) in chars.iter().enumerate() {
+        if *ch == '\n' {
             out.push(std::mem::take(&mut line));
-            line.push((" ".repeat(indent), Ink::new(Color32::TRANSPARENT)));
-            used = indent;
-        } else if gap == 1 {
-            line.push((" ".into(), ink));
-            used += 1;
+            used = 0;
+            continue;
         }
-        let w = truncate(&w, cols.saturating_sub(used).max(1));
-        used += width(&w);
-        line.push((w, ink));
-        first_word = false;
+        if used >= cols || *ch == '\r' {
+            continue;
+        }
+        let k = colour[i];
+        let mut ink = Ink::new(k.color(p));
+        if k.italic() {
+            ink = ink.italic();
+        }
+        match line.last_mut() {
+            Some((s, i)) if i.color == ink.color && i.face == ink.face => s.push(*ch),
+            _ => line.push((ch.to_string(), ink)),
+        }
+        used += 1;
     }
-    if !line.is_empty() {
-        out.push(line);
-    }
+    out.push(line);
 }
 
 /// Markdown laid out in lines at most `cols` wide.
 pub fn layout(md: &str, cols: usize, p: &Palette) -> Vec<Line> {
     let mut out: Vec<Line> = Vec::new();
-    let mut para: Vec<String> = Vec::new();
-    let mut fence: Option<Lang> = None;
-    let mut code: Vec<String> = Vec::new();
-    let base = Ink::new(p.fg);
+    let mut runs: Vec<(String, Ink)> = Vec::new();
+    let (mut bold, mut italic, mut heading) = (0, 0, false);
+    let mut fence: Option<(Option<Lang>, String)> = None;
+    // Bullets of the lists we're in: None for a bulleted list, else the
+    // next number.
+    let mut lists: Vec<Option<u64>> = Vec::new();
+    let mut lead: Option<String> = None;
     let gap = |out: &mut Vec<Line>| {
         if out.last().is_some_and(|l| !l.is_empty()) {
             out.push(Vec::new());
         }
     };
-    let flush = |para: &mut Vec<String>, out: &mut Vec<Line>| {
-        if !para.is_empty() {
-            let text = para.join(" ");
-            wrap(inline(&text, p, base), cols, None, out);
-            para.clear();
+    let ink = |bold: i32, italic: i32, heading: bool| {
+        let mut i = Ink::new(p.fg);
+        if bold > 0 || heading {
+            i = i.bold();
         }
+        if italic > 0 {
+            i = i.italic();
+        }
+        i
     };
-    for raw in md.lines() {
-        let t = raw.trim_end();
-        if let Some(lang) = fence {
-            if t.trim_start().starts_with("```") {
-                // Coloured, one source line per line, cut at the edge.
-                let text = code.join("\n");
-                let chars: Vec<char> = text.chars().collect();
-                let kinds = highlight::spans(lang, &text);
-                let mut colour = vec![highlight::Kind::Plain; chars.len()];
-                for (r, k) in kinds {
-                    for c in &mut colour[r] {
-                        *c = k;
-                    }
+    let flush = |runs: &mut Vec<(String, Ink)>, lead: &mut Option<String>, depth: usize, out: &mut Vec<Line>| {
+        let indent = "  ".repeat(depth.saturating_sub(1));
+        match lead.take() {
+            Some(b) => wrap(runs, cols, &format!("{indent}{b}"), Ink::new(p.fg_muted), out),
+            None if !runs.is_empty() => wrap(runs, cols, &indent, Ink::new(p.fg_muted), out),
+            None => {}
+        }
+        runs.clear();
+    };
+    for ev in Parser::new(md) {
+        if let Some((_, text)) = &mut fence {
+            match ev {
+                Event::Text(t) => text.push_str(&t),
+                Event::End(TagEnd::CodeBlock) => {
+                    let (lang, text) = fence.take().unwrap_or_default();
+                    code(&text, lang, cols, p, &mut out);
                 }
-                let mut line: Line = Vec::new();
-                let mut used = 0;
-                for (i, ch) in chars.iter().enumerate() {
-                    if *ch == '\n' {
-                        out.push(std::mem::take(&mut line));
-                        used = 0;
-                        continue;
-                    }
-                    if used >= cols {
-                        continue;
-                    }
-                    let k = colour[i];
-                    let mut ink = Ink::new(k.color(p));
-                    if k.italic() {
-                        ink = ink.italic();
-                    }
-                    match line.last_mut() {
-                        Some((s, i)) if i.color == ink.color && i.face == ink.face => s.push(*ch),
-                        _ => line.push((ch.to_string(), ink)),
-                    }
-                    used += 1;
-                }
-                out.push(line);
-                code.clear();
-                fence = None;
-            } else {
-                code.push(t.to_owned());
+                _ => {}
             }
             continue;
         }
-        let s = t.trim_start();
-        if let Some(lang) = s.strip_prefix("```") {
-            flush(&mut para, &mut out);
-            gap(&mut out);
-            fence = Some(if lang.starts_with("lua") { Lang::Lua } else { Lang::C });
-            continue;
+        match ev {
+            Event::Start(Tag::Paragraph) => {
+                if lead.is_none() && lists.is_empty() {
+                    gap(&mut out);
+                }
+            }
+            Event::End(TagEnd::Paragraph) => flush(&mut runs, &mut lead, lists.len(), &mut out),
+            Event::Start(Tag::Heading { .. }) => {
+                gap(&mut out);
+                heading = true;
+            }
+            Event::End(TagEnd::Heading(_)) => {
+                flush(&mut runs, &mut lead, 0, &mut out);
+                heading = false;
+            }
+            Event::Start(Tag::CodeBlock(kind)) => {
+                flush(&mut runs, &mut lead, lists.len(), &mut out);
+                gap(&mut out);
+                let lang = match kind {
+                    CodeBlockKind::Fenced(info) => Lang::from_fence(&info),
+                    CodeBlockKind::Indented => None,
+                };
+                fence = Some((lang, String::new()));
+            }
+            Event::Start(Tag::List(start)) => {
+                flush(&mut runs, &mut lead, lists.len(), &mut out);
+                if lists.is_empty() {
+                    gap(&mut out);
+                }
+                lists.push(start);
+            }
+            Event::End(TagEnd::List(_)) => {
+                lists.pop();
+            }
+            Event::Start(Tag::Item) => {
+                flush(&mut runs, &mut lead, lists.len(), &mut out);
+                lead = Some(match lists.last_mut() {
+                    Some(Some(n)) => {
+                        *n += 1;
+                        format!("{}. ", *n - 1)
+                    }
+                    _ => "• ".into(),
+                });
+            }
+            Event::End(TagEnd::Item) => flush(&mut runs, &mut lead, lists.len(), &mut out),
+            Event::Start(Tag::Strong) => bold += 1,
+            Event::End(TagEnd::Strong) => bold -= 1,
+            Event::Start(Tag::Emphasis) => italic += 1,
+            Event::End(TagEnd::Emphasis) => italic -= 1,
+            Event::Text(t) => runs.push((t.into_string(), ink(bold, italic, heading))),
+            Event::Code(t) => runs.push((t.into_string(), Ink::new(p.info).plain())),
+            Event::SoftBreak => runs.push((" ".into(), ink(bold, italic, heading))),
+            Event::HardBreak => flush(&mut runs, &mut lead, lists.len(), &mut out),
+            Event::Rule => {
+                flush(&mut runs, &mut lead, lists.len(), &mut out);
+                gap(&mut out);
+                out.push(vec![("─".repeat(cols), Ink::new(p.border))]);
+            }
+            _ => {}
         }
-        if s.is_empty() {
-            flush(&mut para, &mut out);
-            gap(&mut out);
-            continue;
-        }
-        if s == "---" || s == "***" || s == "___" {
-            flush(&mut para, &mut out);
-            gap(&mut out);
-            out.push(vec![("─".repeat(cols), Ink::new(p.border))]);
-            out.push(Vec::new());
-            continue;
-        }
-        if let Some(h) = s.strip_prefix('#') {
-            flush(&mut para, &mut out);
-            wrap(inline(h.trim_start_matches('#').trim(), p, base.bold()), cols, None, &mut out);
-            continue;
-        }
-        if let Some(item) = s.strip_prefix("- ").or_else(|| s.strip_prefix("* ")) {
-            flush(&mut para, &mut out);
-            wrap(inline(item, p, base), cols, Some(("• ".into(), Ink::new(p.fg_muted))), &mut out);
-            continue;
-        }
-        para.push(s.to_owned());
     }
-    if fence.is_some() && !code.is_empty() {
-        for l in code {
-            out.push(vec![(truncate(&l, cols), Ink::new(p.fg))]);
-        }
+    if let Some((lang, text)) = fence {
+        code(&text, lang, cols, p, &mut out);
     }
-    flush(&mut para, &mut out);
+    flush(&mut runs, &mut lead, 0, &mut out);
     while out.last().is_some_and(Vec::is_empty) {
         out.pop();
     }
-    // Rules at the very end or start say nothing.
     while out.first().is_some_and(Vec::is_empty) {
         out.remove(0);
     }
@@ -235,7 +263,7 @@ pub fn paint_with(
         min.y = (flip_y - size.y).max(screen.min.y + 1.0);
     }
     let rect = Rect::from_min_size(min, size);
-    let layer = LayerId::new(Order::Tooltip, Id::new(("editor-card", id)));
+    let layer = LayerId::new(Order::Tooltip, Id::unique(("editor-card", id)));
     let term = Term::new(ctx.layer_painter(layer));
     let radius = CornerRadius::same(RADIUS_ROUND as u8);
     term.painter.rect_filled(rect.translate(Vec2::new(3.0, 4.0)), radius, p.shadow_overlay);

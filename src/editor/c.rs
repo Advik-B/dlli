@@ -89,20 +89,18 @@ impl CService {
 
     fn word_at(&self, at: Pos) -> String {
         let lines = Lines::new(&self.text);
-        let r = lines.word_at(lines.index(at));
-        lines.chars()[r].iter().collect()
+        lines.text(lines.word_at(lines.index(at)))
     }
 
     /// The word before the one at `at` (`struct` in `struct Fo|`).
     fn word_before(&self, at: Pos) -> String {
         let lines = Lines::new(&self.text);
         let mut i = lines.word_start(lines.index(at));
-        let c = lines.chars();
-        while i > 0 && c[i - 1].is_whitespace() {
+        while i > 0 && lines.char(i - 1).is_some_and(char::is_whitespace) {
             i -= 1;
         }
         let s = lines.word_start(i);
-        c[s..i].iter().collect()
+        lines.text(s..i)
     }
 
     fn record_doc(&self, i: usize, name: &str) -> String {

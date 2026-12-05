@@ -13,9 +13,14 @@ use std::process::Command;
 use serde_json::{Value, json};
 
 use super::service::{Answer, Diag, Item, ItemKind, Service, Severity, Signature, Target};
-use super::text::Pos;
+use super::text::{Lines, Pos};
 use crate::lsp::LUA_FLAG;
-use crate::lsp::client::{Client, Incoming};
+use crate::lsp::client::{Client, Id, Incoming};
+use lsp_types::{
+    CompletionItem, CompletionItemKind, CompletionResponse, CompletionTextEdit, DiagnosticSeverity, Documentation,
+    GotoDefinitionResponse, Hover, HoverContents, InsertTextFormat, MarkedString, ParameterLabel,
+    PublishDiagnosticsParams, SignatureHelp,
+};
 
 /// `scripts` beside dlli.exe.
 pub fn scripts_dir() -> Option<PathBuf> {
@@ -53,109 +58,145 @@ fn uri(p: &Path) -> String {
     lsp_types::Uri::parse_from_file_path(p).map(|u| u.as_str().to_owned()).unwrap_or_default()
 }
 
-fn pos(v: &Value) -> Pos {
-    Pos { line: v["line"].as_u64().unwrap_or(0) as u32, col: v["character"].as_u64().unwrap_or(0) as u32 }
+fn pos(p: lsp_types::Position) -> Pos {
+    Pos { line: p.line, col: p.character }
 }
 
 fn lsp_pos(p: Pos) -> Value {
     json!({"line": p.line, "character": p.col})
 }
 
-/// MarkupContent, a MarkedString, or a list of them, as Markdown.
-fn markdown(v: &Value) -> Option<String> {
-    let s = match v {
-        Value::String(s) => s.clone(),
-        Value::Object(o) if o.contains_key("kind") => o.get("value")?.as_str()?.to_owned(),
-        Value::Object(o) => {
-            let lang = o.get("language").and_then(Value::as_str).unwrap_or("");
-            format!("```{lang}\n{}\n```", o.get("value")?.as_str()?)
-        }
-        Value::Array(a) => a.iter().filter_map(markdown).collect::<Vec<_>>().join("\n\n"),
-        _ => return None,
-    };
+/// A reply as the type it should be; None for null or a shape we don't know.
+fn typed<T: serde::de::DeserializeOwned>(v: Value) -> Option<T> {
+    serde_json::from_value(v).ok()
+}
+
+fn nonempty(s: String) -> Option<String> {
     let s = s.trim().to_owned();
     (!s.is_empty()).then_some(s)
 }
 
-fn item(v: &Value) -> Item {
-    let label = v["label"].as_str().unwrap_or_default().to_owned();
-    let edit = &v["textEdit"];
-    let (insert, replace) = if edit.is_object() {
-        let range = if edit["range"].is_object() { &edit["range"] } else { &edit["replace"] };
-        (
-            edit["newText"].as_str().unwrap_or(&label).to_owned(),
-            range.is_object().then(|| (pos(&range["start"]), pos(&range["end"]))),
-        )
-    } else {
-        (v["insertText"].as_str().unwrap_or(&label).to_owned(), None)
+fn doc(d: Option<Documentation>) -> Option<String> {
+    nonempty(match d? {
+        Documentation::String(s) => s,
+        Documentation::MarkupContent(m) => m.value,
+    })
+}
+
+fn marked(m: MarkedString) -> String {
+    match m {
+        MarkedString::String(s) => s,
+        MarkedString::LanguageString(l) => format!("```{}\n{}\n```", l.language, l.value),
+    }
+}
+
+fn hover(h: Hover) -> Option<String> {
+    nonempty(match h.contents {
+        HoverContents::Scalar(m) => marked(m),
+        HoverContents::Array(ms) => ms.into_iter().map(marked).collect::<Vec<_>>().join("\n\n"),
+        HoverContents::Markup(m) => m.value,
+    })
+}
+
+fn kind(k: Option<CompletionItemKind>) -> ItemKind {
+    type K = CompletionItemKind;
+    match k.unwrap_or(K::TEXT) {
+        K::METHOD | K::FUNCTION | K::CONSTRUCTOR => ItemKind::Function,
+        K::FIELD | K::PROPERTY => ItemKind::Field,
+        K::VARIABLE | K::REFERENCE => ItemKind::Variable,
+        K::VALUE | K::ENUM_MEMBER | K::CONSTANT => ItemKind::Constant,
+        K::KEYWORD => ItemKind::Keyword,
+        K::CLASS | K::INTERFACE | K::ENUM | K::STRUCT | K::TYPE_PARAMETER => ItemKind::Type,
+        K::MODULE | K::FOLDER => ItemKind::Module,
+        K::SNIPPET => ItemKind::Snippet,
+        _ => ItemKind::Text,
+    }
+}
+
+fn item(it: CompletionItem) -> Item {
+    let data = serde_json::to_value(&it).ok();
+    let label = it.label;
+    let (insert, replace) = match it.text_edit {
+        Some(CompletionTextEdit::Edit(e)) => (e.new_text, Some((pos(e.range.start), pos(e.range.end)))),
+        Some(CompletionTextEdit::InsertAndReplace(e)) => (e.new_text, Some((pos(e.replace.start), pos(e.replace.end)))),
+        None => (it.insert_text.unwrap_or_else(|| label.clone()), None),
     };
-    let detail = v["detail"]
-        .as_str()
-        .or_else(|| v["labelDetails"]["detail"].as_str())
-        .or_else(|| v["labelDetails"]["description"].as_str())
-        .map(str::to_owned);
+    let details = it.label_details.unwrap_or_default();
     Item {
-        kind: ItemKind::from_lsp(v["kind"].as_u64().unwrap_or(1)),
-        detail,
-        doc: markdown(&v["documentation"]),
-        snippet: v["insertTextFormat"].as_u64() == Some(2),
+        kind: kind(it.kind),
+        detail: it.detail.or(details.detail).or(details.description),
+        doc: doc(it.documentation),
+        snippet: it.insert_text_format == Some(InsertTextFormat::SNIPPET),
         insert,
         replace,
-        filter: v["filterText"].as_str().unwrap_or(&label).to_owned(),
-        sort: v["sortText"].as_str().unwrap_or(&label).to_owned(),
-        data: Some(v.clone()),
+        filter: it.filter_text.unwrap_or_else(|| label.clone()),
+        sort: it.sort_text.unwrap_or_else(|| label.clone()),
+        data,
         label,
     }
 }
 
-fn signature(v: &Value) -> Option<Signature> {
-    let sigs = v["signatures"].as_array()?;
-    let k = v["activeSignature"].as_u64().unwrap_or(0) as usize;
-    let s = sigs.get(k).or(sigs.first())?;
-    let label = s["label"].as_str()?.to_owned();
-    let chars: Vec<char> = label.chars().collect();
+fn signature(h: SignatureHelp) -> Option<Signature> {
+    let k = h.active_signature.unwrap_or(0) as usize;
+    let active_top = h.active_parameter;
+    let mut sigs = h.signatures;
+    let s = if k < sigs.len() { sigs.swap_remove(k) } else { sigs.into_iter().next()? };
+    let label = s.label;
+    // Offsets are UTF-16 units into the label.
+    let units = Lines::new(&label);
     let mut params = Vec::new();
     let mut param_docs = Vec::new();
-    for p in s["parameters"].as_array().into_iter().flatten() {
-        let place = match &p["label"] {
-            Value::Array(a) if a.len() == 2 => {
-                // UTF-16 offsets into the label.
-                let (a, b) = (a[0].as_u64().unwrap_or(0) as usize, a[1].as_u64().unwrap_or(0) as usize);
-                let to_char = |u: usize| {
-                    let mut units = 0;
-                    chars.iter().position(|c| {
-                        let here = units >= u;
-                        units += c.len_utf16();
-                        here
-                    }).unwrap_or(chars.len())
-                };
-                Some((to_char(a), to_char(b)))
+    for p in s.parameters.unwrap_or_default() {
+        let place = match p.label {
+            ParameterLabel::LabelOffsets([a, b]) => {
+                let at = |u: u32| units.index(Pos { line: 0, col: u });
+                (at(a), at(b))
             }
-            Value::String(name) => {
-                let at = label.find(name.as_str()).map(|b| label[..b].chars().count());
-                at.map(|a| (a, a + name.chars().count()))
-            }
-            _ => None,
+            ParameterLabel::Simple(name) => match label.find(&name) {
+                Some(b) => {
+                    let a = label[..b].chars().count();
+                    (a, a + name.chars().count())
+                }
+                None => (0, 0),
+            },
         };
-        params.push(place.unwrap_or((0, 0)));
-        param_docs.push(markdown(&p["documentation"]));
+        params.push(place);
+        param_docs.push(doc(p.documentation));
     }
-    let active = s["activeParameter"].as_u64().or(v["activeParameter"].as_u64()).unwrap_or(0) as usize;
-    Some(Signature { label, params, param_docs, active, doc: markdown(&s["documentation"]) })
+    let active = s.active_parameter.or(active_top).unwrap_or(0) as usize;
+    Some(Signature { label, params, param_docs, active, doc: doc(s.documentation) })
 }
 
-fn target(v: &Value) -> Option<Target> {
-    let v = match v {
-        Value::Array(a) => a.first()?,
-        v => v,
+fn target(r: GotoDefinitionResponse) -> Option<Target> {
+    let (uri, at) = match r {
+        GotoDefinitionResponse::Scalar(l) => (l.uri, l.range.start),
+        GotoDefinitionResponse::Array(ls) => {
+            let l = ls.into_iter().next()?;
+            (l.uri, l.range.start)
+        }
+        GotoDefinitionResponse::Link(ls) => {
+            let l = ls.into_iter().next()?;
+            (l.target_uri, l.target_selection_range.start)
+        }
     };
-    let (u, range) = if v["targetUri"].is_string() {
-        (v["targetUri"].as_str()?, &v["targetSelectionRange"])
-    } else {
-        (v["uri"].as_str()?, &v["range"])
-    };
-    let path = u.parse::<lsp_types::Uri>().ok()?.get_file_path()?;
-    Some(Target { path, pos: pos(&range["start"]) })
+    Some(Target { path: uri.get_file_path()?, pos: pos(at) })
+}
+
+fn diags(p: PublishDiagnosticsParams) -> Vec<Diag> {
+    p.diagnostics
+        .into_iter()
+        .map(|d| Diag {
+            start: pos(d.range.start),
+            end: pos(d.range.end),
+            severity: match d.severity {
+                Some(DiagnosticSeverity::ERROR) => Severity::Error,
+                Some(DiagnosticSeverity::WARNING) => Severity::Warning,
+                Some(DiagnosticSeverity::INFORMATION) => Severity::Info,
+                _ => Severity::Hint,
+            },
+            message: d.message,
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy)]
@@ -170,9 +211,9 @@ enum Want {
 pub struct LuaService {
     client: Option<Client>,
     /// Requests sent, by the server's number: (ours, what).
-    sent: Vec<(i64, u64, Want)>,
+    sent: Vec<(Id, u64, Want)>,
     /// Waiting for the server to answer `initialize`.
-    init: Option<i64>,
+    init: Option<Id>,
     queued: VecDeque<(String, Value, Option<(u64, Want)>)>,
     next: u64,
     uri: String,
@@ -290,7 +331,7 @@ impl LuaService {
 
     fn take(&mut self, m: Incoming) {
         match m {
-            Incoming::Reply { id, result } if Some(id) == self.init => {
+            Incoming::Reply { id, result } if self.init.as_ref() == Some(&id) => {
                 self.init = None;
                 if let Err(e) = result {
                     self.error = Some(format!("the Lua language server failed to start: {e}"));
@@ -309,45 +350,28 @@ impl LuaService {
                 let v = result.unwrap_or(Value::Null);
                 self.out.push(match want {
                     Want::Completion => {
-                        let items = v.get("items").unwrap_or(&v);
-                        Answer::Completion {
-                            req,
-                            items: items.as_array().map(|a| a.iter().map(item).collect()).unwrap_or_default(),
-                            incomplete: v["isIncomplete"].as_bool().unwrap_or(false),
-                        }
+                        let (items, incomplete) = match typed(v) {
+                            Some(CompletionResponse::Array(items)) => (items, false),
+                            Some(CompletionResponse::List(l)) => (l.items, l.is_incomplete),
+                            None => (Vec::new(), false),
+                        };
+                        Answer::Completion { req, items: items.into_iter().map(item).collect(), incomplete }
                     }
-                    Want::Resolve(of, index) => Answer::Resolved {
-                        req: of,
-                        index,
-                        doc: markdown(&v["documentation"]),
-                        detail: v["detail"].as_str().map(str::to_owned),
-                    },
-                    Want::Hover => Answer::Hover { req, markdown: markdown(&v["contents"]) },
-                    Want::Signature => Answer::Signature { req, sig: signature(&v) },
-                    Want::Definition => Answer::Definition { req, target: target(&v) },
+                    Want::Resolve(of, index) => {
+                        let it: Option<CompletionItem> = typed(v);
+                        let (doc, detail) = it.map(|i| (doc(i.documentation), i.detail)).unwrap_or_default();
+                        Answer::Resolved { req: of, index, doc, detail }
+                    }
+                    Want::Hover => Answer::Hover { req, markdown: typed(v).and_then(hover) },
+                    Want::Signature => Answer::Signature { req, sig: typed(v).and_then(signature) },
+                    Want::Definition => Answer::Definition { req, target: typed(v).and_then(target) },
                 });
             }
             Incoming::Notify { method, params } if method == "textDocument/publishDiagnostics" => {
-                if params["uri"].as_str() != Some(self.uri.as_str()) {
-                    return;
+                let Some(p) = typed::<PublishDiagnosticsParams>(params) else { return };
+                if p.uri.as_str() == self.uri {
+                    self.out.push(Answer::Diagnostics(diags(p)));
                 }
-                let diags = params["diagnostics"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|d| Diag {
-                        start: pos(&d["range"]["start"]),
-                        end: pos(&d["range"]["end"]),
-                        severity: match d["severity"].as_u64() {
-                            Some(1) => Severity::Error,
-                            Some(2) => Severity::Warning,
-                            Some(3) => Severity::Info,
-                            _ => Severity::Hint,
-                        },
-                        message: d["message"].as_str().unwrap_or_default().to_owned(),
-                    })
-                    .collect();
-                self.out.push(Answer::Diagnostics(diags));
             }
             Incoming::Notify { .. } => {}
             Incoming::Gone(e) => {
@@ -421,7 +445,7 @@ impl Service for LuaService {
         if let Some(e) = &self.error {
             return Some(e.clone());
         }
-        self.init.map(|_| "starting the Lua language server".to_owned())
+        self.init.as_ref().map(|_| "starting the Lua language server".to_owned())
     }
 }
 

@@ -1,13 +1,18 @@
-//! Syntax colours for C declarations and Lua scripts, with the shared
-//! highlighter tones (see tui::codeblock): keywords `highlight`, strings
-//! `success`, numbers `warning`, types and known names `info`, comments
-//! italic `fg-muted`.
+//! Syntax colours for C declarations and Lua scripts. `syntect` parses with
+//! Sublime Text's grammars; its scopes map onto the shared highlighter tones
+//! (see tui::codeblock): keywords `highlight`, strings `success`, numbers
+//! `warning`, types `info`, calls `accent`, comments italic `fg-muted`.
 
 use std::ops::Range;
+use std::sync::LazyLock;
 
 use egui::Color32;
+use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
+use syntect::util::LinesWithEndings;
 
 use crate::tui::tokens::Palette;
+
+static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Lang {
@@ -20,6 +25,15 @@ impl Lang {
         match p.extension().and_then(|e| e.to_str()) {
             Some("lua") => Lang::Lua,
             _ => Lang::C,
+        }
+    }
+
+    /// From a Markdown fence's info string.
+    pub fn from_fence(info: &str) -> Option<Lang> {
+        match info.split_whitespace().next()? {
+            "lua" => Some(Lang::Lua),
+            "c" | "h" | "cpp" | "c++" => Some(Lang::C),
+            _ => None,
         }
     }
 
@@ -36,6 +50,11 @@ impl Lang {
             Lang::C => "c",
             Lang::Lua => "lua",
         }
+    }
+
+    fn syntax(self) -> &'static SyntaxReference {
+        let ss = &*SYNTAXES;
+        ss.find_syntax_by_extension(self.id()).unwrap_or_else(|| ss.find_syntax_plain_text())
     }
 }
 
@@ -69,168 +88,74 @@ impl Kind {
     }
 }
 
-const C_KEYWORDS: &[&str] = &[
-    "typedef", "struct", "union", "enum", "const", "volatile", "extern", "static", "inline",
-    "sizeof", "return", "if", "else", "for", "while", "do", "switch", "case", "default", "break",
-    "continue", "goto", "__cdecl", "__stdcall", "__fastcall", "__thiscall", "__declspec",
-    "__attribute__", "_cdecl", "_stdcall", "WINAPI", "APIENTRY", "CALLBACK", "NTAPI", "restrict",
-];
-
-const C_TYPES: &[&str] = &[
-    "void", "char", "short", "int", "long", "float", "double", "signed", "unsigned", "bool",
-    "_Bool", "wchar_t", "__int8", "__int16", "__int32", "__int64", "size_t", "intptr_t",
-    "uintptr_t", "int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t", "uint32_t",
-    "uint64_t",
-];
-
-const LUA_KEYWORDS: &[&str] = &[
-    "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "goto", "if", "in",
-    "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while",
-];
-
-const LUA_KNOWN: &[&str] = &[
-    "dlli", "ffi", "jit", "bit", "string", "table", "math", "io", "os", "coroutine", "debug",
-    "print", "pairs", "ipairs", "select", "type", "tostring", "tonumber", "error", "assert",
-    "pcall", "xpcall", "setmetatable", "getmetatable", "rawget", "rawset", "require", "self",
-];
-
-/// A Lua long bracket at `i` (`[[`, `[==[`): its level.
-fn long_open(c: &[char], i: usize) -> Option<usize> {
-    if c.get(i) != Some(&'[') {
-        return None;
-    }
-    let mut j = i + 1;
-    while c.get(j) == Some(&'=') {
-        j += 1;
-    }
-    (c.get(j) == Some(&'[')).then_some(j - i - 1)
-}
-
-/// The end (past the close) of a long bracket of `level` starting at `from`.
-fn long_close(c: &[char], from: usize, level: usize) -> usize {
-    let mut i = from;
-    while i < c.len() {
-        if c[i] == ']' {
-            let mut j = i + 1;
-            let mut n = 0;
-            while c.get(j) == Some(&'=') {
-                j += 1;
-                n += 1;
-            }
-            if n == level && c.get(j) == Some(&']') {
-                return j + 1;
-            }
+/// The tone for the innermost scope that has one.
+fn kind(stack: &ScopeStack) -> Kind {
+    const MAP: &[(&str, Kind)] = &[
+        ("comment", Kind::Comment),
+        ("punctuation.definition.comment", Kind::Comment),
+        ("string", Kind::String),
+        ("constant.character", Kind::String),
+        ("constant.numeric", Kind::Number),
+        ("keyword.control.import", Kind::Directive),
+        ("punctuation.definition.directive", Kind::Directive),
+        ("punctuation.definition.preprocessor", Kind::Directive),
+        ("keyword.operator", Kind::Plain),
+        ("keyword", Kind::Keyword),
+        ("storage.modifier", Kind::Keyword),
+        ("constant.language", Kind::Keyword),
+        ("variable.language", Kind::Keyword),
+        ("storage.type", Kind::Type),
+        ("support.type", Kind::Type),
+        ("entity.name.type", Kind::Type),
+        ("entity.name.struct", Kind::Type),
+        ("entity.name.enum", Kind::Type),
+        ("entity.name.union", Kind::Type),
+        ("support.class", Kind::Type),
+        ("entity.name.function", Kind::Call),
+        ("support.function", Kind::Call),
+        ("variable.function", Kind::Call),
+    ];
+    static SCOPES: LazyLock<Vec<(Scope, Kind)>> = LazyLock::new(|| {
+        MAP.iter().filter_map(|(s, k)| Scope::new(s).ok().map(|s| (s, *k))).collect()
+    });
+    for scope in stack.as_slice().iter().rev() {
+        if let Some((_, k)) = SCOPES.iter().find(|(s, _)| s.is_prefix_of(*scope)) {
+            return *k;
         }
-        i += 1;
     }
-    c.len()
+    Kind::Plain
 }
 
-/// Coloured spans over the text, as char ranges, in order.
+/// Coloured spans over the text, as char ranges, in order. Plain text has
+/// no span.
 pub fn spans(lang: Lang, text: &str) -> Vec<(Range<usize>, Kind)> {
-    let c: Vec<char> = text.chars().collect();
+    let mut state = ParseState::new(lang.syntax());
+    let mut stack = ScopeStack::new();
     let mut out: Vec<(Range<usize>, Kind)> = Vec::new();
-    let mut i = 0;
-    let mut line_start = true;
-    while i < c.len() {
-        let ch = c[i];
-        let start = i;
-        let kind;
-        if ch == '\n' {
-            line_start = true;
-            i += 1;
-            continue;
+    let mut base = 0; // chars before this line
+    let mut push = |r: Range<usize>, k: Kind, out: &mut Vec<(Range<usize>, Kind)>| {
+        if r.is_empty() || k == Kind::Plain {
+            return;
         }
-        if ch.is_whitespace() {
-            i += 1;
-            continue;
+        match out.last_mut() {
+            Some((last, lk)) if *lk == k && last.end == r.start => last.end = r.end,
+            _ => out.push((r, k)),
         }
-        let was_line_start = line_start;
-        line_start = false;
-        match lang {
-            Lang::C if ch == '/' && c.get(i + 1) == Some(&'/') => {
-                while i < c.len() && c[i] != '\n' {
-                    i += 1;
-                }
-                kind = Kind::Comment;
-            }
-            Lang::C if ch == '/' && c.get(i + 1) == Some(&'*') => {
-                i += 2;
-                while i < c.len() && !(c[i] == '*' && c.get(i + 1) == Some(&'/')) {
-                    i += 1;
-                }
-                i = (i + 2).min(c.len());
-                kind = Kind::Comment;
-            }
-            Lang::C if ch == '#' && was_line_start => {
-                // The directive word; the rest of the line reads as code.
-                i += 1;
-                while i < c.len() && (c[i] == ' ' || c[i] == '\t') {
-                    i += 1;
-                }
-                while i < c.len() && c[i].is_alphanumeric() {
-                    i += 1;
-                }
-                kind = Kind::Directive;
-            }
-            Lang::Lua if ch == '-' && c.get(i + 1) == Some(&'-') => {
-                i += 2;
-                if let Some(level) = long_open(&c, i) {
-                    i = long_close(&c, i + level + 2, level);
-                } else {
-                    while i < c.len() && c[i] != '\n' {
-                        i += 1;
-                    }
-                }
-                kind = Kind::Comment;
-            }
-            Lang::Lua if long_open(&c, i).is_some() => {
-                let level = long_open(&c, i).unwrap_or(0);
-                i = long_close(&c, i + level + 2, level);
-                kind = Kind::String;
-            }
-            _ if ch == '"' || ch == '\'' => {
-                i += 1;
-                while i < c.len() && c[i] != ch && c[i] != '\n' {
-                    if c[i] == '\\' {
-                        i += 1;
-                    }
-                    i += 1;
-                }
-                i = (i + 1).min(c.len());
-                kind = Kind::String;
-            }
-            _ if ch.is_ascii_digit() || (ch == '.' && c.get(i + 1).is_some_and(|d| d.is_ascii_digit())) => {
-                while i < c.len() && (c[i].is_ascii_alphanumeric() || c[i] == '.' || c[i] == '_') {
-                    i += 1;
-                }
-                kind = Kind::Number;
-            }
-            _ if ch == '_' || ch.is_alphabetic() => {
-                while i < c.len() && (c[i] == '_' || c[i].is_alphanumeric()) {
-                    i += 1;
-                }
-                let w: String = c[start..i].iter().collect();
-                let mut j = i;
-                while j < c.len() && c[j] == ' ' {
-                    j += 1;
-                }
-                let called = c.get(j) == Some(&'(');
-                kind = match lang {
-                    Lang::C if C_KEYWORDS.contains(&w.as_str()) => Kind::Keyword,
-                    Lang::C if C_TYPES.contains(&w.as_str()) => Kind::Type,
-                    Lang::Lua if LUA_KEYWORDS.contains(&w.as_str()) => Kind::Keyword,
-                    Lang::Lua if LUA_KNOWN.contains(&w.as_str()) => Kind::Type,
-                    _ if called => Kind::Call,
-                    _ => Kind::Plain,
-                };
-            }
-            _ => {
-                i += 1;
-                continue;
-            }
+    };
+    for line in LinesWithEndings::from(text) {
+        let ops = state.parse_line(line, &SYNTAXES).unwrap_or_default();
+        // Byte offsets in the line -> chars in the text.
+        let chars_to = |b: usize| base + line[..b].chars().count();
+        // The line break isn't coloured.
+        let body = line.trim_end_matches(['\n', '\r']).len();
+        let mut last = 0;
+        for (b, op) in ops {
+            push(chars_to(last.min(body))..chars_to(b.min(body)), kind(&stack), &mut out);
+            let _ = stack.apply(&op);
+            last = b;
         }
-        out.push((start..i, kind));
+        push(chars_to(last.min(body))..chars_to(body), kind(&stack), &mut out);
+        base += line.chars().count();
     }
     out
 }
@@ -246,25 +171,28 @@ mod tests {
 
     #[test]
     fn colours_c() {
-        let k = kinds(Lang::C, "#define X 0x20 /* hi */\nint __cdecl F(const char* s); // end");
-        assert_eq!(k[0], ("#define".into(), Kind::Directive));
-        assert!(k.contains(&("0x20".into(), Kind::Number)));
-        assert!(k.contains(&("/* hi */".into(), Kind::Comment)));
-        assert!(k.contains(&("int".into(), Kind::Type)));
-        assert!(k.contains(&("__cdecl".into(), Kind::Keyword)));
-        assert!(k.contains(&("F".into(), Kind::Call)));
-        assert!(k.contains(&("// end".into(), Kind::Comment)));
+        let k = kinds(Lang::C, "#define X 0x20 /* hi */\nint __cdecl F(const char* s); // end\n");
+        assert!(k.contains(&("#define".into(), Kind::Directive)), "{k:?}");
+        assert!(k.contains(&("F".into(), Kind::Call)), "{k:?}");
+        assert!(k.contains(&("0x20".into(), Kind::Number)), "{k:?}");
+        assert!(k.contains(&("/* hi */".into(), Kind::Comment)), "{k:?}");
+        assert!(k.contains(&("int".into(), Kind::Type)), "{k:?}");
+        assert!(k.contains(&("const".into(), Kind::Keyword)), "{k:?}");
+        assert!(k.contains(&("// end".into(), Kind::Comment)), "{k:?}");
     }
 
     #[test]
     fn colours_lua() {
-        let k = kinds(Lang::Lua, "local s = [[long\nstring]] --[==[ c\n ]==] dlli.load('x') -- c");
-        assert_eq!(k[0], ("local".into(), Kind::Keyword));
-        assert!(k.contains(&("[[long\nstring]]".into(), Kind::String)));
-        assert!(k.contains(&("--[==[ c\n ]==]".into(), Kind::Comment)));
-        assert!(k.contains(&("dlli".into(), Kind::Type)));
-        assert!(k.contains(&("load".into(), Kind::Call)));
-        assert!(k.contains(&("'x'".into(), Kind::String)));
-        assert!(k.contains(&("-- c".into(), Kind::Comment)));
+        let k = kinds(Lang::Lua, "local s = [[long\nstring]] --[==[ c\n ]==] print('x', 12) -- c\n");
+        assert_eq!(k[0], ("local".into(), Kind::Keyword), "{k:?}");
+        // Spans stop at line ends.
+        assert!(k.contains(&("[[long".into(), Kind::String)), "{k:?}");
+        assert!(k.contains(&("string]]".into(), Kind::String)), "{k:?}");
+        assert!(k.contains(&("--[==[ c".into(), Kind::Comment)), "{k:?}");
+        assert!(k.contains(&(" ]==]".into(), Kind::Comment)), "{k:?}");
+        assert!(k.contains(&("print".into(), Kind::Call)), "{k:?}");
+        assert!(k.contains(&("'x'".into(), Kind::String)), "{k:?}");
+        assert!(k.contains(&("12".into(), Kind::Number)), "{k:?}");
+        assert!(k.contains(&("-- c".into(), Kind::Comment)), "{k:?}");
     }
 }
