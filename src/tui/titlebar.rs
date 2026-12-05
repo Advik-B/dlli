@@ -27,10 +27,21 @@ enum Btn {
     Close,
 }
 
-pub fn titlebar<A: Clone>(ui: &mut Ui, rect: Rect, menus: &[Menu<A>], title: &str) -> TitleOut<A> {
+/// The bar of the window `hwnd` (from [`win::main_window`] or [`win::adopt`];
+/// 0 if it has none, and then dragging goes through egui). `name` follows the
+/// `>` mark.
+pub fn titlebar<A: Clone>(
+    ui: &mut Ui,
+    rect: Rect,
+    hwnd: isize,
+    name: &str,
+    menus: &[Menu<A>],
+    title: &str,
+) -> TitleOut<A> {
     let ctx = ui.ctx().clone();
     let p = pal(&ctx);
-    let id = Id::unique("titlebar");
+    let id = Id::unique(("titlebar", hwnd));
+    let native = win::NATIVE && hwnd != 0;
     let (maximized, focused) = ctx.input(|i| {
         (
             i.viewport().maximized.unwrap_or(false),
@@ -42,7 +53,7 @@ pub fn titlebar<A: Clone>(ui: &mut Ui, rect: Rect, menus: &[Menu<A>], title: &st
 
     // Empty title-bar cells: drag and double-click (non-Windows fallback; Windows does it natively).
     let caption = ui.interact(rect, id.with("caption"), Sense::click_and_drag());
-    if !win::NATIVE {
+    if !native {
         if caption.drag_started() {
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
         }
@@ -56,7 +67,7 @@ pub fn titlebar<A: Clone>(ui: &mut Ui, rect: Rect, menus: &[Menu<A>], title: &st
     let mut x = rect.min.x + CW;
     x = term.text(Pos2::new(x, ty), ">", Ink::new(p.highlight).bold());
     x += CW;
-    x = term.text(Pos2::new(x, ty), "dlli", Ink::new(p.fg_bar).bold());
+    x = term.text(Pos2::new(x, ty), name, Ink::new(p.fg_bar).bold());
     x += CW;
 
     let bar = menubar(ui, id.with("menus"), x, rect, menus);
@@ -88,14 +99,14 @@ pub fn titlebar<A: Clone>(ui: &mut Ui, rect: Rect, menus: &[Menu<A>], title: &st
 
     for (r, which) in [(min_r, Btn::Min), (max_r, Btn::Max), (close_r, Btn::Close)] {
         let resp = ui.interact(r, id.with(("btn", which as u8)), Sense::click());
-        let native_max = win::NATIVE && which == Btn::Max;
+        let native_max = native && which == Btn::Max;
         let hovered = if native_max {
-            win::max_hovered()
+            win::max_hovered(hwnd)
         } else {
             resp.hovered()
         };
         let pressed = if native_max {
-            win::max_pressed()
+            win::max_pressed(hwnd)
         } else {
             resp.is_pointer_button_down_on()
         };
@@ -115,7 +126,7 @@ pub fn titlebar<A: Clone>(ui: &mut Ui, rect: Rect, menus: &[Menu<A>], title: &st
         if resp.clicked() {
             match which {
                 Btn::Min => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
-                Btn::Max if !win::NATIVE => {
+                Btn::Max if !native => {
                     ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized))
                 }
                 Btn::Max => {}
@@ -139,12 +150,12 @@ pub fn titlebar<A: Clone>(ui: &mut Ui, rect: Rect, menus: &[Menu<A>], title: &st
     if bar.open {
         no_drag.push(phys(rect));
     }
-    win::publish(win::Hits {
+    win::publish(hwnd, win::Hits {
         caption: phys(rect),
         max_button: phys(max_r),
         no_drag,
     });
-    win::set_border(if focused { p.accent } else { p.border });
+    win::set_border(hwnd, if focused { p.accent } else { p.border });
 
     TitleOut { action: bar.action }
 }

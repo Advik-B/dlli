@@ -34,10 +34,11 @@ const HEADER: &str = "\
 #                 (0: no limit)
 # recent          files opened lately, newest first (up to 8)
 # [window]        where the window was: position and size in points
+# [call_window]   where the Call window was, the same way
 # [layout.*]      the dock: panels in each region, the front tab (`active`,
 #                 counting from 0) and the size in cells (columns or rows).
 #                 Panels: structure dependencies overview headers sections
-#                 exports imports resources hex call details strings log
+#                 exports imports resources hex details strings log
 
 ";
 
@@ -69,6 +70,9 @@ pub struct Settings {
     pub recent: Vec<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window: Option<Window>,
+    /// Where the Call window was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub call_window: Option<Window>,
     #[serde(deserialize_with = "partial_layout")]
     pub layout: Layout<PanelId>,
 }
@@ -86,6 +90,7 @@ impl Default for Settings {
             call_timeout: 10,
             recent: Vec::new(),
             window: None,
+            call_window: None,
             layout: default_layout(),
         }
     }
@@ -97,7 +102,7 @@ pub fn default_layout() -> Layout<PanelId> {
         left: Region::new(vec![Structure, Dependencies], 26),
         center: Region::new(
             vec![
-                Overview, Headers, Sections, Exports, Imports, Resources, Hex, Call,
+                Overview, Headers, Sections, Exports, Imports, Resources, Hex,
             ],
             0,
         ),
@@ -377,25 +382,57 @@ impl Config {
     }
 }
 
+/// A panel's name in the file. One this dlli doesn't have (`call`, from
+/// before Call got a window of its own) reads as None and is dropped.
+struct Known(Option<PanelId>);
+
+impl<'de> Deserialize<'de> for Known {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::IntoDeserializer;
+        let name = String::deserialize(d)?;
+        let de: serde::de::value::StrDeserializer<'_, serde::de::value::Error> = name.as_str().into_deserializer();
+        Ok(Known(PanelId::deserialize(de).ok()))
+    }
+}
+
 /// `[layout]` in the file may name only some regions; the rest keep their defaults.
 fn partial_layout<'de, D: Deserializer<'de>>(d: D) -> Result<Layout<PanelId>, D::Error> {
     #[derive(Deserialize, Default)]
     #[serde(default)]
     struct Partial {
-        left: Option<Region<PanelId>>,
-        right: Option<Region<PanelId>>,
-        bottom: Option<Region<PanelId>>,
-        center: Option<Region<PanelId>>,
-        floating: Option<Vec<Floating<PanelId>>>,
+        left: Option<Region<Known>>,
+        right: Option<Region<Known>>,
+        bottom: Option<Region<Known>>,
+        center: Option<Region<Known>>,
+        floating: Option<Vec<Floating<Known>>>,
     }
+    let known = |r: Region<Known>| Region {
+        panels: r.panels.into_iter().filter_map(|k| k.0).collect(),
+        active: r.active,
+        size: r.size,
+    };
     let p = Partial::deserialize(d)?;
     let def = default_layout();
     Ok(Layout {
-        left: p.left.unwrap_or(def.left),
-        right: p.right.unwrap_or(def.right),
-        bottom: p.bottom.unwrap_or(def.bottom),
-        center: p.center.unwrap_or(def.center),
-        floating: p.floating.unwrap_or_default(),
+        left: p.left.map_or(def.left, known),
+        right: p.right.map_or(def.right, known),
+        bottom: p.bottom.map_or(def.bottom, known),
+        center: p.center.map_or(def.center, known),
+        floating: p
+            .floating
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|f| {
+                Some(Floating {
+                    panel: f.panel.0?,
+                    x: f.x,
+                    y: f.y,
+                    cols: f.cols,
+                    rows: f.rows,
+                    collapsed: f.collapsed,
+                })
+            })
+            .collect(),
     })
 }
 
@@ -495,5 +532,34 @@ height = 600
         assert_eq!(s.layout.left.size, 8);
         // Hex appears in the default center too, but only the first stays.
         assert!(!s.layout.center.panels.contains(&PanelId::Hex));
+    }
+
+    #[test]
+    fn old_call_panel_is_dropped_from_the_layout() {
+        let s = from_text(
+            "[layout.bottom]\npanels = [\"strings\"]\n\
+             [layout.center]\npanels = [\"overview\", \"call\", \"hex\"]\nactive = 1\n\
+             [[layout.floating]]\npanel = \"call\"\nx = 1\ny = 1\ncols = 40\nrows = 10\n\
+             [[layout.floating]]\npanel = \"log\"\nx = 2\ny = 2\ncols = 40\nrows = 10\n",
+        )
+        .unwrap();
+        assert_eq!(s.layout.center.panels, vec![PanelId::Overview, PanelId::Hex]);
+        assert_eq!(s.layout.floating.len(), 1);
+        assert_eq!(s.layout.floating[0].panel, PanelId::Log);
+    }
+
+    #[test]
+    fn call_window_round_trips() {
+        let s = Settings {
+            call_window: Some(Window {
+                x: 5,
+                y: 6,
+                width: 900,
+                height: 600,
+                maximized: false,
+            }),
+            ..Settings::default()
+        };
+        assert_eq!(from_text(&to_text(&s)).unwrap().call_window, s.call_window);
     }
 }

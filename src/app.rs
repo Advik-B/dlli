@@ -5,6 +5,7 @@ use std::sync::mpsc::{Receiver, channel};
 
 use egui::{Context, Key, KeyboardShortcut, Modifiers, Pos2, Rect, Ui, Vec2, ViewportCommand};
 
+use crate::call::{self, CallView};
 use crate::config::{self, Config, Event, RECENT_MAX, Settings, default_layout};
 use crate::panels::{self, Cx, LogLine, Nav, PanelId, Sel, Views};
 use crate::pe::PeDoc;
@@ -46,6 +47,7 @@ pub enum Cmd {
     Fullscreen,
     About,
     RunExport,
+    CallWindow,
     CallTimeout(u64),
 }
 
@@ -70,6 +72,8 @@ pub struct App {
     generation: u64,
     focused: PanelId,
     views: Views,
+    /// The Call window and what it's calling.
+    call: CallView,
     sel: Sel,
     log: Vec<LogLine>,
     toasts: Toasts,
@@ -106,6 +110,7 @@ impl App {
             generation: 0,
             focused: PanelId::Overview,
             views: Views::default(),
+            call: CallView::default(),
             sel: Sel::None,
             log: Vec::new(),
             toasts: Toasts::default(),
@@ -177,40 +182,12 @@ impl App {
 
     /// Remembers where the window is, in whole points, unless it is maximised or minimised.
     fn track_window(&mut self, ctx: &Context) {
-        let (outer, inner, max, min) = ctx.input(|i| {
-            let v = i.viewport();
-            (
-                v.outer_rect,
-                v.inner_rect,
-                v.maximized.unwrap_or(false),
-                v.minimized.unwrap_or(false),
-            )
-        });
-        if min {
-            return;
-        }
-        if max {
-            if let Some(w) = &mut self.s.window {
-                w.maximized = true;
-            }
-            return;
-        }
-        if let (Some(o), Some(i)) = (outer, inner) {
-            self.s.window = Some(config::Window {
-                x: o.min.x.round() as i32,
-                y: o.min.y.round() as i32,
-                width: i.width().round() as i32,
-                height: i.height().round() as i32,
-                maximized: false,
-            });
-        }
+        track(ctx, &mut self.s.window);
     }
 
-    /// A new file: fresh views, except the Call panel keeps its runs.
+    /// A new file: fresh views. (The Call window keeps its runs: it's apart.)
     fn reset_views(&mut self) {
-        let call = std::mem::take(&mut self.views.call);
         self.views = Views::default();
-        self.views.call = call;
     }
 
     fn log(&mut self, level: Level, text: impl Into<String>) {
@@ -363,6 +340,12 @@ impl App {
                     .checked(self.s.layout.is_open(p))
             })
             .collect();
+        // After Hex, where the Call panel was.
+        let at = PanelId::ALL.iter().position(|&p| p == PanelId::Hex).map_or(view.len(), |i| i + 1);
+        view.insert(
+            at,
+            Item::new("Call window", Cmd::CallWindow).key("alt+8").checked(self.call.open),
+        );
         view.push(Item::Separator);
         view.extend(Theme::ALL.iter().map(|&t| {
             Item::new(format!("Theme: {}", t.name()), Cmd::Theme(t)).checked(self.s.theme == t)
@@ -529,8 +512,14 @@ impl App {
             Cmd::About => self.about = true,
             Cmd::RunExport => {
                 if let Sel::Export(i) = self.sel {
-                    self.views.call.target_export(i);
-                    self.show(PanelId::Call);
+                    self.call.open_on(i);
+                }
+            }
+            Cmd::CallWindow => {
+                // On the export selected in dlli, if it's not on one yet.
+                match self.sel {
+                    Sel::Export(i) if self.call.export.is_none() => self.call.open_on(i),
+                    _ => self.call.show(),
                 }
             }
             Cmd::CallTimeout(s) => self.s.call_timeout = s,
@@ -550,10 +539,7 @@ impl App {
         let Some(doc) = &self.doc else { return };
         match nav {
             Nav::Show(p) => self.show(p),
-            Nav::Call(i) => {
-                self.views.call.target_export(i);
-                self.show(PanelId::Call);
-            }
+            Nav::Call(i) => self.call.open_on(i),
             Nav::Hex(off) => {
                 let off = off.min(doc.bytes.len().saturating_sub(1));
                 let rows = doc.bytes.len().div_ceil(16);
@@ -644,12 +630,15 @@ impl App {
                 Key::Num5,
                 Key::Num6,
                 Key::Num7,
-                Key::Num8,
             ];
             for (k, p) in digits.into_iter().zip(PanelId::ALL) {
                 if i.consume_key(Modifiers::ALT, k) {
                     run.push(Cmd::Show(p));
                 }
+            }
+            // Where the Call panel's key was: the Call window.
+            if i.consume_key(Modifiers::ALT, Key::Num8) {
+                run.push(Cmd::CallWindow);
             }
         });
         for c in run {
@@ -675,15 +664,6 @@ impl App {
                 ("↓/j", "down"),
                 ("/", "filter"),
                 ("enter", "hex"),
-            ]),
-            PanelId::Call => b.extend([
-                ("↑↓", "move"),
-                ("enter", "edit"),
-                ("[ ]", "choose"),
-                ("←/→", "fold"),
-                ("f5", "run"),
-                ("s", "stop"),
-                ("e", "declare"),
             ]),
             PanelId::Imports | PanelId::Structure | PanelId::Dependencies | PanelId::Resources => b
                 .extend([
@@ -1105,6 +1085,39 @@ fn parse_goto(s: &str, doc: &PeDoc) -> Result<usize, String> {
     Ok(off)
 }
 
+/// Keeps `slot` on where the current viewport's window is, in whole points.
+/// Maximised, only that is noted (the size to restore to stays); minimised,
+/// nothing changes.
+pub fn track(ctx: &Context, slot: &mut Option<config::Window>) {
+    let (outer, inner, max, min) = ctx.input(|i| {
+        let v = i.viewport();
+        (
+            v.outer_rect,
+            v.inner_rect,
+            v.maximized.unwrap_or(false),
+            v.minimized.unwrap_or(false),
+        )
+    });
+    if min {
+        return;
+    }
+    if max {
+        if let Some(w) = slot {
+            w.maximized = true;
+        }
+        return;
+    }
+    if let (Some(o), Some(i)) = (outer, inner) {
+        *slot = Some(config::Window {
+            x: o.min.x.round() as i32,
+            y: o.min.y.round() as i32,
+            width: i.width().round() as i32,
+            height: i.height().round() as i32,
+            maximized: false,
+        });
+    }
+}
+
 impl eframe::App for App {
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
         [0.0; 4]
@@ -1114,8 +1127,8 @@ impl eframe::App for App {
     /// screen would never get windows of their own: ask for it to run anyway.
     /// Once they have windows, eframe keeps it running for them.
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
-        if self.s.floats_stay
-            && !self.s.layout.floating.is_empty()
+        // The Call window, likewise, keeps going while dlli is down.
+        if ((self.s.floats_stay && !self.s.layout.floating.is_empty()) || self.call.open)
             && ctx.input(|i| i.viewport().minimized == Some(true))
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
@@ -1126,9 +1139,9 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         let p = pal(&ctx);
         self.poll_loading(&ctx);
-        self.views.call.timeout = std::time::Duration::from_secs(self.s.call_timeout);
-        self.views.call.poll(&ctx);
-        for (level, text) in std::mem::take(&mut self.views.call.log) {
+        self.call.timeout = std::time::Duration::from_secs(self.s.call_timeout);
+        self.call.poll(&ctx);
+        for (level, text) in std::mem::take(&mut self.call.log) {
             self.log(level, text);
         }
         self.track_window(&ctx);
@@ -1195,7 +1208,7 @@ impl eframe::App for App {
             .as_ref()
             .map(|d| format!("{} — {}", d.file_name, d.machine_name()))
             .unwrap_or_default();
-        let tout = titlebar(ui, title_r, &menus, &shown_title);
+        let tout = titlebar(ui, title_r, crate::win::main_window(), "dlli", &menus, &shown_title);
         if let Some(c) = tout.action {
             self.run(&ctx, c);
         }
@@ -1329,6 +1342,14 @@ impl eframe::App for App {
         if self.about {
             self.about_dialog(&ctx);
         }
+        call::window::show(
+            &ctx,
+            &mut self.call,
+            self.doc.as_ref(),
+            self.generation,
+            self.s.demangle,
+            &mut self.s.call_window,
+        );
         // A drop target while files hover over the window.
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
             let painter = ctx.layer_painter(egui::LayerId::new(

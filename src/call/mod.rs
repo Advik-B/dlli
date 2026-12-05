@@ -1,0 +1,436 @@
+//! Call: runs an export of the open file, for real, in a process of its own,
+//! and shows what came back. The module's own code runs (its DllMain, then
+//! the export), so the first call into each file asks first.
+//!
+//! It lives in a window of its own ([`window`]), which draws the form
+//! ([`form`]); what's here is the state behind it and the running of calls.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc::TryRecvError;
+use std::time::{Duration, Instant};
+
+use egui::{Context, Rect};
+
+use crate::ctype::cparse;
+use crate::ctype::encode::{Encoded, default_value, encode, promote};
+use crate::ctype::{Sig, Type, TypeDb};
+use crate::pe::{Kind, PeDoc};
+use crate::runner::wire::{self, Request};
+use crate::runner::{self, Event, Outcome, Running};
+use crate::sigs::{self, Resolved, Sources};
+use crate::tui::list::ListState;
+use crate::tui::pick::PickState;
+use crate::tui::widgets::Level;
+
+pub mod args;
+mod form;
+mod runs;
+pub mod window;
+
+use args::Args;
+use runs::Run;
+
+/// Runs kept for each file.
+const HISTORY_MAX: usize = 50;
+
+#[derive(Default)]
+pub struct CallView {
+    /// The window is up.
+    pub open: bool,
+    /// Bring the window to the front on its next frame.
+    raise: bool,
+    /// A newer Windows metadata on NuGet has been mentioned in the log.
+    told_update: bool,
+    /// The export to call (an index into the file's exports).
+    pub export: Option<usize>,
+    /// The `call_timeout` setting, set by the app each frame.
+    pub timeout: Duration,
+    /// Lines for the Log, taken by the app.
+    pub log: Vec<(Level, String)>,
+    sources: Option<(u64, Sources)>,
+    checked: Option<Instant>,
+    target: Option<Target>,
+    edit: Option<Edit>,
+    /// The dropdown that's open, if any.
+    pick: Option<Pick>,
+    error: Option<String>,
+    /// Asking before the first run of this file's code.
+    confirm: bool,
+    confirmed: HashSet<PathBuf>,
+    running: Option<Pending>,
+    history: HashMap<PathBuf, Vec<Run>>,
+    /// Arguments as you left them, per (file, export).
+    saved: HashMap<(PathBuf, String), (Args, Vec<String>)>,
+    results: ListState,
+    count: u64,
+}
+
+enum Pick {
+    /// The export picker.
+    Export(PickState),
+    /// The choices of the value at this path, dropped from that rect.
+    Choice(Vec<usize>, Rect, PickState),
+}
+
+struct Target {
+    generation: u64,
+    export: usize,
+    res: Resolved,
+    names: Vec<String>,
+    args: Args,
+    list: ListState,
+    open: HashSet<Vec<usize>>,
+    /// Resolved while the PDB or the Windows metadata was still being read.
+    pdb_pending: bool,
+    /// The Windows metadata as it was when this was resolved.
+    winmd: sigs::winmd::Status,
+    /// Why it can't be called.
+    refusal: Option<String>,
+}
+
+struct Edit {
+    path: Vec<usize>,
+    text: String,
+    focus: bool,
+    /// Editing the type of an extra `...` argument, not its value.
+    ty: bool,
+}
+
+/// What each argument is called: its declared name, or `argN`.
+fn arg_names(sig: &Sig, n: usize) -> Vec<String> {
+    (0..n)
+        .map(|k| {
+            sig.params
+                .get(k)
+                .and_then(|p| p.name.clone())
+                .unwrap_or_else(|| format!("arg{}", k + 1))
+        })
+        .collect()
+}
+
+struct Pending {
+    running: Running,
+    file: PathBuf,
+    export: String,
+    sig: Sig,
+    db: Arc<TypeDb>,
+    args: Args,
+    enc: Encoded,
+    loaded: bool,
+    n: u64,
+}
+
+impl CallView {
+    /// Opens the window (or brings it up) on export `i`.
+    pub fn open_on(&mut self, i: usize) {
+        self.pick_export(i);
+        self.show();
+    }
+
+    /// Opens the window, or brings it to the front.
+    pub fn show(&mut self) {
+        self.open = true;
+        self.raise = true;
+    }
+
+    /// Picks the export to call.
+    fn pick_export(&mut self, i: usize) {
+        if self.export != Some(i) {
+            self.export = Some(i);
+            self.edit = None;
+            self.pick = None;
+            self.error = None;
+            self.confirm = false;
+        }
+    }
+
+    /// Takes what the running call has said; called by the app every frame.
+    pub fn poll(&mut self, ctx: &Context) {
+        if !self.told_update
+            && let Some(v) = sigs::winmd::update()
+        {
+            self.told_update = true;
+            self.log.push((
+                Level::Info,
+                format!("Windows API metadata {v} is on NuGet: Settings › Windows metadata gets it"),
+            ));
+        }
+        if self.target.as_ref().is_some_and(|t| t.pdb_pending) {
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
+        let Some(p) = &mut self.running else { return };
+        let mut done = None;
+        loop {
+            match p.running.rx.try_recv() {
+                Ok(Event::Loaded) => p.loaded = true,
+                Ok(Event::Finished(o)) => {
+                    done = Some(*o);
+                    break;
+                }
+                Err(TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(50));
+                    break;
+                }
+                Err(TryRecvError::Disconnected) => break,
+            }
+        }
+        let gone = done.is_some() || matches!(p.running.rx.try_recv(), Err(TryRecvError::Disconnected));
+        if gone && let Some(p) = self.running.take() {
+            if let Some(o) = done {
+                self.finish(p, o);
+            }
+            ctx.request_repaint();
+        }
+    }
+
+    /// Keeps the sources and the target in step with the open file.
+    fn sync(&mut self, doc: &PeDoc, generation: u64) {
+        let Some(ptr) = runner::ptr_size(doc.machine) else {
+            self.sources = None;
+            self.target = None;
+            return;
+        };
+        let now = Instant::now();
+        let check = self
+            .checked
+            .is_none_or(|t| now.duration_since(t) > Duration::from_secs(1));
+        let reload = match &self.sources {
+            Some((g, s)) => *g != generation || (check && s.stale(doc)),
+            None => true,
+        };
+        if check {
+            self.checked = Some(now);
+        }
+        if reload {
+            self.keep_args(doc);
+            let s = Sources::load(doc, ptr, self.sources.as_ref().map(|(_, s)| s));
+            if self.sources.as_ref().is_some_and(|(g, _)| *g == generation) {
+                self.log.push((Level::Info, format!("reread declarations for {}", doc.file_name)));
+            }
+            for e in &s.errors {
+                self.log.push((Level::Warning, format!("declarations: {e}")));
+            }
+            self.sources = Some((generation, s));
+            self.target = None;
+        }
+        // The PDB or the Windows metadata has been read since: resolve again.
+        let changed = self.target.as_ref().is_some_and(|t| {
+            (t.pdb_pending && self.sources.as_ref().is_some_and(|(_, s)| !s.pdb_pending()))
+                || ((check || t.pdb_pending) && sigs::winmd::status(ptr) != t.winmd)
+        });
+        if changed {
+            self.keep_args(doc);
+            self.target = None;
+        }
+        if self.target.as_ref().is_some_and(|t| t.generation != generation) {
+            self.target = None;
+            self.export = None;
+        }
+        let Some(i) = self.export.filter(|&i| i < doc.exports.len()) else {
+            self.target = None;
+            return;
+        };
+        if self.target.as_ref().is_some_and(|t| t.export == i) {
+            return;
+        }
+        self.keep_args(doc);
+        let Some((_, sources)) = &self.sources else { return };
+        let e = &doc.exports[i];
+        let mut res = sources.resolve(doc, e);
+        let winmd = sigs::winmd::status(ptr);
+        sigs::winmd::check_for_update();
+        let pdb_pending = sources.pdb_pending() || winmd == sigs::winmd::Status::Loading;
+        let fresh: Args = res
+            .sig
+            .params
+            .iter()
+            .map(|p| (p.ty.clone(), default_value(&res.db, &p.ty)))
+            .collect();
+        let key = (doc.path.clone(), res.sig.name.clone());
+        let args = match self.saved.get(&key) {
+            // Extra `...` arguments stay while the declared ones still fit.
+            Some((a, extras))
+                if a.len() == fresh.len() + extras.len()
+                    && (extras.is_empty() || res.sig.variadic)
+                    && a.iter()
+                        .zip(&fresh)
+                        .all(|((t, v), (ft, _))| t == ft && args::fits(&res.db, ft, v)) =>
+            {
+                // Extra `...` arguments: their types read again into this TypeDb.
+                let mut out = a[..fresh.len()].to_vec();
+                for ((_, v), text) in a[fresh.len()..].iter().zip(extras) {
+                    if let Ok(ty) = extra_type(&mut res.db, text) {
+                        let v = if args::fits(&res.db, &ty, v) { v.clone() } else { default_value(&res.db, &ty) };
+                        out.push((ty, v));
+                    }
+                }
+                out
+            }
+            _ => fresh,
+        };
+        let refusal = if doc.kind == Kind::Driver {
+            Some("a driver runs in the kernel: it can't be called from here".into())
+        } else if let Some(f) = &e.forward {
+            Some(format!("forwarded to {f}: open that module and call it there"))
+        } else if e.rva.is_none() {
+            Some("an empty slot in the export table".into())
+        } else {
+            None
+        };
+        let names = arg_names(&res.sig, args.len());
+        self.target = Some(Target {
+            generation,
+            export: i,
+            res,
+            names,
+            args,
+            list: ListState::default(),
+            open: HashSet::new(),
+            refusal,
+            pdb_pending,
+            winmd,
+        });
+        self.edit = None;
+    }
+
+    fn keep_args(&mut self, doc: &PeDoc) {
+        if let Some(t) = &self.target {
+            // Extra arguments' types as C: a type's index means nothing in
+            // the next resolve's TypeDb.
+            let extras = t.args[t.res.sig.params.len().min(t.args.len())..]
+                .iter()
+                .map(|(ty, _)| t.res.db.spell(ty, ""))
+                .collect();
+            self.saved
+                .insert((doc.path.clone(), t.res.sig.name.clone()), (t.args.clone(), extras));
+        }
+    }
+
+    fn start(&mut self, doc: &PeDoc) {
+        self.error = None;
+        if self.running.is_some() {
+            return;
+        }
+        let Some(t) = &self.target else { return };
+        if let Some(r) = &t.refusal {
+            self.error = Some(r.clone());
+            return;
+        }
+        if !self.confirmed.contains(&doc.path) && !self.confirm {
+            self.confirm = true;
+            return;
+        }
+        let helper = match runner::helper(doc.machine) {
+            Ok(h) => h,
+            Err(e) => {
+                self.error = Some(e);
+                return;
+            }
+        };
+        let enc = match encode(&t.res.db, &t.res.sig, &t.args) {
+            Ok(e) => e,
+            Err(e) => {
+                self.error = Some(e);
+                return;
+            }
+        };
+        self.confirm = false;
+        self.confirmed.insert(doc.path.clone());
+        let e = &doc.exports[t.export];
+        let export = match &e.name {
+            Some(n) => wire::Export::Name(n.clone()),
+            None => wire::Export::Ordinal(e.ordinal as u16),
+        };
+        let req = Request {
+            module: doc.path.clone(),
+            export,
+            pipe: String::new(),
+            plan: enc.plan.clone(),
+        };
+        self.count += 1;
+        let name = t.res.sig.name.clone();
+        self.log
+            .push((Level::Info, format!("calling {name} in {}", doc.file_name)));
+        self.running = Some(Pending {
+            running: runner::start(helper, req, self.timeout),
+            file: doc.path.clone(),
+            export: name,
+            sig: t.res.sig.clone(),
+            db: t.res.db.clone(),
+            args: t.args.clone(),
+            enc,
+            loaded: false,
+            n: self.count,
+        });
+        self.results = ListState::default();
+    }
+
+    fn finish(&mut self, p: Pending, o: Outcome) {
+        let (lines, level, summary) = runs::run_lines(&p, &o);
+        self.log.push((level, summary));
+        let h = self.history.entry(p.file.clone()).or_default();
+        // The newest run shows its detail; the ones before fold away.
+        for r in h.iter_mut() {
+            r.open = false;
+        }
+        h.insert(0, Run { lines, open: true });
+        h.truncate(HISTORY_MAX);
+        self.results = ListState::default();
+    }
+
+    /// Writes `decls/<file>.h` with this export in it (if it isn't) and opens it.
+    fn declare(&mut self, doc: &PeDoc) {
+        let Some(t) = &self.target else { return };
+        let Some(path) = sigs::decl_path(doc) else {
+            self.error = Some("can't find dlli.exe's folder".into());
+            return;
+        };
+        let e = &doc.exports[t.export];
+        let raw = e.name.clone().unwrap_or_else(|| format!("Ordinal{}", e.ordinal));
+        let names = sigs::candidates(&raw, e.demangled.as_deref());
+        let short = names.last().cloned().unwrap_or(raw);
+        let existing = std::fs::read_to_string(&path).ok();
+        let text = sigs::template(doc, existing.as_deref(), &t.res.db, &t.res.sig, &short);
+        if existing.as_deref() != Some(text.as_str()) {
+            let wrote = path
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|_| std::fs::write(&path, &text));
+            if let Err(err) = wrote {
+                self.error = Some(format!("can't write {}: {err}", path.display()));
+                return;
+            }
+        }
+        // Whatever opens .h files here; dlli rereads it when it's saved.
+        if let Err(err) = std::process::Command::new("explorer").arg(&path).spawn() {
+            self.error = Some(format!("can't open {}: {err}", path.display()));
+        } else {
+            self.log
+                .push((Level::Info, format!("editing {}", path.display())));
+        }
+    }
+}
+
+/// Whether an extra `...` argument of this type can be passed.
+fn extra_ok(db: &TypeDb, ty: &Type) -> bool {
+    match ty.bare() {
+        Type::Void | Type::Opaque(_) => false,
+        Type::Ptr(_) => true,
+        _ => db.complete(ty),
+    }
+}
+
+/// The type of an extra `...` argument, from C (`double`, `LPCWSTR`,
+/// `RECT*`), promoted as C promotes what it passes to `...`.
+fn extra_type(db: &mut Arc<TypeDb>, text: &str) -> Result<Type, String> {
+    let mut d = (**db).clone();
+    let ty = cparse::parse_type(&mut d, text, cparse::Mode::C).map_err(|e| e.to_string())?;
+    let ty = promote(&ty);
+    if !extra_ok(&d, &ty) {
+        return Err(format!("{} can't be passed: declare it first", d.spell(&ty, "")));
+    }
+    *db = Arc::new(d);
+    Ok(ty)
+}

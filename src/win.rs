@@ -11,6 +11,9 @@
 //! - over empty title-bar cells: `HTCAPTION` (drag, edge snap, double-click,
 //!   system menu on right-click).
 //! - along the edges: `HTLEFT` … `HTBOTTOMRIGHT` for native resizing.
+//!
+//! dlli's own window is set up by [`install`]; other windows with this title
+//! bar (the Call window) by [`adopt`]. Each keeps its own rects and button state.
 
 use egui::Rect;
 
@@ -25,9 +28,10 @@ pub struct Hits {
 
 #[cfg(windows)]
 mod imp {
+    use std::collections::HashMap;
     use std::sync::{
-        Mutex, OnceLock,
-        atomic::{AtomicBool, AtomicIsize, Ordering},
+        LazyLock, Mutex, OnceLock,
+        atomic::{AtomicIsize, Ordering},
     };
 
     use egui::{Pos2, Rect};
@@ -55,16 +59,54 @@ mod imp {
 
     use super::Hits;
 
-    static HITS: Mutex<Option<Hits>> = Mutex::new(None);
+    /// What one window with our title bar knows.
+    struct WinState {
+        hits: Option<Hits>,
+        /// Over the maximise button, as Windows tells us.
+        hover: bool,
+        /// The maximise button is held down.
+        pressed: bool,
+        /// The border colour last set, as a COLORREF.
+        border: u32,
+    }
+
+    static WINS: LazyLock<Mutex<HashMap<isize, WinState>>> = LazyLock::new(Default::default);
+    /// winit's window procedure, the same for every window it makes.
     static ORIGINAL: AtomicIsize = AtomicIsize::new(0);
-    static HOVER: AtomicBool = AtomicBool::new(false);
-    static PRESSED: AtomicBool = AtomicBool::new(false);
     static CTX: OnceLock<egui::Context> = OnceLock::new();
 
+    /// Sets up dlli's own window.
     pub fn install(hwnd: isize, ctx: egui::Context) {
         let _ = CTX.set(ctx);
-        let hwnd = hwnd as HWND;
-        HWND_VAL.store(hwnd as isize, Ordering::Relaxed);
+        HWND_VAL.store(hwnd, Ordering::Relaxed);
+        subclass(hwnd as HWND);
+    }
+
+    /// Sets up another of our windows with this title bar, found by its
+    /// title. Returns its handle; calling it again for the same window is fine.
+    pub fn adopt(title: &str) -> Option<isize> {
+        let h = find_window(title)?;
+        subclass(h);
+        Some(h as isize)
+    }
+
+    /// Rounded corners and our window procedure, once per window.
+    fn subclass(hwnd: HWND) {
+        let mut wins = WINS.lock().unwrap();
+        wins.retain(|&h, _| unsafe { IsWindow(h as HWND) } != 0);
+        if wins.contains_key(&(hwnd as isize)) {
+            return;
+        }
+        wins.insert(
+            hwnd as isize,
+            WinState {
+                hits: None,
+                hover: false,
+                pressed: false,
+                border: u32::MAX,
+            },
+        );
+        drop(wins);
         unsafe {
             let pref = DWMWCP_ROUND;
             DwmSetWindowAttribute(
@@ -78,19 +120,25 @@ mod imp {
         }
     }
 
+    /// dlli's own window, or 0 before it is set up.
+    pub fn main_window() -> isize {
+        HWND_VAL.load(Ordering::Relaxed)
+    }
+
     static HWND_VAL: AtomicIsize = AtomicIsize::new(0);
-    static BORDER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
 
     /// Colours the native one-pixel window border (Windows 11). Cheap to call every frame.
-    pub fn set_border(c: egui::Color32) {
+    pub fn set_border(hwnd: isize, c: egui::Color32) {
         let colorref = c.r() as u32 | (c.g() as u32) << 8 | (c.b() as u32) << 16;
-        if BORDER.swap(colorref, Ordering::Relaxed) == colorref {
-            return;
+        {
+            let mut wins = WINS.lock().unwrap();
+            let Some(w) = wins.get_mut(&hwnd) else { return };
+            if w.border == colorref {
+                return;
+            }
+            w.border = colorref;
         }
-        let hwnd = HWND_VAL.load(Ordering::Relaxed) as HWND;
-        if hwnd.is_null() {
-            return;
-        }
+        let hwnd = hwnd as HWND;
         unsafe {
             DwmSetWindowAttribute(
                 hwnd,
@@ -333,16 +381,23 @@ mod imp {
         }
     }
 
-    pub fn publish(h: Hits) {
-        *HITS.lock().unwrap() = Some(h);
+    /// What the title bar of `hwnd` is made of this frame.
+    pub fn publish(hwnd: isize, h: Hits) {
+        if let Some(w) = WINS.lock().unwrap().get_mut(&hwnd) {
+            w.hits = Some(h);
+        }
     }
 
-    pub fn max_hovered() -> bool {
-        HOVER.load(Ordering::Relaxed)
+    fn state<T>(hwnd: isize, f: impl FnOnce(&mut WinState) -> T) -> Option<T> {
+        WINS.lock().unwrap().get_mut(&hwnd).map(f)
     }
 
-    pub fn max_pressed() -> bool {
-        PRESSED.load(Ordering::Relaxed)
+    pub fn max_hovered(hwnd: isize) -> bool {
+        state(hwnd, |w| w.hover).unwrap_or(false)
+    }
+
+    pub fn max_pressed(hwnd: isize) -> bool {
+        state(hwnd, |w| w.pressed).unwrap_or(false)
     }
 
     fn repaint() {
@@ -351,10 +406,15 @@ mod imp {
         }
     }
 
-    fn set_hover(on: bool) {
-        if HOVER.swap(on, Ordering::Relaxed) != on {
+    fn set_hover(hwnd: HWND, on: bool) {
+        let was = state(hwnd as isize, |w| std::mem::replace(&mut w.hover, on));
+        if was.is_some_and(|was| was != on) {
             repaint();
         }
+    }
+
+    fn set_pressed(hwnd: HWND, on: bool) -> bool {
+        state(hwnd as isize, |w| std::mem::replace(&mut w.pressed, on)).unwrap_or(false)
     }
 
     fn lparam_point(lparam: LPARAM) -> POINT {
@@ -419,8 +479,8 @@ mod imp {
         }
 
         let p = Pos2::new(x as f32, y as f32);
-        let hits = HITS.lock().unwrap();
-        let hits = hits.as_ref()?;
+        let wins = WINS.lock().unwrap();
+        let hits = wins.get(&(hwnd as isize))?.hits.as_ref()?;
         if hits.max_button.contains(p) {
             return Some(HTMAXBUTTON);
         }
@@ -444,7 +504,7 @@ mod imp {
             }
             WM_NCMOUSEMOVE => {
                 let over = wparam as u32 == HTMAXBUTTON;
-                set_hover(over);
+                set_hover(hwnd, over);
                 if over {
                     let mut tme = TRACKMOUSEEVENT {
                         cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
@@ -456,17 +516,17 @@ mod imp {
                 }
             }
             WM_NCMOUSELEAVE => {
-                set_hover(false);
-                PRESSED.store(false, Ordering::Relaxed);
+                set_hover(hwnd, false);
+                set_pressed(hwnd, false);
             }
-            WM_MOUSEMOVE => set_hover(false),
+            WM_MOUSEMOVE => set_hover(hwnd, false),
             WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if wparam as u32 == HTMAXBUTTON => {
-                PRESSED.store(true, Ordering::Relaxed);
+                set_pressed(hwnd, true);
                 repaint();
                 return 0;
             }
             WM_NCLBUTTONUP if wparam as u32 == HTMAXBUTTON => {
-                if PRESSED.swap(false, Ordering::Relaxed) {
+                if set_pressed(hwnd, false) {
                     let cmd = if unsafe { IsZoomed(hwnd) } != 0 {
                         SW_RESTORE
                     } else {
@@ -488,13 +548,22 @@ mod imp {
 
 #[cfg(windows)]
 pub use imp::{
-    client_origin, cursor, install, minimised, max_hovered, max_pressed, place_float, publish, set_border,
+    adopt, client_origin, cursor, install, main_window, minimised, max_hovered, max_pressed, place_float,
+    publish, set_border,
 };
 
 #[cfg(not(windows))]
 pub fn install(_: isize, _: egui::Context) {}
 #[cfg(not(windows))]
-pub fn publish(_: Hits) {}
+pub fn adopt(_: &str) -> Option<isize> {
+    None
+}
+#[cfg(not(windows))]
+pub fn main_window() -> isize {
+    0
+}
+#[cfg(not(windows))]
+pub fn publish(_: isize, _: Hits) {}
 #[cfg(not(windows))]
 pub fn cursor() -> Option<(egui::Pos2, bool)> {
     None
@@ -510,13 +579,13 @@ pub fn minimised() -> bool {
 #[cfg(not(windows))]
 pub fn place_float(_: &str, _: Rect, _: Rect, _: f32, _: &[Rect]) {}
 #[cfg(not(windows))]
-pub fn set_border(_: egui::Color32) {}
+pub fn set_border(_: isize, _: egui::Color32) {}
 #[cfg(not(windows))]
-pub fn max_hovered() -> bool {
+pub fn max_hovered(_: isize) -> bool {
     false
 }
 #[cfg(not(windows))]
-pub fn max_pressed() -> bool {
+pub fn max_pressed(_: isize) -> bool {
     false
 }
 

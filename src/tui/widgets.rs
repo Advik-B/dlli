@@ -388,11 +388,14 @@ pub fn tooltip(ctx: &Context, resp: &Response, text: &str) {
     }
     let p = pal(ctx);
     let t = motion::progress(ctx, since, delay, tokens::DURATION_FAST, Ease::Glide);
-    let pos = Pos2::new(resp.rect.min.x, resp.rect.max.y + (1.0 - t) * -3.0);
+    let w = (width(text) + 2) as f32 * CW;
+    // Kept inside the window: near its right edge, it shifts left.
+    let x = resp.rect.min.x.min(ctx.content_rect().max.x - w).max(0.0);
+    let pos = Pos2::new(x, resp.rect.max.y + (1.0 - t) * -3.0);
     let layer = LayerId::new(Order::Tooltip, resp.id.with("tiplayer"));
     let mut term = Term::new(ctx.layer_painter(layer));
     term.painter.multiply_opacity(t);
-    let r = Rect::from_min_size(pos, Vec2::new((width(text) + 2) as f32 * CW, CH));
+    let r = Rect::from_min_size(pos, Vec2::new(w, CH));
     term.fill(r, p.bg_raised);
     term.painter
         .vline(r.min.x + 1.5, r.y_range(), egui::Stroke::new(3.0, p.accent));
