@@ -1,6 +1,10 @@
 ---@meta
 -- The dlli table scripts run with. dlli writes this file; edits are lost.
 
+--- LuaJIT's FFI library, there without a `require`.
+---@type ffilib
+ffi = {}
+
 ---@class dlli
 dlli = {}
 

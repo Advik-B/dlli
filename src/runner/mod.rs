@@ -16,7 +16,7 @@ pub mod thunk;
 pub mod wire;
 
 #[cfg(windows)]
-mod child;
+pub(crate) mod child;
 #[cfg(windows)]
 mod parent;
 

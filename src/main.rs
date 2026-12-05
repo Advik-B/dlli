@@ -31,6 +31,11 @@ fn main() -> eframe::Result {
     if flag.as_ref().is_some_and(|a| a == runner::CHILD_FLAG) {
         std::process::exit(runner::child_main());
     }
+    // A script session on the open file's code (see session).
+    #[cfg(windows)]
+    if flag.as_ref().is_some_and(|a| a == session::CHILD_FLAG) {
+        std::process::exit(session::child_main());
+    }
     // The Lua language server, for the editor or an outside one (see lsp).
     if flag.as_ref().is_some_and(|a| a == lsp::LUA_FLAG) {
         std::process::exit(lsp::lua_main());

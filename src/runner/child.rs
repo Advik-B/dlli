@@ -368,7 +368,7 @@ fn follow(f: &Follow, ret: u64, blocks: &[Vec<u8>], parent: Option<&[u8]>) -> Fe
 }
 
 /// The module a code address is in: (file name, offset).
-fn module_of(addr: u64) -> Option<(String, u64)> {
+pub(crate) fn module_of(addr: u64) -> Option<(String, u64)> {
     let mut h = std::ptr::null_mut();
     // SAFETY: FROM_ADDRESS takes any address; the buffer is ours.
     unsafe {

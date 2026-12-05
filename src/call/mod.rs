@@ -26,7 +26,7 @@ use crate::tui::widgets::Level;
 
 pub mod args;
 mod form;
-mod runs;
+pub(crate) mod runs;
 pub mod window;
 
 use args::Args;

@@ -37,7 +37,7 @@ pub struct Run {
     pub open: bool,
 }
 
-fn exception_name(code: u32) -> &'static str {
+pub(crate) fn exception_name(code: u32) -> &'static str {
     match code {
         0xC000_0005 => "access violation",
         0xC000_0094 => "integer divide by zero",
