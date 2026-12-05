@@ -1242,8 +1242,7 @@ impl<'a> P<'a> {
 
     fn binary(&mut self, min: u8) -> R<i64> {
         let mut lhs = self.unary()?;
-        loop {
-            let Some(Tok::Punct(op)) = self.peek() else { break };
+        while let Some(Tok::Punct(op)) = self.peek() {
             let op = *op;
             let prec = match op {
                 "*" | "/" | "%" => 10,
@@ -1427,7 +1426,7 @@ mod tests {
         let Type::Fn(sig) = *f else { panic!() };
         assert_eq!(sig.conv, Conv::Stdcall);
         assert_eq!(sig.params.len(), 2);
-        assert_eq!(d.funcs["EnumThings"].params[0].ty.is_alias("ENUMPROC"), true);
+        assert!(d.funcs["EnumThings"].params[0].ty.is_alias("ENUMPROC"));
     }
 
     #[test]

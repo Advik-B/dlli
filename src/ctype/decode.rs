@@ -2,7 +2,7 @@
 //! the function left it, with what changed marked.
 
 use super::encode::{Encoded, Value, child_follows, read_le};
-use super::format::{escape, extend, float_text, int_text, ptr_text};
+use super::format::{escape, float_text, int_text, ptr_text};
 use super::{Conv, Sig, Type, TypeDb};
 use crate::runner::wire::{Fetched, Regs};
 
@@ -357,12 +357,6 @@ fn text_of(el: &Type, bytes: &[u8]) -> String {
             String::from_utf8_lossy(&bytes[..end]).into_owned()
         }
     }
-}
-
-/// An integer return value as its type reads it.
-pub fn ret_int(v: u64, ty: &Type, db: &TypeDb) -> i64 {
-    let size = db.size_of(ty).clamp(1, 8);
-    extend(v, size, matches!(ty.bare(), Type::Int { signed: true, .. }))
 }
 
 #[cfg(test)]
