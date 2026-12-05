@@ -13,9 +13,10 @@ pub fn ui(ui: &mut Ui, rect: Rect, cx: &mut Cx) -> BodyOut {
     let p = pal(ui.ctx());
     let id = cx.id(PanelId::Log);
     let n = cx.log.len();
+    // Follow the tail unless you've moved up from it.
+    let seen = std::mem::replace(&mut cx.views.log_seen, n);
     let state = &mut cx.views.log;
-    // Follow the tail unless you've scrolled up.
-    if state.selected + 2 >= n.saturating_sub(1) {
+    if n != seen && (seen == 0 || state.selected + 1 >= seen) {
         state.selected = n.saturating_sub(1);
         state.reveal(n, (rect.height() / crate::tui::grid::CH) as usize);
     }

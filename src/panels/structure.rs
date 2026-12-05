@@ -194,18 +194,21 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
         .focused(cx.focused)
         .appear(cx.generation);
     let out = tree(ui, rect, &trows, &mut v.list, opts);
-    if let Some(i) = out.toggle {
+    // Enter and double-click go to the node; ←/→, space and the ▸ fold it.
+    let toggle = out.toggle.filter(|&t| out.list.activated != Some(t));
+    if let Some(i) = toggle {
         let key = rows[i].0.clone();
         if !v.open.remove(&key) {
             v.open.insert(key);
         }
     }
-    // A single click on a leaf or a node without children goes there; Enter too.
+    // A single click on a leaf or a node without children goes there too.
     let go = out
         .list
         .activated
-        .or(out.list.clicked.filter(|&i| trows[i].open.is_none()));
-    if let Some(i) = go.filter(|_| out.toggle.is_none()) {
+        .or(out.list.clicked.filter(|&i| trows[i].open.is_none()))
+        .filter(|&i| toggle != Some(i));
+    if let Some(i) = go {
         match rows[i].1.clone() {
             Go::Panel(pid) => cx.nav.push(Nav::Show(pid)),
             Go::Sel(s) => cx.nav.push(Nav::Reveal(s)),

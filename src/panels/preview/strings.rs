@@ -50,7 +50,7 @@ pub(super) fn ui(ui: &mut Ui, pane: &Pane, block: &[(u32, String)], st: &mut Pre
     let rows: &[(u32, String)] = match &st.strings.all {
         Some((_, v, blocks)) if all => {
             let line = format!(
-                "{} strings in {} blocks · language {}",
+                "{} strings in {} blocks • language {}",
                 thousands(v.len()),
                 thousands(*blocks),
                 r.lang
@@ -60,7 +60,7 @@ pub(super) fn ui(ui: &mut Ui, pane: &Pane, block: &[(u32, String)], st: &mut Pre
         }
         _ => {
             let line = format!(
-                "IDs {first}–{} · {} of 16 used · language {}",
+                "IDs {first}–{} • {} of 16 used • language {}",
                 first + 15,
                 block.len(),
                 r.lang
@@ -93,7 +93,7 @@ pub(super) fn ui(ui: &mut Ui, pane: &Pane, block: &[(u32, String)], st: &mut Pre
     }
 
     let mine = first..first + 16;
-    let opts = ListOpts::new(ui, ui.scope_id().with("strings"));
+    let opts = ListOpts::new(ui, ui.scope_id().with("strings")).focused(pane.keys);
     table(
         ui,
         table_r,

@@ -214,14 +214,8 @@ enum DropOut<A> {
     Stay,
 }
 
-fn dropdown<A: Clone>(
-    ctx: &Context,
-    id: Id,
-    anchor: Pos2,
-    items: &[Item<A>],
-    st: &mut State,
-) -> DropOut<A> {
-    let p = pal(ctx);
+/// A dropdown's outer size: frame, check mark, labels, gap, keys.
+fn drop_size<A>(items: &[Item<A>]) -> Vec2 {
     let label_w = items
         .iter()
         .map(|it| match it {
@@ -241,7 +235,18 @@ fn dropdown<A: Clone>(
     // frame | ✓␠ | label | gap | key | frame
     let cols = 1 + 1 + 2 + label_w + 3 + key_w + 1 + 1;
     let rows = items.len() + 2;
-    let rect = Rect::from_min_size(anchor, Vec2::new(cols as f32 * CW, rows as f32 * CH));
+    Vec2::new(cols as f32 * CW, rows as f32 * CH)
+}
+
+fn dropdown<A: Clone>(
+    ctx: &Context,
+    id: Id,
+    anchor: Pos2,
+    items: &[Item<A>],
+    st: &mut State,
+) -> DropOut<A> {
+    let p = pal(ctx);
+    let rect = Rect::from_min_size(anchor, drop_size(items));
 
     // Keyboard.
     let selectable: Vec<usize> = (0..items.len())
@@ -365,4 +370,71 @@ fn dropdown<A: Clone>(
             }
         });
     result
+}
+
+/// What a right-click menu remembers between frames.
+#[derive(Clone)]
+struct Popup<A> {
+    at: Pos2,
+    items: Vec<Item<A>>,
+    st: State,
+}
+
+/// A right-click menu: pass `open` on the frame it's asked for (where, and
+/// what it offers); it stays until something is chosen, esc, or a click
+/// elsewhere. Returns the chosen action.
+pub fn context_menu<A: Clone + Send + Sync + 'static>(
+    ctx: &Context,
+    id: Id,
+    open: Option<(Pos2, Vec<Item<A>>)>,
+) -> Option<A> {
+    let key = id.with("context menu");
+    if let Some((at, items)) = open {
+        let p = Popup {
+            at,
+            items,
+            st: State {
+                open: Some(0),
+                ..State::default()
+            },
+        };
+        ctx.data_mut(|d| d.insert_temp(key, p));
+    }
+    let mut m: Popup<A> = ctx.data(|d| d.get_temp(key))?;
+    // Keep it on screen: flip left or up from the pointer if it would spill.
+    let size = drop_size(&m.items);
+    let screen = ctx.content_rect();
+    let mut at = m.at;
+    if at.x + size.x > screen.max.x {
+        at.x = (at.x - size.x).max(screen.min.x);
+    }
+    if at.y + size.y > screen.max.y {
+        at.y = (at.y - size.y).max(screen.min.y);
+    }
+    let mut chosen = None;
+    let mut done = false;
+    match dropdown(ctx, key, at, &m.items, &mut m.st) {
+        DropOut::Chose(a) => {
+            chosen = Some(a);
+            done = true;
+        }
+        DropOut::Close => done = true,
+        DropOut::Move(_) | DropOut::Stay => {}
+    }
+    let clicked_elsewhere = ctx.input(|i| i.pointer.any_pressed())
+        && ctx
+            .pointer_interact_pos()
+            .is_some_and(|pos| !ctx.layer_id_at(pos).is_some_and(|l| l.id == key));
+    if done || clicked_elsewhere {
+        ctx.data_mut(|d| d.remove::<Popup<A>>(key));
+    } else {
+        ctx.data_mut(|d| d.insert_temp(key, m));
+    }
+    chosen
+}
+
+/// Whether the right-click menu `id` is open: the list under it should
+/// leave the keys to it.
+pub fn context_menu_open<A: Clone + Send + Sync + 'static>(ctx: &Context, id: Id) -> bool {
+    ctx.data(|d| d.get_temp::<Popup<A>>(id.with("context menu")).is_some())
 }

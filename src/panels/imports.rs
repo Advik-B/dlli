@@ -2,7 +2,7 @@
 
 use egui::{Rect, Ui};
 
-use super::{Cx, PanelId, Sel, filter_row, shown_name, thousands};
+use super::{Cx, Nav, PanelId, RowAct, Sel, filter_row, shown_name, thousands};
 use crate::pe::PeDoc;
 use crate::tui::dock::BodyOut;
 use crate::tui::grid::Ink;
@@ -73,7 +73,7 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
                 rows.push(Row::Func(mi, f));
                 let suffix = func
                     .hint
-                    .map(|h| (format!("hint {h}"), Ink::new(p.fg_faint)));
+                    .map(|h| (format!("hint {h}"), Ink::new(p.fg_muted)));
                 let ink = if func.name.is_none() {
                     Ink::new(p.fg_muted).italic()
                 } else {
@@ -92,7 +92,24 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
     }
 
     let total = doc.import_count();
-    let count = format!("{} fns • {} modules", thousands(total), doc.imports.len());
+    let fns = rows.iter().filter(|r| matches!(r, Row::Func(..))).count();
+    let modules = rows.len() - fns;
+    let count = if q.is_empty() {
+        format!("{} fns • {} modules", thousands(total), doc.imports.len())
+    } else {
+        format!(
+            "{} fns • {} of {} modules",
+            thousands(fns),
+            modules,
+            doc.imports.len()
+        )
+    };
+    // A new filter moves the highlight to the top: select what it shows.
+    let refiltered = v.seen_filter != q;
+    if refiltered {
+        v.seen_filter = q.clone();
+        v.list.selected = 0;
+    }
     let body = filter_row(
         ui,
         rect,
@@ -103,7 +120,7 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
         &count,
     );
     let opts = ListOpts::new(ui, id)
-        .focused(cx.focused)
+        .focused(cx.focused && !super::row_menu_open(ui, id))
         .appear(cx.generation);
     let out = tree(ui, body, &tree_rows, &mut v.list, opts);
 
@@ -116,11 +133,50 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
             v.open.insert(name);
         }
     }
-    if (out.list.changed || out.list.clicked.is_some()) && !rows.is_empty() {
+    if (refiltered || out.list.changed || out.list.clicked.is_some()) && !rows.is_empty() {
         *cx.sel = match rows[v.list.selected.min(rows.len() - 1)] {
             Row::Module(m) => Sel::Import(m, None),
             Row::Func(m, f) => Sel::Import(m, Some(f)),
         };
+    }
+    // Enter on a function: its IAT slot in the hex view.
+    if let Some(i) = out.list.activated
+        && let Some(Row::Func(m, f)) = rows.get(i)
+        && let Some(off) = doc.rva_to_offset(doc.imports[*m].functions[*f].iat_rva)
+    {
+        cx.nav.push(Nav::Hex(off));
+    }
+    super::row_menu(
+        ui,
+        id.with("menu"),
+        out.list.secondary,
+        |i| match rows.get(i) {
+            Some(Row::Module(m)) => {
+                vec![(
+                    "Copy module".into(),
+                    RowAct::Copy(doc.imports[*m].name.clone()),
+                )]
+            }
+            Some(Row::Func(m, f)) => {
+                let func = &doc.imports[*m].functions[*f];
+                let mut items = vec![
+                    ("Copy name".into(), RowAct::Copy(fname(*m, *f))),
+                    (
+                        "Copy IAT slot".into(),
+                        RowAct::Copy(super::hex32(func.iat_rva)),
+                    ),
+                ];
+                if let Some(off) = doc.rva_to_offset(func.iat_rva) {
+                    items.push(("Show in Hex".into(), RowAct::Hex(off)));
+                }
+                items
+            }
+            None => Vec::new(),
+        },
+        cx.nav,
+    );
+    if tree_rows.is_empty() {
+        super::no_rows(ui, body, &v.filter, "imports");
     }
     BodyOut {
         thumb: Some(out.list.thumb),

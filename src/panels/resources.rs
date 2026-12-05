@@ -7,7 +7,7 @@ use super::{Cx, Nav, PanelId, Sel, preview, size};
 use crate::pe::PeDoc;
 use crate::tui::codeblock::{code_view, xml};
 use crate::tui::dock::BodyOut;
-use crate::tui::grid::{CH, CW, Ink, STROKE_LIGHT, Term, fit_cols, truncate};
+use crate::tui::grid::{CH, CW, Ink, STROKE_LIGHT, Term, fit_cols};
 use crate::tui::list::ListOpts;
 use crate::tui::theme::pal;
 use crate::tui::tree::{TreeRow, tree};
@@ -42,6 +42,32 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
         )
     };
 
+    // A click on either side, or Tab, says whether the tree or the preview
+    // has the keys; esc gives them back to the tree.
+    let st = &mut cx.views.previews;
+    if let Some(pos) = ui
+        .input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()))
+        .flatten()
+    {
+        if right.contains(pos) {
+            st.keys = true;
+        } else if left.contains(pos) {
+            st.keys = false;
+        }
+    }
+    let tab = cx.tab;
+    if cx.focused && !ui.ctx().egui_wants_keyboard_input() {
+        ui.input_mut(|i| {
+            if tab {
+                st.keys = !st.keys;
+            }
+            if st.keys && i.consume_key(egui::Modifiers::NONE, egui::Key::Escape) {
+                st.keys = false;
+            }
+        });
+    }
+    let preview_keys = cx.focused && st.keys;
+
     let v = &mut cx.views.resources;
     let mut kinds: Vec<&str> = Vec::new();
     for r in &doc.resources {
@@ -73,7 +99,7 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
                     depth: 1,
                     open: None,
                     icon: None,
-                    label: format!("{} · {}", r.name, r.lang),
+                    label: format!("{} • {}", r.name, r.lang),
                     ink: Ink::new(p.fg),
                     suffix: Some((size(r.size as usize), Ink::new(p.fg_muted))),
                 });
@@ -81,7 +107,7 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
         }
     }
     let opts = ListOpts::new(ui, id)
-        .focused(cx.focused)
+        .focused(cx.focused && !preview_keys)
         .appear(cx.generation);
     let out = tree(ui, left, &trows, &mut v.list, opts);
     if let Some(i) = out.toggle
@@ -106,7 +132,7 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
 
     // The divider and the preview.
     let term = Term::new(ui.painter().clone());
-    let s = Stroke::new(STROKE_LIGHT, p.border);
+    let s = Stroke::new(STROKE_LIGHT, if preview_keys { p.accent } else { p.border });
     if wide {
         term.vline(right.min.x - CW, rect.min.y, rect.max.y, s);
     } else {
@@ -159,27 +185,54 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
                 body,
                 &lines,
                 &mut cx.views.resource_preview,
-                ListOpts::new(ui, id.with("preview")).appear(ri as u64),
+                ListOpts::new(ui, id.with("preview"))
+                    .appear(ri as u64)
+                    .focused(preview_keys),
             );
         }
         "VERSION" => {
-            let mut y = body.min.y;
+            let mut lines: Vec<Vec<(String, Ink)>> = Vec::new();
             if let Some(vi) = &doc.version {
-                let w = vi.strings.iter().map(|(k, _)| k.len()).max().unwrap_or(10);
-                for (k, val) in &vi.strings {
-                    if y + CH > body.max.y {
-                        break;
-                    }
-                    let x = term.text(
-                        Pos2::new(body.min.x + CW, y),
-                        &format!("{k:<w$}  "),
-                        Ink::new(p.info),
-                    );
-                    let room = ((body.max.x - x) / CW) as usize;
-                    term.text(Pos2::new(x, y), &truncate(val, room), Ink::new(p.fg));
-                    y += CH;
+                let fixed = [
+                    ("FileVersion (fixed)", vi.file_version.clone()),
+                    ("ProductVersion (fixed)", vi.product_version.clone()),
+                    ("Language", vi.language.clone()),
+                ];
+                let w = vi
+                    .strings
+                    .iter()
+                    .map(|(k, _)| k.len())
+                    .chain(fixed.iter().map(|(k, _)| k.len()))
+                    .max()
+                    .unwrap_or(10);
+                for (k, val) in vi
+                    .strings
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), Some(v.clone())))
+                    .chain(fixed.iter().map(|(k, v)| (*k, v.clone())))
+                {
+                    let Some(val) = val else { continue };
+                    lines.push(vec![
+                        (format!("{k:<w$}  "), Ink::new(p.info)),
+                        (val, Ink::new(p.fg)),
+                    ]);
                 }
             }
+            if lines.is_empty() {
+                lines.push(vec![(
+                    "No version data could be read.".into(),
+                    Ink::new(p.fg_muted),
+                )]);
+            }
+            code_view(
+                ui,
+                body,
+                &lines,
+                &mut cx.views.resource_preview,
+                ListOpts::new(ui, id.with("preview"))
+                    .appear(ri as u64)
+                    .focused(preview_keys),
+            );
         }
         _ => {
             // The first bytes, 16 to a row.
@@ -198,7 +251,10 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
                 .get(off..(off + r.size as usize).min(doc.bytes.len()))
                 .unwrap_or(&[]);
             let rows_fit = (body.height() / CH) as usize;
-            for (i, chunk) in data.chunks(16).take(rows_fit).enumerate() {
+            // 16 bytes a row (4 columns each, with the text), fewer when narrow.
+            let cols = fit_cols(body.width()).saturating_sub(2);
+            let per = [16, 8, 4].into_iter().find(|&n| n * 4 < cols).unwrap_or(4);
+            for (i, chunk) in data.chunks(per).take(rows_fit).enumerate() {
                 let hex: String = chunk.iter().map(|b| format!("{b:02X} ")).collect();
                 let asc: String = chunk
                     .iter()
@@ -213,7 +269,7 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
                 let y = body.min.y + i as f32 * CH;
                 let x = term.text(
                     Pos2::new(body.min.x + CW, y),
-                    &format!("{:<48}", hex),
+                    &format!("{hex:<w$}", w = per * 3),
                     Ink::new(p.fg).plain(),
                 );
                 term.text(Pos2::new(x + CW, y), &asc, Ink::new(p.fg_muted).plain());

@@ -217,6 +217,46 @@ impl PeDoc {
         subsystem_name(self.subsystem)
     }
 
+    /// Where header field `f` of group `g` sits in the file.
+    pub fn field_offset(&self, g: usize, f: usize) -> Option<usize> {
+        let grp = self.headers.get(g)?;
+        let name = grp.fields.get(f)?.name;
+        // PE32 has BaseOfData where PE32+ widens ImageBase; past the stack
+        // reserve, PE32+ fields are 8 bytes wide.
+        let (base, wide) = if self.is64 { (24, 8) } else { (28, 4) };
+        let tail = 72 + wide;
+        let at = match name {
+            "e_magic" | "Machine" | "Magic" => 0,
+            "e_cblp" | "NumberOfSections" | "LinkerVersion" => 2,
+            "e_cp" | "TimeDateStamp" | "SizeOfCode" => 4,
+            "e_cparhdr" | "PointerToSymbolTable" | "SizeOfInitializedData" => 8,
+            "NumberOfSymbols" | "SizeOfUninitializedData" => 12,
+            "SizeOfOptionalHeader" | "AddressOfEntryPoint" => 16,
+            "Characteristics" => 18,
+            "BaseOfCode" => 20,
+            "BaseOfData" => 24,
+            "ImageBase" => base,
+            "SectionAlignment" => 32,
+            "FileAlignment" => 36,
+            "OperatingSystemVersion" => 40,
+            "ImageVersion" => 44,
+            "SubsystemVersion" => 48,
+            "SizeOfImage" => 56,
+            "SizeOfHeaders" => 60,
+            "CheckSum" => 64,
+            "e_lfanew" => 0x3C,
+            "Subsystem" => 68,
+            "DllCharacteristics" => 70,
+            "SizeOfStackReserve" => 72,
+            "SizeOfStackCommit" => tail,
+            "SizeOfHeapReserve" => tail + wide,
+            "SizeOfHeapCommit" => tail + 2 * wide,
+            "NumberOfRvaAndSizes" => tail + 3 * wide + 4,
+            _ => return None,
+        };
+        Some(grp.offset + at)
+    }
+
     pub fn section_of_rva(&self, rva: u32) -> Option<usize> {
         self.sections.iter().position(|s| s.contains_rva(rva))
     }

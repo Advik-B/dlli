@@ -65,15 +65,15 @@ pub(super) fn ui(
             let font = d
                 .font
                 .as_ref()
-                .map(|f| format!(" · {}pt {}", f.points, f.face))
+                .map(|f| format!(" • {}pt {}", f.points, f.face))
                 .unwrap_or_default();
             let title = if d.title.is_empty() {
                 String::new()
             } else {
-                format!("\"{}\" · ", d.title)
+                format!("\"{}\" • ", d.title)
             };
             let line = format!(
-                "{title}{}×{} dlu{font} · {} controls",
+                "{title}{}×{} dlu{font} • {} controls",
                 d.cx,
                 d.cy,
                 d.controls.len()
@@ -134,7 +134,7 @@ pub(super) fn ui(
             }
         }
         "wireframe" => wireframe(ui, view_r, d, selected, &mut st.scroll, p),
-        _ => st.dialog.picked |= controls(ui, view_r, d, &mut st.table),
+        _ => st.dialog.picked |= controls(ui, view_r, d, &mut st.table, pane.keys),
     }
 
     if open {
@@ -209,7 +209,7 @@ fn snapshot(ui: &Ui, term: &Term, r: Rect, pic: &Pic, scale: f32, p: &Palette) -
     term.text_right(
         Pos2::new(r.max.x - CW, r.max.y - CH),
         &note,
-        Ink::new(p.fg_faint),
+        Ink::new(p.fg_muted),
     );
     resp.double_clicked()
 }
@@ -225,11 +225,11 @@ const COLS: [Col; 8] = [
     Col::num("Style", 8),
 ];
 
-/// Returns whether a row was picked. Clicks only: the resource tree above
-/// keeps the arrow keys.
-fn controls(ui: &mut Ui, area: Rect, d: &Dialog, state: &mut ListState) -> bool {
+/// Returns whether a row was picked. It takes the arrow keys only while
+/// `keys`: otherwise the resource tree beside it has them.
+fn controls(ui: &mut Ui, area: Rect, d: &Dialog, state: &mut ListState, keys: bool) -> bool {
     let p = pal(ui.ctx());
-    let opts = ListOpts::new(ui, ui.scope_id().with("dlg-controls"));
+    let opts = ListOpts::new(ui, ui.scope_id().with("dlg-controls")).focused(keys);
     let out = table(ui, area, &COLS, d.controls.len(), state, opts, |r, k| {
         let c = &d.controls[r];
         let hidden = c.style & res::WS_VISIBLE == 0;

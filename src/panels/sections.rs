@@ -2,7 +2,7 @@
 
 use egui::{Rect, Ui};
 
-use super::{Cx, Nav, PanelId, Sel, hex32};
+use super::{Cx, Nav, PanelId, RowAct, Sel, hex32};
 use crate::pe::PeDoc;
 use crate::tui::dock::BodyOut;
 use crate::tui::grid::Ink;
@@ -18,14 +18,14 @@ const COLS: [Col; 8] = [
     Col::num("RawSize", 8),
     Col::new("Flags", 5),
     Col::new("Entropy", 12),
-    Col::num("bits", 4),
+    Col::num("Bits", 6),
 ];
 
 pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
     let p = pal(ui.ctx());
     let id = cx.id(PanelId::Sections);
     let opts = ListOpts::new(ui, id)
-        .focused(cx.focused)
+        .focused(cx.focused && !super::row_menu_open(ui, id))
         .appear(cx.generation);
     let state = &mut cx.views.sections;
     let out = table(ui, rect, &COLS, doc.sections.len(), state, opts, |r, c| {
@@ -43,7 +43,13 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
                 } else {
                     p.fg
                 };
-                (s.rwx(), Some(Ink::new(c)))
+                // Writable code is a red flag: say so, not only in colour.
+                let mark = if s.writable() && s.executable() {
+                    " !"
+                } else {
+                    ""
+                };
+                (format!("{}{mark}", s.rwx()), Some(Ink::new(c)))
             }
             6 => {
                 // A rule meter: heavy for the filled part, light for the rest.
@@ -59,14 +65,37 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
                     Some(Ink::new(c)),
                 )
             }
+            _ if s.entropy > 7.2 => (format!("{:.2} !", s.entropy), Some(Ink::new(p.warning))),
             _ => (format!("{:.2}", s.entropy), None),
         }
     });
     if out.changed || out.clicked.is_some() {
         *cx.sel = Sel::Section(state.selected);
     }
-    if let Some(i) = out.activated {
+    // A section with no bytes in the file has nowhere to jump to.
+    if let Some(i) = out.activated.filter(|&i| doc.sections[i].raw_size > 0) {
         cx.nav.push(Nav::Hex(doc.sections[i].raw_offset as usize));
+    }
+    super::row_menu(
+        ui,
+        id.with("menu"),
+        out.secondary,
+        |i| {
+            let s = &doc.sections[i];
+            let mut items = vec![
+                ("Copy name".into(), RowAct::Copy(s.name.clone())),
+                ("Copy address".into(), RowAct::Copy(hex32(s.va))),
+                ("Copy file offset".into(), RowAct::Copy(hex32(s.raw_offset))),
+            ];
+            if s.raw_size > 0 {
+                items.push(("Show in Hex".into(), RowAct::Hex(s.raw_offset as usize)));
+            }
+            items
+        },
+        cx.nav,
+    );
+    if doc.sections.is_empty() {
+        super::no_rows(ui, rect, "", "sections");
     }
     BodyOut {
         thumb: Some(out.thumb),

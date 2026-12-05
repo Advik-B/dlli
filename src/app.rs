@@ -72,6 +72,8 @@ pub struct App {
     generation: u64,
     focused: PanelId,
     views: Views,
+    /// Rows each panel showed when last drawn, to centre a jump in it.
+    panel_rows: std::collections::HashMap<PanelId, usize>,
     /// The Call window and what it's calling.
     call: CallView,
     sel: Sel,
@@ -107,6 +109,7 @@ impl App {
             deps: None,
             loading: None,
             failed: false,
+            panel_rows: Default::default(),
             generation: 0,
             focused: PanelId::Overview,
             views: Views::default(),
@@ -287,13 +290,18 @@ impl App {
         let filters = [
             (
                 "Portable executables",
-                "*.dll;*.exe;*.sys;*.ocx;*.cpl;*.drv;*.efi;*.mui;*.node;*.pyd",
+                "*.dll;*.exe;*.sys;*.ocx;*.cpl;*.drv;*.efi;*.mui;*.mun;*.node;*.pyd",
             ),
             ("All files", "*.*"),
         ];
         let dir = self.doc.as_ref().and_then(|d| d.path.parent());
-        if let Some(p) = crate::opendlg::pick("Open a DLL", &filters, dir) {
-            self.open(ctx, p);
+        match crate::opendlg::pick("Open a DLL", &filters, dir) {
+            Ok(Some(p)) => self.open(ctx, p),
+            Ok(None) => {}
+            Err(e) => {
+                self.log(Level::Error, format!("error: {e}"));
+                self.toasts.push(ctx, Level::Error, format!("error: {e}"));
+            }
         }
     }
 
@@ -539,16 +547,26 @@ impl App {
         self.focused = p;
     }
 
-    fn navigate(&mut self, nav: Nav, visible_rows: usize) {
+    fn navigate(&mut self, nav: Nav, fallback_rows: usize) {
+        // Body rows less the header and rule a table draws.
+        let rows_of = |p: PanelId| {
+            self.panel_rows
+                .get(&p)
+                .map_or(fallback_rows, |r| r.saturating_sub(3).max(1))
+        };
+        let hex_rows = rows_of(PanelId::Hex);
+        let section_rows = rows_of(PanelId::Sections);
+        let import_rows = rows_of(PanelId::Imports);
         let Some(doc) = &self.doc else { return };
         match nav {
             Nav::Show(p) => self.show(p),
             Nav::Call(i) => self.call.open_on(i),
             Nav::Hex(off) => {
                 let off = off.min(doc.bytes.len().saturating_sub(1));
-                let rows = doc.bytes.len().div_ceil(16);
-                self.views.hex.col = off % 16;
-                self.views.hex.list.center_on(off / 16, rows, visible_rows);
+                let per = self.views.hex.per();
+                let rows = doc.bytes.len().div_ceil(per);
+                self.views.hex.col = off % per;
+                self.views.hex.list.center_on(off / per, rows, hex_rows);
                 self.sel = Sel::Byte(off);
                 self.show(PanelId::Hex);
             }
@@ -557,7 +575,7 @@ impl App {
                     Sel::Section(i) => {
                         self.views
                             .sections
-                            .center_on(*i, doc.sections.len(), visible_rows);
+                            .center_on(*i, doc.sections.len(), section_rows);
                         self.show(PanelId::Sections);
                     }
                     Sel::Import(m, _) => {
@@ -586,7 +604,7 @@ impl App {
                                 }
                             })
                             .sum();
-                        v.list.center_on(row, total, visible_rows);
+                        v.list.center_on(row, total, import_rows);
                         self.show(PanelId::Imports);
                     }
                     _ => {}
@@ -734,7 +752,7 @@ impl App {
             }
             let (msg, c) = match &g.error {
                 Some(e) => (format!("error: {e}"), p.error),
-                None => (format!("file is {:X} bytes", doc.bytes.len()), p.fg_faint),
+                None => (format!("file is {:X} bytes", doc.bytes.len()), p.fg_muted),
             };
             term.text(r.min + Vec2::new(CW, 4.0 * CH), &msg, Ink::new(c));
         });
@@ -992,8 +1010,8 @@ impl App {
                 y += 2.0 * CH;
                 term.text(
                     Pos2::new(r.min.x + CW, y),
-                    "↑↓ choose • enter/space change • ←/→ theme • esc close",
-                    Ink::new(p.fg_faint),
+                    "↑↓ choose • enter/space change • ←/→ change value • esc close",
+                    Ink::new(p.fg_muted),
                 );
             },
         );
@@ -1027,7 +1045,7 @@ impl App {
                     Ink::new(p.fg_muted),
                 ),
                 (String::new(), Ink::new(p.fg)),
-                ("esc to close".to_owned(), Ink::new(p.fg_faint)),
+                ("esc to close".to_owned(), Ink::new(p.fg_muted)),
             ] {
                 t.text(Pos2::new(x, y), &s, ink);
                 y += CH;
@@ -1172,6 +1190,17 @@ impl eframe::App for App {
         for (level, text) in std::mem::take(&mut self.call.log) {
             self.log(level, text);
         }
+        // Tab belongs to the panels. Left to egui it would focus the first
+        // text field it meets, a filter in some panel, which then takes
+        // every key that follows.
+        let tab = !ctx.egui_wants_keyboard_input()
+            && ctx.input_mut(|i| {
+                i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab)
+                    | i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)
+            });
+        if tab {
+            ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+        }
         self.track_window(&ctx);
         // Saved about once a second when something changed, and on the way out.
         let closing = ctx.input(|i| i.viewport().close_requested());
@@ -1273,6 +1302,7 @@ impl eframe::App for App {
         let deps = self.deps.as_ref();
         let (views, sel, log) = (&mut self.views, &mut self.sel, &self.log[..]);
         // With nothing open, the front centre tab carries the empty state.
+        let mut drawn = Vec::new();
         let center_tab = self.s.layout.center.active();
         let dout = dock::dock(
             ui,
@@ -1305,12 +1335,15 @@ impl eframe::App for App {
                     nav: &mut nav,
                     demangle,
                     isolate_previews,
+                    tab: tab && focused,
                     deps,
                     log,
                 };
+                drawn.push((panel, (rect.height() / CH) as usize));
                 panels::ui(ui, panel, rect, &mut cx)
             },
         );
+        self.panel_rows.extend(drawn);
         if let Some(f) = dout.focus {
             self.focused = f;
         }

@@ -133,7 +133,7 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
         facts.push(("File version", v, p.fg));
     }
     if let Some(v) = doc.version.as_ref().and_then(|v| v.product_version.clone()) {
-        facts.push(("Product ver.", v, p.fg));
+        facts.push(("Product version", v, p.fg));
     }
     facts.extend([
         (
@@ -193,8 +193,8 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
         let fy = pg.y + row as f32 * CH;
         t.text(Pos2::new(fx, fy), k, Ink::new(p.fg_muted));
         t.text(
-            Pos2::new(fx + 14.0 * CW, fy),
-            &truncate(val, col_w.saturating_sub(16)),
+            Pos2::new(fx + 17.0 * CW, fy),
+            &truncate(val, col_w.saturating_sub(19)),
             Ink::new(*c),
         );
     }
@@ -295,10 +295,9 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
     let visible = fit_rows(rect.height());
     let max_top = content_rows.saturating_sub(visible);
     if resp.hovered() {
-        let dy = ui.input(|i| i.smooth_scroll_delta.y);
-        if dy.abs() > 0.5 {
-            let step = (dy / CH).round() as i64;
-            let t = (top as i64 - step).clamp(0, max_top as i64) as usize;
+        let step = crate::tui::list::wheel_rows(ui, resp.id);
+        if step != 0 {
+            let t = (top as i64 + step).clamp(0, max_top as i64) as usize;
             cx.views.overview_top = t;
         }
     }

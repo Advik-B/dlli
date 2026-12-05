@@ -2,7 +2,7 @@
 
 use egui::{Rect, Ui};
 
-use super::{Cx, Nav, PanelId, Sel, filter_row, hex32, shown_name, thousands};
+use super::{Cx, Nav, PanelId, RowAct, Sel, filter_row, hex32, shown_name, thousands};
 use crate::pe::PeDoc;
 use crate::tui::dock::BodyOut;
 use crate::tui::grid::Ink;
@@ -22,7 +22,7 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
     let id = cx.id(PanelId::Exports);
     let demangle = cx.demangle;
     let v = &mut cx.views.exports;
-    v.refresh(cx.generation, demangle, doc.exports.len(), |i, q| {
+    let refiltered = v.refresh(cx.generation, demangle, doc.exports.len(), |i, q| {
         let e = &doc.exports[i];
         let name = shown_name(e.name.as_deref(), e.demangled.as_deref(), demangle).to_lowercase();
         name.contains(q)
@@ -56,7 +56,7 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
 
     let rows = &v.rows;
     let opts = ListOpts::new(ui, id)
-        .focused(cx.focused)
+        .focused(cx.focused && !super::row_menu_open(ui, id))
         .appear(cx.generation);
     let out = table(ui, body, &COLS, rows.len(), &mut v.list, opts, |r, c| {
         let e = &doc.exports[rows[r]];
@@ -93,7 +93,7 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
             }
         }
     });
-    if (out.changed || out.clicked.is_some()) && !rows.is_empty() {
+    if (refiltered || out.changed || out.clicked.is_some()) && !rows.is_empty() {
         *cx.sel = Sel::Export(rows[v.list.selected]);
     }
     if let Some(i) = out.activated
@@ -101,6 +101,29 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
     {
         cx.nav.push(Nav::Hex(off));
     }
+    super::row_menu(
+        ui,
+        id.with("menu"),
+        out.secondary,
+        |i| {
+            let e = &doc.exports[rows[i]];
+            let name = shown_name(e.name.as_deref(), e.demangled.as_deref(), demangle);
+            let mut items = Vec::new();
+            if !name.is_empty() {
+                items.push(("Copy name".into(), RowAct::Copy(name.to_owned())));
+            }
+            items.push(("Copy ordinal".into(), RowAct::Copy(e.ordinal.to_string())));
+            if let Some(rva) = e.rva {
+                items.push(("Copy RVA".into(), RowAct::Copy(hex32(rva))));
+                if let Some(off) = doc.rva_to_offset(rva) {
+                    items.push(("Show in Hex".into(), RowAct::Hex(off)));
+                }
+                items.push(("Call…".into(), RowAct::Nav(Nav::Call(rows[i]))));
+            }
+            items
+        },
+        cx.nav,
+    );
     // r: call it.
     let typing = ui.ctx().egui_wants_keyboard_input();
     if cx.focused
@@ -110,6 +133,9 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
     {
         cx.nav
             .push(Nav::Call(rows[v.list.selected.min(rows.len() - 1)]));
+    }
+    if rows.is_empty() {
+        super::no_rows(ui, body, &v.filter, "exports");
     }
     BodyOut {
         thumb: Some(out.thumb),

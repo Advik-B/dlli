@@ -25,7 +25,12 @@ use windows_core::{HSTRING, PCWSTR, Ref, implement};
 use crate::pe::deps::{native, shown};
 
 /// Asks for a file to open. `filters` are (label, `*.dll;*.exe`) pairs.
-pub fn pick(title: &str, filters: &[(&str, &str)], dir: Option<&Path>) -> Option<PathBuf> {
+/// `Ok(None)` when it's cancelled; `Err` when the dialog couldn't be shown.
+pub fn pick(
+    title: &str,
+    filters: &[(&str, &str)],
+    dir: Option<&Path>,
+) -> Result<Option<PathBuf>, String> {
     unsafe {
         // Already initialised on the UI thread, most likely; S_FALSE says so.
         let init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -33,18 +38,23 @@ pub fn pick(title: &str, filters: &[(&str, &str)], dir: Option<&Path>) -> Option
         if init.is_ok() {
             CoUninitialize();
         }
-        picked.map(|p| shown(&p))
+        picked.map(|p| p.map(|p| shown(&p)))
     }
 }
 
-unsafe fn show(title: &str, filters: &[(&str, &str)], dir: Option<&Path>) -> Option<PathBuf> {
+unsafe fn show(
+    title: &str,
+    filters: &[(&str, &str)],
+    dir: Option<&Path>,
+) -> Result<Option<PathBuf>, String> {
     unsafe {
+        let failed = |e: windows_core::Error| format!("the Open dialog failed: {}", e.message());
         let dlg: IFileOpenDialog =
-            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-        let opts = dlg.GetOptions().ok()?;
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).map_err(failed)?;
+        let opts = dlg.GetOptions().map_err(failed)?;
         dlg.SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST)
-            .ok()?;
-        dlg.SetTitle(&HSTRING::from(title)).ok()?;
+            .map_err(failed)?;
+        dlg.SetTitle(&HSTRING::from(title)).map_err(failed)?;
         // The strings must live until the dialog has read them.
         let names: Vec<(HSTRING, HSTRING)> = filters
             .iter()
@@ -57,7 +67,7 @@ unsafe fn show(title: &str, filters: &[(&str, &str)], dir: Option<&Path>) -> Opt
                 pszSpec: PCWSTR(s.as_ptr()),
             })
             .collect();
-        dlg.SetFileTypes(&specs).ok()?;
+        dlg.SetFileTypes(&specs).map_err(failed)?;
         if let Some(item) = dir.and_then(|d| item(&native(d))) {
             let _ = dlg.SetFolder(&item);
         }
@@ -67,8 +77,11 @@ unsafe fn show(title: &str, filters: &[(&str, &str)], dir: Option<&Path>) -> Opt
         if let Some(c) = cookie {
             let _ = dlg.Unadvise(c);
         }
-        shown.ok()?;
-        path_of(&dlg.GetResult().ok()?)
+        // Cancelling is an error to COM, not to us.
+        if shown.is_err() {
+            return Ok(None);
+        }
+        Ok(dlg.GetResult().ok().and_then(|r| path_of(&r)))
     }
 }
 

@@ -779,6 +779,29 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn header_fields_sit_where_they_say() {
+        for dir in ["System32", "SysWOW64"] {
+            let Some(p) = system(dir, "kernel32.dll") else {
+                continue;
+            };
+            let doc = load(&p).unwrap();
+            for (g, grp) in doc.headers.iter().enumerate() {
+                for (f, fl) in grp.fields.iter().enumerate() {
+                    let at = doc.field_offset(g, f);
+                    assert!(at.is_some(), "{dir}: no offset for {}", fl.name);
+                    if fl.size == 0 {
+                        continue;
+                    }
+                    let at = at.unwrap();
+                    let mut v = [0u8; 8];
+                    v[..fl.size as usize].copy_from_slice(&doc.bytes[at..at + fl.size as usize]);
+                    assert_eq!(u64::from_le_bytes(v), fl.raw, "{dir}: {}", fl.name);
+                }
+            }
+        }
+    }
+    #[cfg(windows)]
+    #[test]
     fn kernel32_x64() {
         let Some(p) = system("System32", "kernel32.dll") else {
             return;

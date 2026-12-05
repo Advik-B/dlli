@@ -55,6 +55,9 @@ fn card(doc: &PeDoc, sel: &Sel, demangle: bool) -> Option<Card> {
             let grp = &doc.headers[*g];
             let fl = &grp.fields[*f];
             rows.push(("Header".into(), grp.title.into(), None));
+            if let Some(o) = doc.field_offset(*g, *f) {
+                rows.push(("File offset".into(), format!("{o:08X}"), None));
+            }
             if fl.size > 0 {
                 rows.push(("Hex".into(), hex_sized(fl.raw, fl.size), None));
                 rows.push(("Decimal".into(), fl.raw.to_string(), None));
@@ -63,7 +66,7 @@ fn card(doc: &PeDoc, sel: &Sel, demangle: bool) -> Option<Card> {
             if !fl.note.is_empty() {
                 rows.push(("Meaning".into(), fl.note.clone(), None));
             }
-            bytes_at = Some(grp.offset);
+            bytes_at = doc.field_offset(*g, *f).or(Some(grp.offset));
             fl.name.to_owned()
         }
         Sel::DataDir(i) => {
@@ -108,7 +111,11 @@ fn card(doc: &PeDoc, sel: &Sel, demangle: bool) -> Option<Card> {
                 format!("{:.3} bits/byte{note}", s.entropy),
                 ent_c,
             ));
-            bytes_at = Some(s.raw_offset as usize);
+            if s.raw_size == 0 {
+                rows.push(("In the file".into(), "no data: memory only".into(), None));
+            } else {
+                bytes_at = Some(s.raw_offset as usize);
+            }
             s.name.clone()
         }
         Sel::Export(i) => {
@@ -154,11 +161,23 @@ fn card(doc: &PeDoc, sel: &Sel, demangle: bool) -> Option<Card> {
                     if let Some(d) = &func.demangled {
                         rows.push(("Demangled".into(), d.clone(), None));
                     }
+                    if let Some(n) = &func.name
+                        && func.demangled.is_some()
+                    {
+                        rows.push(("Name".into(), n.clone(), None));
+                    }
                     rows.push(("IAT slot".into(), hex32(func.iat_rva), None));
                     bytes_at = doc.rva_to_offset(func.iat_rva);
-                    func.name
-                        .clone()
-                        .unwrap_or_else(|| format!("#{}", func.ordinal.unwrap_or(0)))
+                    match (&func.name, func.ordinal) {
+                        (Some(_), _) => super::shown_name(
+                            func.name.as_deref(),
+                            func.demangled.as_deref(),
+                            demangle,
+                        )
+                        .to_owned(),
+                        (None, Some(o)) => format!("#{o}"),
+                        (None, None) => "<unreadable>".into(),
+                    }
                 }
             }
         }
@@ -401,13 +420,33 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
     let visible = fit_rows(rect.height());
     let max_top = lines.saturating_sub(visible);
     let resp = ui.interact(rect, id, Sense::hover());
+    let mut step = 0;
     if resp.hovered() {
-        let dy = ui.input(|i| i.smooth_scroll_delta.y);
-        if dy.abs() > 0.5 {
-            let step = (dy / CH).round() as i64;
-            cx.views.details_top =
-                (cx.views.details_top as i64 - step).clamp(0, max_top as i64) as usize;
-        }
+        step += crate::tui::list::wheel_rows(ui, id);
+    }
+    // Keys too, when Details has focus.
+    if cx.focused && !ui.ctx().egui_wants_keyboard_input() {
+        use egui::{Key, Modifiers};
+        let page = visible.saturating_sub(1).max(1) as i64;
+        ui.input_mut(|i| {
+            let mut k = |key, d: i64| {
+                if i.consume_key(Modifiers::NONE, key) {
+                    step += d;
+                }
+            };
+            k(Key::ArrowDown, 1);
+            k(Key::J, 1);
+            k(Key::ArrowUp, -1);
+            k(Key::K, -1);
+            k(Key::PageDown, page);
+            k(Key::PageUp, -page);
+            k(Key::Home, -(lines as i64));
+            k(Key::End, lines as i64);
+        });
+    }
+    if step != 0 {
+        cx.views.details_top =
+            (cx.views.details_top as i64 + step).clamp(0, max_top as i64) as usize;
     }
     cx.views.details_top = cx.views.details_top.min(max_top);
     BodyOut {

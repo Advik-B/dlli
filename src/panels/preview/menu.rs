@@ -36,7 +36,7 @@ pub(super) fn ui(ui: &mut Ui, pane: &Pane, m: &Menu, st: &mut Previews) {
         None => about(
             pane,
             &format!(
-                "{} menu · {} on the bar · {items} items",
+                "{} menu • {} on the bar • {items} items",
                 if m.extended { "extended" } else { "classic" },
                 m.items.len()
             ),
@@ -417,11 +417,11 @@ fn bar(ui: &mut Ui, pane: &Pane, view_r: Rect, m: &Menu, st: &mut Previews) {
             if !s.is_empty() {
                 parts.push(s);
             }
-            (parts.join(" · "), Ink::new(pane.p.fg))
+            (parts.join(" • "), Ink::new(pane.p.fg))
         }
         None => (
             "point at an item for its ID".to_owned(),
-            Ink::new(pane.p.fg_faint),
+            Ink::new(pane.p.fg_muted),
         ),
     };
     let max = fit_cols(view_r.width()).saturating_sub(2);
@@ -431,7 +431,7 @@ fn bar(ui: &mut Ui, pane: &Pane, view_r: Rect, m: &Menu, st: &mut Previews) {
         pane.term.text_right(
             Pos2::new(view_r.max.x - CW, y),
             "scroll for more",
-            Ink::new(pane.p.fg_faint),
+            Ink::new(pane.p.fg_muted),
         );
     }
 }
@@ -443,10 +443,10 @@ const COLS: [Col; 4] = [
     Col::new("State", 10),
 ];
 
-/// Every item, indented by depth. Clicks only, like the other tables here.
+/// Every item, indented by depth.
 fn list(ui: &mut Ui, pane: &Pane, area: Rect, all: &[(usize, &MenuItem)], state: &mut ListState) {
     let p = &pane.p;
-    let opts = ListOpts::new(ui, ui.scope_id().with("menu-items"));
+    let opts = ListOpts::new(ui, ui.scope_id().with("menu-items")).focused(pane.keys);
     table(ui, area, &COLS, all.len(), state, opts, |r, k| {
         let (depth, it) = all[r];
         let pad = "  ".repeat(depth);

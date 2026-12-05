@@ -126,7 +126,7 @@ pub(super) fn wireframe(
         }
     }
     if max != Vec2::ZERO {
-        let note = format!(" scroll for more · {:.0}/{:.0} ", scroll.y.round(), max.y);
+        let note = format!(" scroll for more • {:.0}/{:.0} ", scroll.y.round(), max.y);
         let note = if max.y == 0.0 {
             " shift+scroll for more ".to_owned()
         } else {
@@ -135,7 +135,7 @@ pub(super) fn wireframe(
         term.text_right(
             Pos2::new(area.max.x, area.max.y - CH),
             &note,
-            Ink::new(p.fg_faint).bg(p.bg),
+            Ink::new(p.fg_muted).bg(p.bg),
         );
     }
 }

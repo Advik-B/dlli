@@ -148,19 +148,24 @@ pub struct Filtered {
 
 impl Filtered {
     /// Recomputes `rows` when the document, the filter or `flag` change.
+    /// True when the filter changed, which puts the highlight back on top.
     pub fn refresh(
         &mut self,
         generation: u64,
         flag: bool,
         n: usize,
         matches: impl Fn(usize, &str) -> bool,
-    ) {
+    ) -> bool {
         let key = (generation, self.filter.to_lowercase(), flag);
         if self.key.as_ref() == Some(&key) {
-            return;
+            return false;
         }
         let q = key.1.clone();
         self.rows = (0..n).filter(|&i| q.is_empty() || matches(i, &q)).collect();
+        let refiltered = self
+            .key
+            .as_ref()
+            .is_some_and(|k| k.0 == generation && k.1 != q);
         if self
             .key
             .as_ref()
@@ -169,6 +174,7 @@ impl Filtered {
             self.list = ListState::default();
         }
         self.key = Some(key);
+        refiltered
     }
 }
 
@@ -178,17 +184,24 @@ pub struct TreeView {
     pub list: ListState,
     pub open: HashSet<String>,
     pub focus_filter: bool,
+    /// The filter as last drawn, to notice when it changes.
+    pub seen_filter: String,
 }
 
 #[derive(Default)]
 pub struct HexView {
     pub list: ListState,
     pub col: usize,
+    /// Bytes a row as last drawn (16, or 8 when narrow); 0 before then.
+    pub per: usize,
 }
 
 impl HexView {
+    pub fn per(&self) -> usize {
+        if self.per == 0 { 16 } else { self.per }
+    }
     pub fn offset(&self) -> usize {
-        self.list.selected * 16 + self.col
+        self.list.selected * self.per() + self.col
     }
 }
 
@@ -205,6 +218,9 @@ pub struct Views {
     pub hex: HexView,
     pub strings: Filtered,
     pub log: ListState,
+    /// Log lines when it was last drawn: the selection follows new ones
+    /// only if it was on the last of those.
+    pub log_seen: usize,
     pub structure: TreeView,
     pub deps: TreeView,
     pub details_top: usize,
@@ -228,6 +244,8 @@ pub struct Cx<'a> {
     pub sel: &'a mut Sel,
     pub nav: &'a mut Vec<Nav>,
     pub demangle: bool,
+    /// Tab was pressed and this panel has focus (egui never sees it).
+    pub tab: bool,
     pub isolate_previews: bool,
     pub deps: Option<&'a DepCache>,
     pub log: &'a [LogLine],
@@ -250,7 +268,7 @@ pub fn ui(ui: &mut Ui, panel: PanelId, rect: Rect, cx: &mut Cx) -> BodyOut {
     }
     let Some(doc) = cx.doc else {
         let p = pal(ui.ctx());
-        Term::new(ui.painter().clone()).text_center(rect, "Nothing open.", Ink::new(p.fg_faint));
+        Term::new(ui.painter().clone()).text_center(rect, "Nothing open.", Ink::new(p.fg_muted));
         return BodyOut::default();
     };
     match panel {
@@ -363,6 +381,61 @@ pub fn shown_name<'a>(
         (true, Some(d), _) => d,
         (_, _, Some(n)) => n,
         _ => "",
+    }
+}
+
+/// What an empty list says: there's nothing of `what`, or nothing matches.
+pub fn no_rows(ui: &Ui, body: Rect, filter: &str, what: &str) {
+    let p = pal(ui.ctx());
+    let text = if filter.is_empty() {
+        format!("No {what}.")
+    } else {
+        format!("No matches for \u{201c}{}\u{201d}.", filter.trim())
+    };
+    let room = (body.width() / CW) as usize;
+    Term::new(ui.painter().clone()).text_center(
+        body,
+        &crate::tui::grid::truncate(&text, room.saturating_sub(2)),
+        Ink::new(p.fg_muted),
+    );
+}
+/// What a row's right-click menu can do.
+#[derive(Clone)]
+pub enum RowAct {
+    Copy(String),
+    Hex(usize),
+    Nav(Nav),
+}
+
+/// Whether a panel's row menu is open, so its list leaves the keys alone.
+pub fn row_menu_open(ui: &Ui, id: Id) -> bool {
+    crate::tui::menubar::context_menu_open::<RowAct>(ui.ctx(), id.with("menu"))
+}
+
+/// A row's right-click menu: `items` says what row `i` offers.
+pub fn row_menu(
+    ui: &Ui,
+    id: Id,
+    secondary: Option<usize>,
+    items: impl FnOnce(usize) -> Vec<(String, RowAct)>,
+    nav: &mut Vec<Nav>,
+) {
+    use crate::tui::menubar::{Item, context_menu};
+    let open = secondary
+        .zip(ui.ctx().pointer_interact_pos())
+        .map(|(i, at)| {
+            let items = items(i)
+                .into_iter()
+                .map(|(label, act)| Item::new(label, act))
+                .collect::<Vec<_>>();
+            (at, items)
+        })
+        .filter(|(_, items)| !items.is_empty());
+    match context_menu(ui.ctx(), id, open) {
+        Some(RowAct::Copy(s)) => ui.ctx().copy_text(s),
+        Some(RowAct::Hex(off)) => nav.push(Nav::Hex(off)),
+        Some(RowAct::Nav(n)) => nav.push(n),
+        None => {}
     }
 }
 

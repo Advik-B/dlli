@@ -49,6 +49,8 @@ pub struct Previews {
     cache: HashMap<usize, Cached>,
     shown: Option<usize>,
     shown_at: Option<Instant>,
+    /// The preview has the keys, not the resource tree; set by the panel.
+    pub keys: bool,
     /// The `isolate_previews` setting, set by the panel each frame.
     pub isolate: bool,
     /// Rows of whichever table is showing: controls, menu items or strings.
@@ -72,6 +74,8 @@ struct Pane<'a> {
     doc: &'a PeDoc,
     i: usize,
     focused: bool,
+    /// The preview has the keys (not the resource tree): its tables move.
+    keys: bool,
     /// `v` was pressed: step to the next view.
     next_view: bool,
     p: Palette,
@@ -116,7 +120,7 @@ fn load(ctx: &Context, doc: &PeDoc, i: usize) -> Cached {
     };
     let one = |img: Result<Image, String>| match img {
         Ok(img) => {
-            let label = format!("{}×{} · {}", img.width, img.height, img.about);
+            let label = format!("{}×{} • {}", img.width, img.height, img.about);
             Cached::Pics(vec![pic(img, label)])
         }
         Err(e) => Cached::Failed(e),
@@ -177,9 +181,8 @@ fn load(ctx: &Context, doc: &PeDoc, i: usize) -> Cached {
         _ => Cached::Failed("no preview for this kind".into()),
     }
 }
-
-/// Draws the preview of resource `i` into `body` (under the panel's own header row).
-/// `focused` lets `v` switch views.
+/// Draws the preview of resource `i`: its title and view tabs in `header`,
+/// the preview in `body`. Keys switch views only while `focused`.
 pub fn ui(
     ui: &mut Ui,
     header: Rect,
@@ -207,6 +210,7 @@ pub fn ui(
         doc,
         i,
         focused,
+        keys: focused && st.keys,
         next_view: focused
             && !ctx.egui_wants_keyboard_input()
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::V)),
@@ -231,7 +235,7 @@ pub fn ui(
     poll_live(&ctx, st);
 }
 
-/// View tabs at the right end of the header row, `a · b · c`, the current one
+/// View tabs at the right end of the header row, `a • b • c`, the current one
 /// underlined; clicks and `v` change `view` (an index into `names`). Returns
 /// the x the tabs start at, for anything drawn left of them.
 fn views(ui: &Ui, pane: &Pane, names: &[&str], view: &mut usize) -> f32 {
@@ -263,7 +267,7 @@ fn views(ui: &Ui, pane: &Pane, names: &[&str], view: &mut usize) -> f32 {
         if n > 0 {
             x -= 3.0 * CW;
             pane.term
-                .text(Pos2::new(x + CW, y), "·", Ink::new(p.fg_faint));
+                .text(Pos2::new(x + CW, y), "•", Ink::new(p.fg_faint));
         }
     }
     if let Some(n) = clicked {
@@ -440,6 +444,6 @@ fn pictures(ui: &Ui, term: &Term, body: Rect, pics: &[Pic], p: &Palette) {
     term.text_right(
         Pos2::new(body.max.x - CW, body.max.y - CH),
         &note,
-        Ink::new(p.fg_faint),
+        Ink::new(p.fg_muted),
     );
 }
