@@ -770,6 +770,19 @@ impl App {
             ("ctrl+k", "commands"),
             ("f10", "menu"),
         ]);
+        if self
+            .s
+            .layout
+            .floating
+            .iter()
+            .any(|f| f.panel == self.focused)
+        {
+            b.extend([
+                ("alt+shift+←→↑↓", "move float"),
+                ("ctrl+alt+←→↑↓", "size"),
+                ("alt+shift+c", "fold"),
+            ]);
+        }
         b
     }
 

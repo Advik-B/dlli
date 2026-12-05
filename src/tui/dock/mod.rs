@@ -8,7 +8,8 @@
 //! - The one-cell handles between regions resize in whole cells, 8 cells to half.
 //! - Alt+←/→/↓ dock the focused panel to that side, Alt+↑ to the center,
 //!   Alt+Shift+F floats it (Alt+F is the File menu), Alt+W closes it,
-//!   Ctrl+Tab cycles tabs.
+//!   Ctrl+Tab cycles tabs. A floating panel moves with Alt+Shift+arrows,
+//!   resizes with Ctrl+Alt+arrows and folds with Alt+Shift+C.
 
 use egui::{CursorIcon, Id, Key, Modifiers, Order, Pos2, Rect, Sense, Stroke, Ui, UiBuilder, Vec2};
 use serde::{Deserialize, Serialize};
@@ -330,7 +331,13 @@ pub fn dock<P: Panel>(
     // Keys first, so the panels are laid out and drawn where they now are.
     keyboard(ui, rect, layout, focused);
     let geo = geometry(rect, layout);
-    let drag: Option<DragState<P>> = ctx.data(|d| d.get_temp(id.with("drag")));
+    let mut drag: Option<DragState<P>> = ctx.data(|d| d.get_temp(id.with("drag")));
+    // Esc calls a drag off: the panel stays where it was (a window stays
+    // where it has been moved to, but doesn't dock).
+    if drag.is_some() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        ctx.data_mut(|d| d.remove::<DragState<P>>(id.with("drag")));
+        drag = None;
+    }
 
     let ptr = float::Pointer::read(&ctx);
     // Float and close clicks in a tab row wait until every panel is drawn: done
@@ -666,12 +673,47 @@ pub fn dock<P: Panel>(
 
 fn keyboard<P: Panel>(ui: &Ui, rect: Rect, layout: &mut Layout<P>, focused: Option<P>) {
     let Some(panel) = focused else { return };
+    // A floating panel moves a cell at a time with Alt+Shift+arrows, grows
+    // and shrinks with Ctrl+Alt+arrows, and folds with Alt+Shift+C. These go
+    // first: Alt+arrow would take Alt+Shift+arrow too.
+    if let Some(fi) = layout.floating.iter().position(|f| f.panel == panel) {
+        let arrows = |i: &mut egui::InputState, m: Modifiers| {
+            let mut v = (0, 0);
+            for (k, d) in [
+                (Key::ArrowLeft, (-1, 0)),
+                (Key::ArrowRight, (1, 0)),
+                (Key::ArrowUp, (0, -1)),
+                (Key::ArrowDown, (0, 1)),
+            ] {
+                if i.consume_key(m, k) {
+                    v = (v.0 + d.0, v.1 + d.1);
+                }
+            }
+            v
+        };
+        let (mv, size, fold) = ui.input_mut(|i| {
+            (
+                arrows(i, Modifiers::ALT | Modifiers::SHIFT),
+                arrows(i, Modifiers::CTRL | Modifiers::ALT),
+                i.consume_key(Modifiers::ALT | Modifiers::SHIFT, Key::C),
+            )
+        });
+        let f = &mut layout.floating[fi];
+        f.x += mv.0;
+        f.y += mv.1;
+        f.cols = (f.cols + size.0).clamp(20, 400);
+        f.rows = (f.rows + size.1).clamp(4, 200);
+        if fold {
+            f.collapsed = !f.collapsed;
+        }
+    }
+    // Alt+arrow exactly: with Shift it moves a float, not the panel.
     let (l, r, d, u, f, w, tab) = ui.input_mut(|i| {
         (
-            i.consume_key(Modifiers::ALT, Key::ArrowLeft),
-            i.consume_key(Modifiers::ALT, Key::ArrowRight),
-            i.consume_key(Modifiers::ALT, Key::ArrowDown),
-            i.consume_key(Modifiers::ALT, Key::ArrowUp),
+            !i.modifiers.shift && i.consume_key(Modifiers::ALT, Key::ArrowLeft),
+            !i.modifiers.shift && i.consume_key(Modifiers::ALT, Key::ArrowRight),
+            !i.modifiers.shift && i.consume_key(Modifiers::ALT, Key::ArrowDown),
+            !i.modifiers.shift && i.consume_key(Modifiers::ALT, Key::ArrowUp),
             i.consume_key(Modifiers::ALT | Modifiers::SHIFT, Key::F),
             i.consume_key(Modifiers::ALT, Key::W),
             i.consume_key(Modifiers::CTRL, Key::Tab),

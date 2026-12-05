@@ -194,6 +194,7 @@ pub(super) fn floats<P: Panel>(
                     nudge = Vec2::ZERO;
                     if let Some(c) = ptr.pos
                         && !minimised
+                        && ctx.data(|d| d.get_temp::<DragState<P>>(id.with("drag")).is_some())
                         && let Target::Side(s) = super::target_at(rect, geo, c)
                     {
                         reqs.dock = Some((f.panel, s));
@@ -352,7 +353,18 @@ fn window<P: Panel>(
     let mut out = WinOut::default();
 
     let bg = ui.allocate_rect(wr, Sense::click());
-    out.clicked = bg.clicked() || bg.drag_started();
+    // A press anywhere on the window focuses it, the body's widgets too:
+    // they cover `bg`, so ask the pointer.
+    let layer = ui.layer_id();
+    let press = ctx.input(|i| {
+        i.pointer
+            .any_pressed()
+            .then_some(i.pointer.interact_pos())
+            .flatten()
+    });
+    let pressed_here =
+        press.is_some_and(|p| wr.contains(p) && ctx.layer_id_at(p).is_none_or(|l| l == layer));
+    out.clicked = bg.clicked() || bg.drag_started() || pressed_here;
     let term = Term::new(ui.painter().clone());
     let color = if look.busy {
         p.highlight
