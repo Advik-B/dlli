@@ -307,6 +307,8 @@ pub fn filter_row(
     }
     if out.submitted {
         out.response.surrender_focus();
+        // Enter leaves the field; the list below mustn't take it as "open this row".
+        ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
     }
     Term::new(ui.painter().clone()).text_right(
         Pos2::new(rect.max.x - CW, row.min.y),
