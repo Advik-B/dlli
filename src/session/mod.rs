@@ -316,6 +316,10 @@ mod sdl {
             eprintln!("skipped: {SDL2} isn't there");
             return;
         }
+        if cfg!(target_pointer_width = "32") {
+            eprintln!("skipped: {SDL2} is x64 and this test is x86");
+            return;
+        }
         let mut db = TypeDb::with_prelude(8);
         cparse::parse(
             &mut db,

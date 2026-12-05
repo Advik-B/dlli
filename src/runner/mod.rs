@@ -151,7 +151,7 @@ pub fn helper(machine: u16) -> Result<PathBuf, String> {
         Ok(sibling)
     } else {
         Err(format!(
-            "calling {} code needs {name} next to dlli.exe",
+            "calling {} code needs {name} next to dlli.exe: it comes with dlli's download, or build it with .\\build-helpers.ps1",
             crate::pe::model::machine_name(machine)
         ))
     }
