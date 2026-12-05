@@ -461,14 +461,12 @@ impl CallView {
             return;
         };
         let before = ed.text().to_owned();
-        let text = sigs::template(doc, Some(&before), &db, &sig, &short);
-        if text != before {
-            let start = before.chars().count();
-            let end = text.chars().count();
+        let (text, added) = sigs::template(doc, Some(&before), &db, &sig, &short);
+        if let Some(range) = added {
             ed.set_text(text);
-            // The new prototype, past the blank line before it.
-            ed.select(start + 2..end.saturating_sub(1).max(start));
-        } else if let Some(at) = before.find(&format!("{short}(")) {
+            // Just the new prototype, ready to fix up.
+            ed.select(range);
+        } else if let Some(at) = sigs::find_declaration(&before, &short) {
             let at = before[..at].chars().count();
             ed.select(at..at + short.chars().count());
         }

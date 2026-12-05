@@ -303,7 +303,15 @@ impl Enc<'_> {
                     _ => (to.clone(), db.size_of(to).max(1)),
                 };
                 let n = (*n).max(1);
-                let buf = vec![0u8; (n * es) as usize];
+                // The count is typed in the form: refuse a size that doesn't
+                // fit, rather than overflow or ask for gigabytes.
+                let bytes = n
+                    .checked_mul(es)
+                    .filter(|&b| b <= 256 << 20)
+                    .ok_or_else(|| {
+                        format!("a buffer of {n} × {es} bytes is too big (256 MB at most)")
+                    })?;
+                let buf = vec![0u8; bytes as usize];
                 let align = db.align_of(&el);
                 let b = self.block(buf, align, Vec::new(), el, n);
                 Slot::Addr { block: b, add: 0 }

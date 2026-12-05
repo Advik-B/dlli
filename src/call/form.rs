@@ -325,8 +325,24 @@ pub(super) fn ui(
             p.fg_muted,
         ));
     }
-    for (n, c) in notes.iter().take(3) {
+    // Three lines at most: past that, two and a line that holds the rest
+    // (hover it to read them).
+    let (shown, rest) = if notes.len() > 3 {
+        notes.split_at(2)
+    } else {
+        (&notes[..], &[][..])
+    };
+    for (n, c) in shown {
         term.text(Pos2::new(x0, y), &truncate(n, cols), Ink::new(*c));
+        y += CH;
+    }
+    if !rest.is_empty() {
+        let line = format!("+{} more", rest.len());
+        let r = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(width(&line) as f32 * CW, CH));
+        term.text(r.min, &line, Ink::new(p.fg_muted).underline());
+        let resp = ui.interact(r, ui.scope_id().with("more notes"), Sense::hover());
+        let all: Vec<&str> = rest.iter().map(|(n, _)| n.as_str()).collect();
+        tooltip(&ctx, &resp, &all.join("\n"));
         y += CH;
     }
 
@@ -858,7 +874,7 @@ pub(super) fn ui(
             start = b.clicked();
             b
         };
-        let d = button(ui, main.rect.max + Vec2::new(CW, -CH), "Declare…", false);
+        let d = button(ui, main.rect.max + Vec2::new(CW, -CH), "Declare", false);
         if let Some(path) = sigs::decl_path(doc) {
             // From the folder dlli is in: `decls\user32.dll.h`.
             let short = match (path.parent().and_then(|d| d.file_name()), path.file_name()) {
@@ -1006,6 +1022,13 @@ pub(super) fn ui(
     }
 
     let mut hints: Hints = Vec::new();
+    if v.pick.is_some() {
+        if matches!(v.pick, Some(Pick::Export(_))) {
+            hints.push(("type", "filter"));
+        }
+        hints.extend([("↑↓", "move"), ("enter", "choose"), ("esc", "cancel")]);
+        return hints;
+    }
     if v.edit.is_some() {
         hints.extend([("enter", "keep"), ("tab", "next field"), ("esc", "undo")]);
     } else if v.confirm {
@@ -1019,7 +1042,7 @@ pub(super) fn ui(
             ("tab", "next field"),
         ]);
     }
-    hints.push(("ctrl+enter", "run"));
+    hints.push(("f5/ctrl+enter", "run"));
     if v.running.is_some() {
         hints.push(("esc", "stop"));
     }

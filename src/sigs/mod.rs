@@ -319,34 +319,66 @@ pub fn template_header(doc: &PeDoc) -> String {
     )
 }
 
-/// A starting point for `decls/<file>.h`, with `sig` in it when it isn't yet.
+/// Where `name` is declared as a function in `text`: the byte offset of the
+/// name in `name (`, as a whole word (so `Foo` doesn't find `MyFoo(`).
+pub fn find_declaration(text: &str, name: &str) -> Option<usize> {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut from = 0;
+    while let Some(i) = text[from..].find(name).map(|i| i + from) {
+        let end = i + name.len();
+        let before_ok = !text[..i].chars().next_back().is_some_and(word);
+        let after = text[end..].trim_start();
+        if before_ok && after.starts_with('(') {
+            return Some(i);
+        }
+        from = end;
+    }
+    None
+}
+
+/// A starting point for `decls/<file>.h`, with `sig` in it when it isn't
+/// yet, and where (in chars) the added prototype went.
 pub fn template(
     doc: &PeDoc,
     existing: Option<&str>,
     db: &TypeDb,
     sig: &Sig,
     undecorated: &str,
-) -> String {
+) -> (String, Option<std::ops::Range<usize>>) {
     let mut text = existing
         .map(str::to_owned)
         .unwrap_or_else(|| template_header(doc));
-    let declared = text.contains(&format!("{undecorated}("));
-    if !declared {
-        let mut s = sig.clone();
-        s.name = undecorated.to_owned();
-        if !text.ends_with('\n') {
-            text.push('\n');
-        }
-        text.push('\n');
-        text.push_str(&db.prototype(&s));
-        text.push_str(";\n");
+    if find_declaration(&text, undecorated).is_some() {
+        return (text, None);
     }
-    text
+    let mut s = sig.clone();
+    s.name = undecorated.to_owned();
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push('\n');
+    let start = text.chars().count();
+    text.push_str(&db.prototype(&s));
+    text.push(';');
+    let end = text.chars().count();
+    text.push('\n');
+    (text, Some(start..end))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_declaration_is_found_as_a_whole_word() {
+        let text = "int MyFoo(void);
+/* Foo */
+int Foo (int a);
+";
+        assert_eq!(find_declaration(text, "Foo"), text.find("Foo ("));
+        assert_eq!(find_declaration("int MyFoo(void);", "Foo"), None);
+        assert_eq!(find_declaration("Foo_x(1)", "Foo"), None);
+    }
 
     #[test]
     fn names_a_declaration_may_have() {

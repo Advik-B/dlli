@@ -624,6 +624,14 @@ fn lua_string(s: &str) -> String {
 fn lua_value(db: &TypeDb, ty: &Type, v: &Value) -> String {
     let spell = |t: &Type| db.spell(t, "").replace('\'', "");
     match (v, ty.bare()) {
+        // LuaJIT numbers are doubles: 64-bit values need its LL/ULL literals.
+        (Value::Int(i), Type::Int { bytes: 8, signed }) => {
+            if *signed {
+                format!("{i}LL")
+            } else {
+                format!("0x{:X}ULL", *i as u64)
+            }
+        }
         (Value::Int(i), _) => i.to_string(),
         (Value::Float(f), _) => {
             let s = f.to_string();
@@ -643,8 +651,49 @@ fn lua_value(db: &TypeDb, ty: &Type, v: &Value) -> String {
         }
         (Value::Ptr(Pointer::Str(s)), _) => lua_string(s),
         (Value::Ptr(Pointer::Buf(n)), Type::Ptr(to)) => format!("ffi.new('{}[{n}]')", spell(to)),
-        (Value::Ptr(Pointer::To(_)), Type::Ptr(to)) => format!("ffi.new('{}[1]')", spell(to)),
+        (Value::Ptr(Pointer::To(inner)), Type::Ptr(to)) => {
+            format!(
+                "ffi.new('{}[1]', {{{}}})",
+                spell(to),
+                lua_init(db, to, inner)
+            )
+        }
+        (Value::Record(_) | Value::Union { .. } | Value::Array(_), _) => {
+            format!("ffi.new('{}', {})", spell(ty), lua_init(db, ty, v))
+        }
         _ => format!("ffi.new('{}')", spell(ty)),
+    }
+}
+
+/// A value inside an `ffi.new` initializer: structs and arrays as tables,
+/// a union by the name of the member that's set.
+fn lua_init(db: &TypeDb, ty: &Type, v: &Value) -> String {
+    match (v, ty.bare()) {
+        (Value::Record(vs), Type::Record(i)) => {
+            let fields = &db.records[*i].fields;
+            let parts: Vec<String> = fields
+                .iter()
+                .zip(vs)
+                .map(|(f, v)| lua_init(db, &f.ty, v))
+                .collect();
+            format!("{{{}}}", parts.join(", "))
+        }
+        (Value::Union { active, fields }, Type::Record(i)) => {
+            match (db.records[*i].fields.get(*active), fields.get(*active)) {
+                (Some(f), Some(v)) => match &f.name {
+                    Some(name) => format!("{{{name} = {}}}", lua_init(db, &f.ty, v)),
+                    None if *active == 0 => format!("{{{}}}", lua_init(db, &f.ty, v)),
+                    None => "{}".into(),
+                },
+                _ => "{}".into(),
+            }
+        }
+        (Value::Array(vs), Type::Array(e, _)) => {
+            let parts: Vec<String> = vs.iter().map(|v| lua_init(db, e, v)).collect();
+            format!("{{{}}}", parts.join(", "))
+        }
+        (Value::Text(s), _) => lua_string(s),
+        _ => lua_value(db, ty, v),
     }
 }
 
@@ -676,12 +725,21 @@ mod tests {
             (pc.clone(), Value::Ptr(Pointer::Str("hi \"you\"\nñ".into()))),
             (pw, Value::Ptr(Pointer::Str("w".into()))),
             (pc, Value::Ptr(Pointer::Null)),
-            (p, Value::Record(vec![Value::Int(1), Value::Int(2)])),
+            (p.clone(), Value::Record(vec![Value::Int(1), Value::Int(2)])),
+            (Type::int(8, true), Value::Int(-5)),
+            (Type::int(8, false), Value::Int(-1)),
+            (
+                Type::Ptr(Box::new(p)),
+                Value::Ptr(Pointer::To(Box::new(Value::Record(vec![
+                    Value::Int(3),
+                    Value::Int(4),
+                ])))),
+            ),
         ];
         let line = call_line(&db, "F", &args);
         assert_eq!(
             line,
-            "print(lib.F(32, \"hi \\\"you\\\"\\n\\195\\177\", nil --[[ L\"w\" : wide strings need ffi.new('wchar_t[?]', …) ]], nil, ffi.new('P')))"
+            "print(lib.F(32, \"hi \\\"you\\\"\\n\\195\\177\", nil --[[ L\"w\" : wide strings need ffi.new('wchar_t[?]', …) ]], nil, ffi.new('P', {1, 2}), -5LL, 0xFFFFFFFFFFFFFFFFULL, ffi.new('P[1]', {{3, 4}})))"
         );
     }
 }
