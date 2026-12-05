@@ -172,9 +172,41 @@ impl CallView {
         }
     }
 
-    /// Takes what the running call has said; called by the app every frame.
-    pub fn poll(&mut self, ctx: &Context) {
+    /// Saves what was edited, ends a script under way and lets the Lua
+    /// language server go: the Call window closed, or dlli is quitting.
+    /// The next window starts afresh.
+    pub fn shut(&mut self, why: &str) {
+        let mut editors: Vec<&mut crate::editor::view::Editor> =
+            self.decl_editors.values_mut().collect();
         if let Some(s) = &mut self.script {
+            s.end(why);
+            editors.push(&mut s.editor);
+        }
+        for e in editors {
+            if e.dirty()
+                && let Err(err) = e.save()
+            {
+                self.log.push((
+                    Level::Error,
+                    format!("can't save {}: {err}", e.path().display()),
+                ));
+            }
+        }
+        self.script = None;
+    }
+
+    /// Takes what the running call, the script and the language services
+    /// have said; called by the app every frame, whether the window is up
+    /// or not.
+    pub fn poll(&mut self, ctx: &Context, doc: Option<&PeDoc>) {
+        for e in self.decl_editors.values_mut() {
+            e.poll();
+        }
+        if let Some(s) = &mut self.script {
+            if let (Some(doc), Some((_, src))) = (doc, &self.sources) {
+                s.follow(doc, &src.db);
+            }
+            s.editor.poll();
             s.poll(self.script_timeout);
             // The timer by Run, the time-out and Stop's grace need frames.
             if s.is_running() {

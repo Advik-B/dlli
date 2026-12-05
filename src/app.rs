@@ -1418,7 +1418,7 @@ impl eframe::App for App {
         self.call.timeout = std::time::Duration::from_secs(self.s.call_timeout);
         self.call.script_timeout = std::time::Duration::from_secs(self.s.script_timeout);
         self.call.editor_cmd.clone_from(&self.s.editor);
-        self.call.poll(&ctx);
+        self.call.poll(&ctx, self.doc.as_ref());
         for (level, text) in std::mem::take(&mut self.call.log) {
             self.log(level, text);
         }
@@ -1436,6 +1436,9 @@ impl eframe::App for App {
         self.track_window(&ctx);
         // Saved about once a second when something changed, and on the way out.
         let closing = ctx.input(|i| i.viewport().close_requested());
+        if closing {
+            self.call.shut("dlli was closed");
+        }
         self.sync_config(&ctx, closing);
 
         // Files dropped on the window.

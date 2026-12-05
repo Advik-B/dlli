@@ -367,6 +367,14 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
         );
         return Vec::new();
     };
+    if runner::ptr_size(doc.machine).is_none() {
+        let msg = format!(
+            "Can't run scripts against {} code: only x64 and x86.",
+            doc.machine_name()
+        );
+        term.text_center(rect, &msg, Ink::new(p.fg_muted));
+        return Vec::new();
+    }
     let Some(db) = v.sources.as_ref().map(|(_, s)| s.db.clone()) else {
         term.text_center(rect, "Reading the declarations…", Ink::new(p.fg_muted));
         return Vec::new();
@@ -482,7 +490,11 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
             term.text(
                 Pos2::new(x + 2.0 * CW, y),
                 &truncate(&st, room - 14),
-                Ink::new(p.fg_muted),
+                Ink::new(if st.starts_with("error:") {
+                    p.error
+                } else {
+                    p.fg_muted
+                }),
             );
         }
     }

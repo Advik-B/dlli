@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use windows_metadata::reader::{Index, MethodDef, ParamDirection, TypeCategory, TypeDef};
 use windows_metadata::{
@@ -89,10 +89,20 @@ fn bytes(at: Option<PathBuf>) -> Result<Vec<u8>, String> {
     }
 }
 
+/// Function name → (DLL it is imported from, lowercased; the method).
+type Funcs<'a> = HashMap<String, Vec<(String, MethodDef<'a>)>>;
+
+self_cell::self_cell!(
+    /// The index and the functions found in it, which point into it.
+    struct Indexed {
+        owner: Index,
+        #[covariant]
+        dependent: Funcs,
+    }
+);
+
 pub struct Winmd {
-    index: &'static Index,
-    /// Function name → (DLL it is imported from, lowercased; the method).
-    funcs: HashMap<String, Vec<(String, MethodDef<'static>)>>,
+    cell: Indexed,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -106,7 +116,7 @@ pub enum Status {
 
 enum Slot {
     Loading,
-    Ready(&'static Winmd),
+    Ready(Arc<Winmd>),
     Failed(String),
 }
 
@@ -132,10 +142,20 @@ pub fn status(ptr: u32) -> Status {
             };
             *s = Some(Slot::Loading);
             std::thread::spawn(move || {
-                let r = bytes(at).and_then(|b| Winmd::load(b, ptr));
+                // A metadata file that trips the reader up fails like a bad one.
+                let r =
+                    std::panic::catch_unwind(move || bytes(at).and_then(|b| Winmd::load(b, ptr)))
+                        .unwrap_or_else(|p| {
+                            let why = p
+                                .downcast_ref::<&str>()
+                                .map(|s| s.to_string())
+                                .or_else(|| p.downcast_ref::<String>().cloned())
+                                .unwrap_or_else(|| "it panicked".into());
+                            Err(format!("couldn't read the metadata: {why}"))
+                        });
                 let mut slots = SLOTS.lock().unwrap();
                 slots[slot_of(ptr)] = Some(match r {
-                    Ok(w) => Slot::Ready(Box::leak(Box::new(w))),
+                    Ok(w) => Slot::Ready(Arc::new(w)),
                     Err(e) => Slot::Failed(e),
                 });
             });
@@ -145,9 +165,9 @@ pub fn status(ptr: u32) -> Status {
 }
 
 /// The metadata, once it has been indexed.
-pub fn global(ptr: u32) -> Option<&'static Winmd> {
+pub fn global(ptr: u32) -> Option<Arc<Winmd>> {
     match &SLOTS.lock().unwrap()[slot_of(ptr)] {
-        Some(Slot::Ready(w)) => Some(w),
+        Some(Slot::Ready(w)) => Some(w.clone()),
         _ => None,
     }
 }
@@ -157,20 +177,23 @@ impl Winmd {
         let file = windows_metadata::reader::File::new(bytes).ok_or("not a metadata file")?;
         // SupportedArchitecture: 1 x86, 2 x64.
         let arch = if ptr == 4 { 1 } else { 2 };
-        let index = Index::new_for_architecture(vec![file], arch).leak();
-        let mut funcs: HashMap<String, Vec<(String, MethodDef<'static>)>> = HashMap::new();
-        for item in index.items() {
-            if let windows_metadata::reader::Item::Fn(m) = item
-                && let Some(map) = m.impl_map()
-            {
-                let module = map.import_scope().name().to_ascii_lowercase();
-                funcs
-                    .entry(m.name().to_owned())
-                    .or_default()
-                    .push((module, m));
+        let index = Index::new_for_architecture(vec![file], arch);
+        let cell = Indexed::new(index, |index| {
+            let mut funcs: Funcs = HashMap::new();
+            for item in index.items() {
+                if let windows_metadata::reader::Item::Fn(m) = item
+                    && let Some(map) = m.impl_map()
+                {
+                    let module = map.import_scope().name().to_ascii_lowercase();
+                    funcs
+                        .entry(m.name().to_owned())
+                        .or_default()
+                        .push((module, m));
+                }
             }
-        }
-        Ok(Self { index, funcs })
+            funcs
+        });
+        Ok(Self { cell })
     }
 
     /// `name` as `file` exports it, its types added to `db`, and a note when
@@ -183,7 +206,21 @@ impl Winmd {
         system: bool,
         name: &str,
     ) -> Option<(Sig, Option<String>)> {
-        let found = self.funcs.get(name)?;
+        self.cell
+            .with_dependent(|index, funcs| function(index, funcs, db, file, system, name))
+    }
+}
+
+fn function<'i>(
+    index: &'i Index,
+    funcs: &Funcs<'i>,
+    db: &mut TypeDb,
+    file: &str,
+    system: bool,
+    name: &str,
+) -> Option<(Sig, Option<String>)> {
+    {
+        let found = funcs.get(name)?;
         let file = file.to_ascii_lowercase();
         let stem = file.rsplit_once('.').map_or(file.as_str(), |(s, _)| s);
         let exact = found
@@ -203,7 +240,7 @@ impl Winmd {
             }
         };
         let mut cv = Convert {
-            index: self.index,
+            index,
             db,
             memo: HashMap::new(),
         };
@@ -212,8 +249,8 @@ impl Winmd {
     }
 }
 
-struct Convert<'a> {
-    index: &'static Index,
+struct Convert<'i, 'a> {
+    index: &'i Index,
     db: &'a mut TypeDb,
     memo: HashMap<String, Type>,
 }
@@ -236,8 +273,8 @@ fn int(v: &Value) -> Option<i64> {
     })
 }
 
-impl Convert<'_> {
-    fn sig(&mut self, m: &MethodDef<'static>) -> Option<Sig> {
+impl<'i> Convert<'i, '_> {
+    fn sig(&mut self, m: &MethodDef<'i>) -> Option<Sig> {
         let s = m.signature(&[]);
         // (sequence, name, input only): the metadata keeps `const` in the
         // parameter's attributes, not its type (AddAtomW takes a PWSTR).
@@ -334,7 +371,7 @@ impl Convert<'_> {
     }
 
     /// The type definition `n` names, nested ones (`Outer/Inner`) included.
-    fn def(&self, n: &TypeName) -> Option<TypeDef<'static>> {
+    fn def(&self, n: &TypeName) -> Option<TypeDef<'i>> {
         let mut parts = n.name.split('/');
         let mut def = self.index.get(&n.namespace, parts.next()?).next()?;
         for p in parts {
@@ -392,7 +429,7 @@ impl Convert<'_> {
         Some(t)
     }
 
-    fn enumeration(&mut self, def: TypeDef<'static>, name: &str) -> Option<Type> {
+    fn enumeration(&mut self, def: TypeDef<'i>, name: &str) -> Option<Type> {
         let base = match def.underlying_type() {
             Some(t) => self.ty(&t)?,
             None => Type::int(4, true),
@@ -415,7 +452,7 @@ impl Convert<'_> {
         Some(t)
     }
 
-    fn record(&mut self, def: TypeDef<'static>, key: &str, name: &str) -> Option<Type> {
+    fn record(&mut self, def: TypeDef<'i>, key: &str, name: &str) -> Option<Type> {
         let kind = if def.flags().contains(TypeAttributes::ExplicitLayout) {
             RecordKind::Union
         } else {

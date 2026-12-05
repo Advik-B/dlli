@@ -58,6 +58,21 @@ impl Run {
     }
 }
 
+/// Whether an exit code is an exception that ended the process (an NTSTATUS
+/// error or warning), not a code the process or someone ending it chose.
+pub(crate) fn is_exception(code: u32) -> bool {
+    matches!(code >> 28, 0x8 | 0xC) && code != u32::MAX
+}
+
+/// An exit code as people write them: -1, not 4294967295.
+pub(crate) fn exit_code(code: u32) -> String {
+    if code > i32::MAX as u32 && !is_exception(code) {
+        (code as i32).to_string()
+    } else {
+        code.to_string()
+    }
+}
+
 pub(crate) fn exception_name(code: u32) -> &'static str {
     match code {
         0xC000_0005 => "access violation",
@@ -264,10 +279,13 @@ pub(super) fn run_lines(p: &Pending, o: &Outcome) -> (Vec<Line>, Level, String) 
             summary = format!("{name} stopped");
         }
         End::Vanished(code) => {
-            let what = if *code >= 0xC000_0000 {
+            let what = if is_exception(*code) {
                 format!("crashed: {} (0x{code:08X})", exception_name(*code))
             } else {
-                format!("the process exited with code {code} before answering")
+                format!(
+                    "the process exited with code {} before answering",
+                    exit_code(*code)
+                )
             };
             head.push((format!("  {what}"), Role::Bad));
             lines.push(head);
@@ -289,4 +307,21 @@ pub(super) fn run_lines(p: &Pending, o: &Outcome) -> (Vec<Line>, Level, String) 
     output_lines("out", &o.stdout, &mut lines);
     output_lines("err", &o.stderr, &mut lines);
     (lines, level, summary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exit_codes_and_exceptions() {
+        assert!(is_exception(0xC000_0005));
+        assert!(is_exception(0x8000_0003));
+        // TerminateProcess(-1), as Task Manager and Stop-Process do.
+        assert!(!is_exception(u32::MAX));
+        assert!(!is_exception(1));
+        assert_eq!(exit_code(u32::MAX), "-1");
+        assert_eq!(exit_code(3), "3");
+        assert_eq!(exit_code(0xC000_0005), "3221225477");
+    }
 }

@@ -9,6 +9,8 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -239,6 +241,11 @@ enum Want {
 /// (method, params, and for a request, ours and what it's for).
 type Queued = (String, Value, Option<(u64, Want)>);
 
+/// Times the server is started again after it stops, before giving up.
+const RESTARTS: u32 = 3;
+/// Running this long counts as working: the restarts are counted afresh.
+const STABLE: Duration = Duration::from_secs(60);
+
 pub struct LuaService {
     client: Option<Client>,
     /// Requests sent, by the server's number: (ours, what).
@@ -251,12 +258,20 @@ pub struct LuaService {
     version: i64,
     out: Vec<Answer>,
     error: Option<String>,
+    dir: PathBuf,
+    wake: Arc<dyn Fn() + Send + Sync>,
+    /// The open file's text as the server last heard it, to open it again
+    /// in a server that was restarted.
+    text: String,
+    started: Instant,
+    restarts: u32,
+    restart_at: Option<Instant>,
 }
 
 impl LuaService {
     /// Starts the server on `dir` (the scripts folder). `wake` asks for a
     /// repaint when it has something to say.
-    pub fn start(dir: &Path, wake: impl Fn() + Send + 'static) -> Self {
+    pub fn start(dir: &Path, wake: impl Fn() + Send + Sync + 'static) -> Self {
         let mut s = Self {
             client: None,
             sent: Vec::new(),
@@ -267,12 +282,34 @@ impl LuaService {
             version: 0,
             out: Vec::new(),
             error: None,
+            dir: dir.to_path_buf(),
+            wake: Arc::new(wake),
+            text: String::new(),
+            started: Instant::now(),
+            restarts: 0,
+            restart_at: None,
+        };
+        s.spawn();
+        s
+    }
+
+    /// Starts the server process and asks it to `initialize`.
+    fn spawn(&mut self) {
+        let s = self;
+        let dir = s.dir.clone();
+        let dir = dir.as_path();
+        s.started = Instant::now();
+        s.sent.clear();
+        s.queued.clear();
+        let wake = {
+            let w = s.wake.clone();
+            move || w()
         };
         let exe = match std::env::current_exe() {
             Ok(e) => e,
             Err(e) => {
-                s.error = Some(format!("can't find dlli.exe: {e}"));
-                return s;
+                s.error = Some(format!("error: can't find dlli.exe: {e}"));
+                return;
             }
         };
         let mut cmd = Command::new(exe);
@@ -316,9 +353,8 @@ impl LuaService {
                 s.init = Some(id);
                 s.client = Some(c);
             }
-            Err(e) => s.error = Some(format!("the Lua language server didn't start: {e}")),
+            Err(e) => s.error = Some(format!("error: the Lua language server didn't start: {e}")),
         }
-        s
     }
 
     fn send(&mut self, method: &str, params: Value, want: Option<(u64, Want)>) {
@@ -352,7 +388,9 @@ impl LuaService {
             Incoming::Reply { id, result } if self.init.as_ref() == Some(&id) => {
                 self.init = None;
                 if let Err(e) = result {
-                    self.error = Some(format!("the Lua language server failed to start: {e}"));
+                    self.error = Some(format!(
+                        "error: the Lua language server failed to start: {e}"
+                    ));
                     return;
                 }
                 if let Some(c) = &self.client {
@@ -417,8 +455,29 @@ impl LuaService {
             }
             Incoming::Notify { .. } => {}
             Incoming::Gone(e) => {
-                self.error = Some(format!("the Lua language server stopped: {e}"));
                 self.client = None;
+                self.init = None;
+                if self.started.elapsed() > STABLE {
+                    self.restarts = 0;
+                }
+                if self.restarts < RESTARTS {
+                    self.restarts += 1;
+                    let wait = Duration::from_secs(1 << (self.restarts - 1));
+                    self.restart_at = Some(Instant::now() + wait);
+                    self.error = Some(format!(
+                        "the Lua language server stopped; restarting ({}/{RESTARTS})…",
+                        self.restarts
+                    ));
+                    let w = self.wake.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(wait);
+                        w();
+                    });
+                } else {
+                    self.error = Some(format!(
+                        "error: the Lua language server keeps stopping ({e})"
+                    ));
+                }
             }
         }
     }
@@ -436,12 +495,14 @@ impl Service for LuaService {
         }
         self.uri = uri(path);
         self.version = 1;
+        self.text = text.to_owned();
         let doc = json!({"textDocument": {"uri": self.uri, "languageId": "lua", "version": 1, "text": text}});
         self.send("textDocument/didOpen", doc, None);
     }
 
     fn change(&mut self, text: &str) {
         self.version += 1;
+        self.text = text.to_owned();
         let p = json!({
             "textDocument": {"uri": self.uri, "version": self.version},
             "contentChanges": [{"text": text}],
@@ -471,6 +532,17 @@ impl Service for LuaService {
     }
 
     fn poll(&mut self) -> Vec<Answer> {
+        if self.restart_at.is_some_and(|t| Instant::now() >= t) {
+            self.restart_at = None;
+            self.error = None;
+            self.spawn();
+            // The new server knows nothing yet: open the file in it again.
+            if self.client.is_some() && !self.uri.is_empty() {
+                self.version = 1;
+                let doc = json!({"textDocument": {"uri": self.uri, "languageId": "lua", "version": 1, "text": self.text}});
+                self.send("textDocument/didOpen", doc, None);
+            }
+        }
         let mut got = Vec::new();
         if let Some(c) = &self.client {
             while let Ok(m) = c.rx.try_recv() {

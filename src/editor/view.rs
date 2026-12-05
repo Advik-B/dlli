@@ -128,6 +128,8 @@ pub struct Editor {
     /// The TextEdit had the keys last frame.
     had_focus: bool,
     pub problem: Option<String>,
+    /// A definition in another file came back: `show` hands it on.
+    open_target: Option<Target>,
 }
 
 fn read(path: &Path) -> (String, Option<SystemTime>) {
@@ -170,6 +172,7 @@ impl Editor {
             matcher: Matcher::new(Config::DEFAULT),
             had_focus: false,
             problem: None,
+            open_target: None,
         }
     }
 
@@ -346,6 +349,15 @@ impl Editor {
 
     fn pos_of(&mut self, idx: usize) -> Pos {
         self.lines().pos(idx)
+    }
+
+    /// Takes what the service has said. `show` does this too; call it
+    /// every frame while the editor isn't shown, so answers don't pile up
+    /// and the service can look after itself (restart its server).
+    pub fn poll(&mut self) {
+        if let Some(t) = self.take_answers() {
+            self.open_target = Some(t);
+        }
     }
 
     /// Answers from the service.
@@ -599,8 +611,9 @@ impl Editor {
         let ctx = ui.ctx().clone();
         let p = pal(&ctx);
         let now = ctx.input(|i| i.time);
+        self.poll();
         let mut out = EditorOut {
-            open: self.take_answers(),
+            open: self.open_target.take(),
             ..Default::default()
         };
 

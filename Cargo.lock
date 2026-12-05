@@ -1180,6 +1180,7 @@ dependencies = [
  "raw-window-handle",
  "resvg",
  "ropey",
+ "self_cell",
  "serde",
  "serde_json",
  "syntect",

@@ -103,10 +103,14 @@ impl Client {
                     },
                 };
                 let gone = matches!(event, Incoming::Gone(_));
-                if tx.send(event).is_err() || gone {
+                if tx.send(event).is_err() {
                     break;
                 }
+                // Gone too: the editor says so, and may start it again.
                 wake();
+                if gone {
+                    break;
+                }
             }
         });
 

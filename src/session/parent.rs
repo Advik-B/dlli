@@ -124,7 +124,8 @@ fn crash_text(
     }
     match module {
         Some((m, off)) => s.push_str(&format!(" in {m}+0x{off:X}")),
-        None => s.push_str(&format!(" at 0x{addr:X}")),
+        None if addr != 0 => s.push_str(&format!(" at 0x{addr:X}")),
+        None => {}
     }
     s
 }
@@ -304,8 +305,13 @@ pub fn start(
         };
         let why = last_words.unwrap_or_else(|| match code {
             Some(0) | None => "the process ended".into(),
-            Some(c) if c >= 0xC000_0000 => format!("it crashed: {}", crash_text(c, 0, None, None)),
-            Some(c) => format!("the process exited with code {c}"),
+            Some(c) if crate::call::runs::is_exception(c) => {
+                format!("it crashed: {}", crash_text(c, 0, None, None))
+            }
+            Some(c) => format!(
+                "the process exited with code {}",
+                crate::call::runs::exit_code(c)
+            ),
         });
         let _ = tx.send(Event::Ended(why));
         wake();
