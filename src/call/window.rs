@@ -10,7 +10,7 @@ use egui::{
 use super::{CallView, decls, form, script};
 use crate::config;
 use crate::pe::PeDoc;
-use crate::tui::grid::{CH, CW};
+use crate::tui::grid::{CH, CW, Term};
 use crate::tui::tabs::{self, tabs};
 use crate::tui::theme::pal;
 use crate::tui::titlebar::{self, titlebar};
@@ -131,6 +131,7 @@ pub fn show(
 
         // The key hints: `?` or a click hides them, as in dlli's own window,
         // and the choice is the same `help` setting.
+        Term::new(ui.painter().clone()).fill(Rect::from_min_max(hint_r.min, screen.max), p.bg_bar);
         *help = crate::tui::statusbar::help(ui, hint_r, &hints, *help, true);
 
         let close = close_key || ctx.input(|i| i.viewport().close_requested());
