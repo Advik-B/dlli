@@ -344,6 +344,7 @@ pub fn dock<P: Panel>(
     // at once, the panel would be drawn docked and floating in the same frame.
     let mut float_req: Option<(P, i32, i32)> = None;
     let mut remove_req: Option<P> = None;
+    let mut show_req: Option<P> = None;
 
     // Handles.
     for (side, hr) in &geo.handles {
@@ -416,11 +417,41 @@ pub fn dock<P: Panel>(
             },
         );
 
-        // Tabs in the top border.
+        // Tabs in the top border. Those that don't fit go behind a » n
+        // chip at the end; the front tab always gets a place.
         let tools_w = 6.0 * CW;
         let mut x = r.min.x + 2.0 * CW;
         let tabs_max = r.max.x - tools_w - CW;
-        for (i, &panel) in reg.panels.iter().enumerate() {
+        let tab_w = |p: P| width(&format!(" {} ", p.title())) as f32 * CW;
+        let mut shown: Vec<usize> = (0..reg.panels.len()).collect();
+        let total: f32 = reg.panels.iter().map(|&p| tab_w(p)).sum();
+        if total > tabs_max - x {
+            let room = tabs_max - x - 6.0 * CW;
+            let mut used = 0.0;
+            shown.clear();
+            for (i, &p) in reg.panels.iter().enumerate() {
+                if used + tab_w(p) > room {
+                    break;
+                }
+                used += tab_w(p);
+                shown.push(i);
+            }
+            if let Some(&front) = reg.panels.get(reg.active)
+                && !shown.contains(&reg.active)
+            {
+                while used + tab_w(front) > room
+                    && let Some(last) = shown.pop()
+                {
+                    used -= tab_w(reg.panels[last]);
+                }
+                shown.push(reg.active);
+            }
+        }
+        let hidden: Vec<usize> = (0..reg.panels.len())
+            .filter(|i| !shown.contains(i))
+            .collect();
+        for &i in &shown {
+            let panel = reg.panels[i];
             let label = format!(" {} ", panel.title());
             let w = (width(&label) as f32 * CW).min((tabs_max - x).max(0.0));
             if w < 3.0 * CW {
@@ -464,9 +495,40 @@ pub fn dock<P: Panel>(
             if is_on {
                 ink = ink.bold();
             }
-            let shown = truncate(&label, (w / CW) as usize);
-            term.text(tr.min, &shown, ink);
+            let text = truncate(&label, (w / CW) as usize);
+            term.text(tr.min, &text, ink);
             x += w;
+        }
+        if !hidden.is_empty() {
+            let label = format!(" » {} ", hidden.len());
+            let cr = Rect::from_min_size(
+                Pos2::new(x, r.min.y),
+                Vec2::new(width(&label) as f32 * CW, CH),
+            );
+            let resp = ui.interact(cr, id.with(("more", *side)), Sense::click());
+            term.fill(cr, p.bg);
+            term.text(
+                cr.min,
+                &label,
+                Ink::new(if resp.hovered() { p.fg } else { p.fg_muted }),
+            );
+            if resp.hovered() {
+                ctx.set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let menu_id = id.with(("more-menu", *side));
+            if !super::menubar::context_menu_open::<P>(&ctx, menu_id) {
+                super::widgets::tooltip(&ctx, &resp, "More tabs");
+            }
+            let open = resp.clicked().then(|| {
+                let items = hidden
+                    .iter()
+                    .map(|&i| super::menubar::Item::new(reg.panels[i].title(), reg.panels[i]))
+                    .collect();
+                (Pos2::new(cr.min.x, cr.max.y), items)
+            });
+            if let Some(panel) = super::menubar::context_menu(&ctx, menu_id, open) {
+                show_req = Some(panel);
+            }
         }
 
         // Tools for the active panel: ⊡ float, × close.
@@ -588,6 +650,10 @@ pub fn dock<P: Panel>(
     }
     if let Some(panel) = reqs.close {
         layout.remove(panel);
+    }
+    if let Some(panel) = show_req {
+        layout.show(panel);
+        out.focus = Some(panel);
     }
     if let Some((panel, x, y)) = float_req {
         // Near the panel, but inside dlli's window: across its edge a float

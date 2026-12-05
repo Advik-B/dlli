@@ -422,7 +422,7 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
     let resp = ui.interact(rect, id, Sense::hover());
     let mut step = 0;
     if resp.hovered() {
-        step += crate::tui::list::wheel_rows(ui, id);
+        step += crate::tui::list::wheel_rows(ui.ctx(), id);
     }
     // Keys too, when Details has focus.
     if cx.focused && !ui.ctx().egui_wants_keyboard_input() {

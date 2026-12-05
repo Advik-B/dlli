@@ -295,7 +295,7 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
     let visible = fit_rows(rect.height());
     let max_top = content_rows.saturating_sub(visible);
     if resp.hovered() {
-        let step = crate::tui::list::wheel_rows(ui, resp.id);
+        let step = crate::tui::list::wheel_rows(ui.ctx(), resp.id);
         if step != 0 {
             let t = (top as i64 + step).clamp(0, max_top as i64) as usize;
             cx.views.overview_top = t;

@@ -7,7 +7,7 @@ use egui::{
 };
 
 use super::frame::{self, Border, BoxStyle};
-use super::grid::{CH, CW, Ink, RADIUS_ROUND, STROKE_LIGHT, Span, Term, truncate, width};
+use super::grid::{CH, CW, Ink, RADIUS_ROUND, STROKE_LIGHT, Span, Term, fit_cols, truncate, width};
 use super::motion::{self, Ease};
 use super::theme::{mix, pal};
 use super::tokens;
@@ -220,8 +220,22 @@ pub fn empty_state(
         )
     };
 
-    let w = width(title).max(width(help)).max(14) as f32 * CW;
-    let h = 9.0 * CH;
+    // The help wraps to the room there is (whole words), the title cuts.
+    let room = (fit_cols(rect.width()).saturating_sub(2)).max(14);
+    let lines: Vec<String> = textwrap::wrap(help, room)
+        .into_iter()
+        .map(|l| l.into_owned())
+        .collect();
+    let title = truncate(title, room);
+    let more = lines.len().saturating_sub(1) as f32 * CH;
+    let w = lines
+        .iter()
+        .map(|l| width(l))
+        .chain([width(&title), 14])
+        .max()
+        .unwrap_or(14) as f32
+        * CW;
+    let h = 9.0 * CH + more;
     let x = rect.min.x + (((rect.width() - w) / 2.0) / CW).floor().max(1.0) * CW;
     let y = rect.min.y + (((rect.height() - h) / 2.0) / CH).floor().max(1.0) * CH;
 
@@ -241,16 +255,26 @@ pub fn empty_state(
 
     let mut t1 = Term::new(ui.painter().clone());
     t1.painter.multiply_opacity(step(1));
-    t1.text(Pos2::new(x, y + 4.0 * CH), title, Ink::new(p.accent).bold());
+    t1.text(
+        Pos2::new(x, y + 4.0 * CH),
+        &title,
+        Ink::new(p.accent).bold(),
+    );
     let mut t2 = Term::new(ui.painter().clone());
     t2.painter.multiply_opacity(step(2));
-    t2.text(Pos2::new(x, y + 5.0 * CH), help, Ink::new(p.fg_muted));
+    for (i, l) in lines.iter().enumerate() {
+        t2.text(
+            Pos2::new(x, y + (5 + i) as f32 * CH),
+            l,
+            Ink::new(p.fg_muted),
+        );
+    }
 
     match action {
         Some(label) if step(3) > 0.0 => {
             ui.scope(|ui| {
                 ui.multiply_opacity(step(3));
-                button(ui, Pos2::new(x, y + 7.0 * CH), label, true).clicked()
+                button(ui, Pos2::new(x, y + 7.0 * CH + more), label, true).clicked()
             })
             .inner
         }

@@ -66,6 +66,8 @@ struct State {
     hot: usize,
     /// Opened from the keyboard: keep the selection on the first item.
     by_key: bool,
+    /// The first item shown, when the menu is taller than the room below it.
+    top: usize,
 }
 
 pub struct BarOut<A> {
@@ -115,6 +117,7 @@ pub fn menubar<A: Clone>(
                 open: if st.open.is_some() { None } else { Some(0) },
                 hot: 0,
                 by_key: true,
+                top: 0,
             };
         }
         // Alt+Shift+letter belongs to the dock (alt+shift+f floats).
@@ -128,6 +131,7 @@ pub fn menubar<A: Clone>(
                         open: Some(mi),
                         hot: 0,
                         by_key: true,
+                        top: 0,
                     };
                 }
             }
@@ -151,6 +155,7 @@ pub fn menubar<A: Clone>(
                     open: Some(mi),
                     hot: 0,
                     by_key: false,
+                    top: 0,
                 }
             };
         } else if resp.hovered() && st.open.is_some() && st.open != Some(mi) {
@@ -158,6 +163,7 @@ pub fn menubar<A: Clone>(
                 open: Some(mi),
                 hot: 0,
                 by_key: false,
+                top: 0,
             };
         }
         let on = st.open == Some(mi);
@@ -197,6 +203,7 @@ pub fn menubar<A: Clone>(
                     open: Some(((mi as i32 + d).rem_euclid(n)) as usize),
                     hot: 0,
                     by_key: true,
+                    top: 0,
                 };
             }
             DropOut::Stay => {}
@@ -257,7 +264,12 @@ fn dropdown<A: Clone>(
     st: &mut State,
 ) -> DropOut<A> {
     let p = pal(ctx);
-    let rect = Rect::from_min_size(anchor, drop_size(items));
+    // Taller than the room below it: show what fits and scroll, with ▲/▼
+    // in the frame saying there's more.
+    let full = drop_size(items);
+    let room = ((ctx.content_rect().max.y - anchor.y) / CH).floor() as usize;
+    let shown = items.len().min(room.saturating_sub(2).max(3));
+    let rect = Rect::from_min_size(anchor, Vec2::new(full.x, (shown + 2) as f32 * CH));
 
     // Keyboard.
     let selectable: Vec<usize> = (0..items.len())
@@ -321,6 +333,25 @@ fn dropdown<A: Clone>(
         }
     });
 
+    // The wheel scrolls; keys bring the hot item into view.
+    let hover = ctx.input(|i| i.pointer.hover_pos());
+    let wheel = if hover.is_some_and(|h| rect.contains(h)) {
+        crate::tui::list::wheel_rows(ctx, id)
+    } else {
+        0
+    };
+    if wheel != 0 {
+        st.top = (st.top as i64 + wheel).max(0) as usize;
+    } else if st.by_key {
+        if st.hot < st.top {
+            st.top = st.hot;
+        } else if st.hot >= st.top + shown {
+            st.top = st.hot + 1 - shown;
+        }
+    }
+    st.top = st.top.min(items.len() - shown);
+    let top = st.top;
+
     let since = motion::since(ctx, id.with("open"), 1);
     let t = motion::progress(ctx, since, 0.0, tokens::DURATION_FAST, Ease::Glide);
 
@@ -345,19 +376,33 @@ fn dropdown<A: Clone>(
             let bar_y = motion::tween(
                 ctx,
                 id.with("bar"),
-                st.hot as f32,
+                st.hot as f32 - top as f32,
                 tokens::DURATION_FAST,
                 Ease::Snap,
             );
-            if !selectable.is_empty() {
+            if top > 0 {
+                term.text(
+                    Pos2::new(rect.max.x - 3.0 * CW, rect.min.y),
+                    "▲",
+                    Ink::new(p.accent),
+                );
+            }
+            if top + shown < items.len() {
+                term.text(
+                    Pos2::new(rect.max.x - 3.0 * CW, rect.max.y - CH),
+                    "▼",
+                    Ink::new(p.accent),
+                );
+            }
+            if !selectable.is_empty() && (top..top + shown).contains(&st.hot) {
                 let bar = Rect::from_min_size(
                     Pos2::new(body.min.x, body.min.y + bar_y * CH),
                     Vec2::new(body.width(), CH),
                 );
                 term.fill(bar, p.selection_bg);
             }
-            for (i, it) in items.iter().enumerate() {
-                let y = body.min.y + i as f32 * CH;
+            for (i, it) in items.iter().enumerate().skip(top).take(shown) {
+                let y = body.min.y + (i - top) as f32 * CH;
                 let r = Rect::from_min_size(Pos2::new(body.min.x, y), Vec2::new(body.width(), CH));
                 match it {
                     Item::Separator => {

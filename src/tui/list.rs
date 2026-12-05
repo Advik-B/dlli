@@ -186,7 +186,7 @@ pub fn list(
 
     // Wheel: whole rows.
     if resp.hovered() && n > visible {
-        let rows = wheel_rows(ui, opts.id);
+        let rows = wheel_rows(ui.ctx(), opts.id);
         if rows != 0 {
             let top = state.top as i64 + rows;
             state.top = top.clamp(0, (n - visible) as i64) as usize;
@@ -293,16 +293,16 @@ pub fn list(
 
 /// Whole rows the wheel moved this frame (positive is down the content),
 /// carrying the remainder in `id` so slow and smooth scrolling add up.
-pub fn wheel_rows(ui: &Ui, id: Id) -> i64 {
-    let dy = ui.input(|i| i.smooth_scroll_delta.y);
+pub fn wheel_rows(ctx: &egui::Context, id: Id) -> i64 {
+    let dy = ctx.input(|i| i.smooth_scroll_delta.y);
     if dy == 0.0 {
         return 0;
     }
     let acc_id = id.with("wheel");
-    let mut acc: f32 = ui.ctx().data(|d| d.get_temp(acc_id)).unwrap_or(0.0);
+    let mut acc: f32 = ctx.data(|d| d.get_temp(acc_id)).unwrap_or(0.0);
     acc += dy;
     let steps = (acc / CH).trunc();
     acc -= steps * CH;
-    ui.ctx().data_mut(|d| d.insert_temp(acc_id, acc));
+    ctx.data_mut(|d| d.insert_temp(acc_id, acc));
     -(steps as i64)
 }
