@@ -78,6 +78,8 @@ struct WinOut {
     close: bool,
     grab_title: bool,
     grab_grip: bool,
+    /// The title and × tabs, which stick up above the box's fill.
+    tabs: Vec<Rect>,
 }
 
 #[derive(Clone, Copy)]
@@ -254,7 +256,17 @@ pub(super) fn floats<P: Panel>(
                 }
                 w
             });
-            win::place_float(&title, phys, RADIUS_OVERLAY * ptr.ppp);
+            // Cut it to what's drawn: the box's fill stops short of the top
+            // and bottom edges, and only the tabs reach up there.
+            let px = |r: Rect| Rect::from_min_max(r.min * ptr.ppp, r.max * ptr.ppp);
+            let local = Rect::from_min_size(Pos2::ZERO, wr.size());
+            win::place_float(
+                &title,
+                phys,
+                px(frame::lines(local).expand(CW / 2.0)),
+                RADIUS_OVERLAY * ptr.ppp,
+                &w.tabs.iter().copied().map(px).collect::<Vec<_>>(),
+            );
             w
         } else {
             ctx.data_mut(|d| d.remove::<Rect>(wid.with("made")));
@@ -358,11 +370,18 @@ fn window<P: Panel>(
     } else {
         Ink::new(p.fg_muted)
     };
-    frame::title(&term, wr, &label, tink, p.bg);
+    let title_end = frame::title(&term, wr, &label, tink, p.bg);
     let close_r = Rect::from_min_size(
         Pos2::new(wr.max.x - 4.0 * CW, wr.min.y),
         Vec2::new(3.0 * CW, CH),
     );
+    out.tabs = vec![
+        Rect::from_min_max(
+            wr.min + Vec2::new(2.0 * CW, 0.0),
+            Pos2::new(title_end, wr.min.y + CH),
+        ),
+        close_r,
+    ];
     term.fill(close_r, p.bg);
     let cr = ui.interact(close_r, wid.with("close"), Sense::click());
     term.text(

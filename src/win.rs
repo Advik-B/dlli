@@ -38,7 +38,10 @@ mod imp {
                 DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE,
                 DWMWCP_DONOTROUND, DWMWCP_ROUND, DwmSetWindowAttribute,
             },
-            Gdi::{ClientToScreen, CreateRoundRectRgn, ScreenToClient, SetWindowRgn},
+            Gdi::{
+                ClientToScreen, CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject,
+                RGN_OR, ScreenToClient, SetWindowRgn,
+            },
         },
         UI::{
             HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
@@ -175,17 +178,17 @@ mod imp {
         }
     }
 
-    /// A window made for a floating panel: title, handle, and the size its
-    /// clickable shape was last cut for.
-    type Float = (String, isize, (i32, i32));
+    /// A window made for a floating panel: title, handle, and the shape it
+    /// was last cut to.
+    type Float = (String, isize, Vec<[i32; 4]>);
     static FLOATS: Mutex<Vec<Float>> = Mutex::new(Vec::new());
 
     /// Puts a floating panel's window at `r` (physical screen pixels), owned
     /// by dlli's window so it stays above it, with no taskbar button. The
-    /// window is cut to the shape of a box with corners of `radius`, with
-    /// Windows' own border and rounding off: all there is of it is what dlli
-    /// draws. Cheap when nothing changed.
-    pub fn place_float(title: &str, r: Rect, radius: f32) {
+    /// window is cut to what dlli draws in it: `body`, a box with corners of
+    /// `radius`, and `tabs` (both in the window's own physical pixels), with
+    /// Windows' own border and rounding off. Cheap when nothing changed.
+    pub fn place_float(title: &str, r: Rect, body: Rect, radius: f32, tabs: &[Rect]) {
         let main = HWND_VAL.load(Ordering::Relaxed) as HWND;
         if main.is_null() {
             return;
@@ -224,22 +227,38 @@ mod imp {
                         std::mem::size_of_val(&none) as u32,
                     );
                 }
-                floats.push((title.to_owned(), h as isize, (0, 0)));
+                floats.push((title.to_owned(), h as isize, Vec::new()));
                 floats.len() - 1
             }
         };
         let (_, h, shaped) = &mut floats[i];
         let hwnd = *h as HWND;
-        let size = (r.width().round() as i32, r.height().round() as i32);
-        if *shaped != size {
-            *shaped = size;
+        // Whole pixels only: a pixel the fill only partly covers is blended
+        // with black, and would show as a dark line along the edge.
+        let whole = |r: &Rect| {
+            [
+                r.min.x.ceil() as i32,
+                r.min.y.ceil() as i32,
+                r.max.x.floor() as i32,
+                r.max.y.floor() as i32,
+            ]
+        };
+        let shape: Vec<[i32; 4]> = std::iter::once(&body).chain(tabs).map(whole).collect();
+        if *shaped != shape {
             let d = (2.0 * radius).round() as i32;
+            let [l, t, r, b] = shape[0];
             unsafe {
-                // The region's right and bottom edges are exclusive.
-                let shape = CreateRoundRectRgn(0, 0, size.0 + 1, size.1 + 1, d, d);
-                // The window owns `shape` from here on.
-                SetWindowRgn(hwnd, shape, 1);
+                // A round rect's region leaves out its right and bottom edges.
+                let rgn = CreateRoundRectRgn(l, t, r + 1, b + 1, d, d);
+                for &[l, t, r, b] in &shape[1..] {
+                    let tab = CreateRectRgn(l, t, r, b);
+                    CombineRgn(rgn, rgn, tab, RGN_OR);
+                    DeleteObject(tab);
+                }
+                // The window owns `rgn` from here on.
+                SetWindowRgn(hwnd, rgn, 1);
             }
+            *shaped = shape;
         }
         // Minimised, dlli's window is parked far off screen, and so would this be.
         if unsafe { IsIconic(main) } != 0 {
@@ -447,7 +466,7 @@ pub fn client_origin() -> Option<egui::Pos2> {
     None
 }
 #[cfg(not(windows))]
-pub fn place_float(_: &str, _: Rect, _: f32) {}
+pub fn place_float(_: &str, _: Rect, _: Rect, _: f32, _: &[Rect]) {}
 #[cfg(not(windows))]
 pub fn set_border(_: egui::Color32) {}
 #[cfg(not(windows))]
