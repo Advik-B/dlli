@@ -118,4 +118,8 @@ pub trait Service {
     /// A word on how it's doing ("starting", "no language server: ..."),
     /// when there's something to say.
     fn status(&self) -> Option<String>;
+    /// The file was saved with this text.
+    fn saved(&mut self, _text: &str) {}
+    /// Files it reads besides the open one changed on disk.
+    fn files_changed(&mut self, _paths: &[PathBuf]) {}
 }

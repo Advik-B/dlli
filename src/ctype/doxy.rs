@@ -105,7 +105,7 @@ impl Doc {
     /// The whole doc as Markdown, for a hover or a completion's side panel.
     pub fn markdown(&self) -> String {
         let mut s = self.text.clone();
-        let mut section = |s: &mut String, body: String| {
+        let section = |s: &mut String, body: String| {
             if !s.is_empty() {
                 s.push_str("\n\n");
             }

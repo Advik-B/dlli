@@ -7,3 +7,5 @@ pub mod text;
 pub mod c;
 pub mod lua;
 pub mod service;
+pub mod edit;
+pub mod view;

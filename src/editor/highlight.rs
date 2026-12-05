@@ -133,7 +133,7 @@ pub fn spans(lang: Lang, text: &str) -> Vec<(Range<usize>, Kind)> {
     let mut stack = ScopeStack::new();
     let mut out: Vec<(Range<usize>, Kind)> = Vec::new();
     let mut base = 0; // chars before this line
-    let mut push = |r: Range<usize>, k: Kind, out: &mut Vec<(Range<usize>, Kind)>| {
+    let push = |r: Range<usize>, k: Kind, out: &mut Vec<(Range<usize>, Kind)>| {
         if r.is_empty() || k == Kind::Plain {
             return;
         }

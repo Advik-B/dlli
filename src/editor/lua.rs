@@ -316,18 +316,6 @@ impl LuaService {
         json!({"textDocument": {"uri": self.uri}, "position": lsp_pos(p)})
     }
 
-    /// Tells the server files it reads changed on disk (the stubs).
-    pub fn files_changed(&mut self, paths: &[PathBuf]) {
-        if paths.is_empty() {
-            return;
-        }
-        let changes: Vec<Value> = paths.iter().map(|p| json!({"uri": uri(p), "type": 2})).collect();
-        self.send("workspace/didChangeWatchedFiles", json!({"changes": changes}), None);
-    }
-
-    pub fn saved(&mut self, text: &str) {
-        self.send("textDocument/didSave", json!({"textDocument": {"uri": self.uri}, "text": text}), None);
-    }
 
     fn take(&mut self, m: Incoming) {
         match m {
@@ -435,6 +423,19 @@ impl Service for LuaService {
             self.take(m);
         }
         std::mem::take(&mut self.out)
+    }
+
+    fn saved(&mut self, text: &str) {
+        self.send("textDocument/didSave", json!({"textDocument": {"uri": self.uri}, "text": text}), None);
+    }
+
+    /// The stubs in `.dlli` were written again.
+    fn files_changed(&mut self, paths: &[PathBuf]) {
+        if paths.is_empty() {
+            return;
+        }
+        let changes: Vec<Value> = paths.iter().map(|p| json!({"uri": uri(p), "type": 2})).collect();
+        self.send("workspace/didChangeWatchedFiles", json!({"changes": changes}), None);
     }
 
     fn triggers(&self) -> &'static [char] {
