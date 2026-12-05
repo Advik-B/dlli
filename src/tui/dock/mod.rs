@@ -3,14 +3,13 @@
 //!
 //! - Drag a tab: dropped within five columns of the left/right edge or three rows of
 //!   the bottom it docks there; on a region's tab row it joins that region; anywhere
-//!   else it floats. A floating window dragged onto a target docks again.
+//!   else it floats. A floating window dragged onto a target docks again, and one
+//!   that crosses the edge of dlli's window gets a window of its own (see `float`).
 //! - The one-cell handles between regions resize in whole cells, 8 cells to half.
 //! - Alt+←/→/↓ dock the focused panel to that side, Alt+↑ to the center,
 //!   Alt+F floats it, Alt+W closes it, Ctrl+Tab cycles tabs.
 
-use egui::{
-    Area, CursorIcon, Id, Key, Modifiers, Order, Pos2, Rect, Sense, Stroke, Ui, UiBuilder, Vec2,
-};
+use egui::{CursorIcon, Id, Key, Modifiers, Order, Pos2, Rect, Sense, Stroke, Ui, UiBuilder, Vec2};
 use serde::{Deserialize, Serialize};
 
 use super::frame::{self, Border, BoxStyle};
@@ -18,6 +17,8 @@ use super::grid::{CH, CW, Ink, STROKE_HEAVY, Term, fit_cols, fit_rows, snap, tru
 use super::motion::{self, Ease};
 use super::theme::pal;
 use super::tokens;
+
+mod float;
 
 pub trait Panel: Copy + Eq + std::hash::Hash + std::fmt::Debug + Send + Sync + 'static {
     fn title(self) -> &'static str;
@@ -259,6 +260,10 @@ enum Target {
 }
 
 fn target_at(rect: Rect, geo: &Geo, pos: Pos2) -> Target {
+    // Outside the window it floats: in a window of its own.
+    if !rect.contains(pos) {
+        return Target::Float;
+    }
     if pos.x < rect.min.x + 5.0 * CW {
         return Target::Side(Side::Left);
     }
@@ -316,10 +321,12 @@ pub fn dock<P: Panel>(
     let p = pal(&ctx);
     let id = Id::unique("dock");
     let mut out = DockOut { focus: None };
+    // Keys first, so the panels are laid out and drawn where they now are.
+    keyboard(ui, rect, layout, focused);
     let geo = geometry(rect, layout);
     let drag: Option<DragState<P>> = ctx.data(|d| d.get_temp(id.with("drag")));
 
-    keyboard(ui, rect, layout, focused);
+    let ptr = float::Pointer::read(&ctx);
     // Float and close clicks in a tab row wait until every panel is drawn: done
     // at once, the panel would be drawn docked and floating in the same frame.
     let mut float_req: Option<(P, i32, i32)> = None;
@@ -532,218 +539,18 @@ pub fn dock<P: Panel>(
     }
 
     // Floating windows, back to front.
-    let n_float = layout.floating.len();
-    let mut to_front = None;
-    let mut dock_req: Option<(P, Side)> = None;
-    let mut close_req = None;
-    for fi in 0..n_float {
-        let f = layout.floating[fi].clone();
-        let wid = id.with(("win", format!("{:?}", f.panel)));
-        let front = fi + 1 == n_float;
-        let target_px = rect.min + Vec2::new(f.x as f32 * CW, f.y as f32 * CH);
-        let drag_px: Option<Pos2> = ctx.data(|d| d.get_temp(wid.with("dragpos")));
-        let resize_px: Option<Vec2> = ctx.data(|d| d.get_temp(wid.with("resize")));
-        let shown_pos = motion::tween(
-            &ctx,
-            wid.with("pos"),
-            drag_px.unwrap_or(target_px),
-            if drag_px.is_some() {
-                0.0
-            } else {
-                tokens::DURATION_FAST
-            },
-            Ease::Snap,
-        );
-        let full = resize_px.unwrap_or(Vec2::new(f.cols as f32 * CW, f.rows as f32 * CH));
-        let size = if f.collapsed {
-            Vec2::new(full.x, 2.0 * CH)
-        } else {
-            full
-        };
-        let wr = Rect::from_min_size(shown_pos, size);
-
-        let area = Area::new(wid)
-            .order(Order::Middle)
-            .fixed_pos(wr.min)
-            .show(&ctx, |ui| {
-                let bg_resp = ui.allocate_rect(Rect::from_min_size(wr.min, size), Sense::click());
-                if bg_resp.clicked() || bg_resp.drag_started() {
-                    to_front = Some(fi);
-                    out.focus = Some(f.panel);
-                }
-                let term = Term::new(ui.painter().clone());
-                let dragging = drag_px.is_some() || resize_px.is_some();
-                let color = if dragging {
-                    p.highlight
-                } else if front {
-                    p.accent
-                } else {
-                    p.border
-                };
-                frame::draw(
-                    &term,
-                    wr,
-                    &BoxStyle {
-                        fill: p.bg,
-                        elevated: Some(p.shadow_overlay),
-                        ..BoxStyle::new(Border::Rounded, color)
-                    },
-                );
-
-                // Title row: drag to move, double-click or ▾ to collapse, × to close.
-                let title_r = Rect::from_min_size(wr.min, Vec2::new(wr.width(), CH));
-                let tr = ui.interact(title_r, wid.with("title"), Sense::click_and_drag());
-                if tr.double_clicked() {
-                    layout.floating[fi].collapsed = !f.collapsed;
-                }
-                if tr.dragged()
-                    && let Some(pos) = tr.interact_pointer_pos()
-                {
-                    let grab: Vec2 =
-                        ctx.data(|d| d.get_temp(wid.with("grab")))
-                            .unwrap_or_else(|| {
-                                let g = pos - wr.min;
-                                ctx.data_mut(|d| d.insert_temp(wid.with("grab"), g));
-                                g
-                            });
-                    ctx.data_mut(|d| {
-                        d.insert_temp(wid.with("dragpos"), pos - grab);
-                        d.insert_temp(
-                            id.with("drag"),
-                            DragState {
-                                kind: DragKind::Window(f.panel),
-                            },
-                        );
-                    });
-                    ctx.set_cursor_icon(CursorIcon::Grabbing);
-                }
-                if tr.drag_stopped() {
-                    let at = drag_px.unwrap_or(wr.min);
-                    let cell = snap(at - rect.min.to_vec2());
-                    let fl = &mut layout.floating[fi];
-                    fl.x = (cell.x / CW) as i32;
-                    fl.y = ((cell.y / CH) as i32).max(0);
-                    ctx.data_mut(|d| {
-                        d.remove::<Pos2>(wid.with("dragpos"));
-                        d.remove::<Vec2>(wid.with("grab"));
-                    });
-                    if let Some(pos) = ctx.pointer_latest_pos()
-                        && let Target::Side(s) = target_at(rect, &geo, pos)
-                    {
-                        dock_req = Some((f.panel, s));
-                    }
-                }
-
-                let arrow = if f.collapsed { "▸" } else { "▾" };
-                let label = truncate(
-                    &format!("{arrow} {}", f.panel.title()),
-                    ((wr.width() / CW) as usize).saturating_sub(8),
-                );
-                let tink = if front {
-                    Ink::new(p.fg).bold()
-                } else {
-                    Ink::new(p.fg_muted)
-                };
-                frame::title(&term, wr, &label, tink, p.bg);
-                let close_r = Rect::from_min_size(
-                    Pos2::new(wr.max.x - 4.0 * CW, wr.min.y),
-                    Vec2::new(3.0 * CW, CH),
-                );
-                term.fill(close_r, p.bg);
-                let cr = ui.interact(close_r, wid.with("close"), Sense::click());
-                term.text(
-                    close_r.min + Vec2::new(CW, 0.0),
-                    "×",
-                    Ink::new(if cr.hovered() { p.error } else { p.fg_muted }),
-                );
-                if cr.clicked() && f.panel.closable() {
-                    close_req = Some(f.panel);
-                }
-                let arrow_r = Rect::from_min_size(
-                    Pos2::new(wr.min.x + 3.0 * CW, wr.min.y),
-                    Vec2::new(CW, CH),
-                );
-                if ui
-                    .interact(arrow_r, wid.with("collapse"), Sense::click())
-                    .clicked()
-                {
-                    layout.floating[fi].collapsed = !f.collapsed;
-                }
-
-                if !f.collapsed {
-                    let inner = frame::inner(wr);
-                    let mut child =
-                        ui.new_child(UiBuilder::new().max_rect(inner).id_salt(("floatbody", fi)));
-                    child.set_clip_rect(inner);
-                    let bo = body(&mut child, f.panel, inner, focused == Some(f.panel));
-                    if let Some((s, l)) = bo.thumb {
-                        frame::scroll_thumb(
-                            &term,
-                            wr,
-                            s,
-                            l,
-                            if front { p.accent } else { p.fg_muted },
-                        );
-                    }
-
-                    // The resize grip: a heavy stroke over the bottom-right arc.
-                    let grip = Rect::from_min_size(
-                        wr.max - Vec2::new(2.0 * CW, CH),
-                        Vec2::new(2.0 * CW, CH),
-                    );
-                    let gr = ui.interact(grip, wid.with("grip"), Sense::drag());
-                    if gr.hovered() || gr.dragged() {
-                        ctx.set_cursor_icon(CursorIcon::ResizeNwSe);
-                    }
-                    if gr.dragged()
-                        && let Some(pos) = gr.interact_pointer_pos()
-                    {
-                        let sz = (pos - wr.min).max(Vec2::new(20.0 * CW, 5.0 * CH));
-                        ctx.data_mut(|d| d.insert_temp(wid.with("resize"), sz));
-                    }
-                    if gr.drag_stopped()
-                        && let Some(sz) = resize_px
-                    {
-                        layout.floating[fi].cols = (sz.x / CW).round() as i32;
-                        layout.floating[fi].rows = (sz.y / CH).round() as i32;
-                        ctx.data_mut(|d| d.remove::<Vec2>(wid.with("resize")));
-                    }
-                    let gc = if gr.hovered() || gr.dragged() {
-                        p.highlight
-                    } else if front {
-                        p.accent
-                    } else {
-                        p.fg_faint
-                    };
-                    let l = frame::lines(wr);
-                    let s = Stroke::new(STROKE_HEAVY, gc);
-                    term.painter.hline(l.max.x - CW..=l.max.x - 4.0, l.max.y, s);
-                    term.painter
-                        .vline(l.max.x, l.max.y - CH / 2.0..=l.max.y - 4.0, s);
-                    term.painter.line_segment(
-                        [
-                            Pos2::new(l.max.x - 4.0, l.max.y),
-                            Pos2::new(l.max.x, l.max.y - 4.0),
-                        ],
-                        s,
-                    );
-                }
-            });
-        if front {
-            ctx.move_to_top(area.response.layer_id);
-        }
-    }
-    if let Some(fi) = to_front
+    let reqs = float::floats(&ctx, id, rect, &geo, layout, focused, ptr, body, &mut out);
+    if let Some(fi) = reqs.to_front
         && fi + 1 != layout.floating.len()
     {
         let f = layout.floating.remove(fi);
         layout.floating.push(f);
     }
-    if let Some((panel, side)) = dock_req {
+    if let Some((panel, side)) = reqs.dock {
         layout.dock(panel, side);
         out.focus = Some(panel);
     }
-    if let Some(panel) = close_req {
+    if let Some(panel) = reqs.close {
         layout.remove(panel);
     }
     if let Some((panel, x, y)) = float_req {
@@ -755,8 +562,8 @@ pub fn dock<P: Panel>(
 
     // Dragging a tab or window: show the target and a ghost; drop on release.
     if let Some(d) = drag {
-        let released = ctx.input(|i| !i.pointer.any_down());
-        let pos = ctx.pointer_latest_pos().unwrap_or(rect.center());
+        let released = !ptr.down;
+        let pos = ptr.pos.unwrap_or(rect.center());
         let target = target_at(rect, &geo, pos);
         let (panel, is_tab) = match d.kind {
             DragKind::Tab(p) => (p, true),
@@ -882,6 +689,16 @@ mod tests {
             center: Region::new(vec![T::B], 0),
             floating: vec![],
         }
+    }
+
+    #[test]
+    fn outside_the_window_floats() {
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0 * CW, 40.0 * CH));
+        let geo = geometry(rect, &layout());
+        let left = Pos2::new(2.0 * CW, 10.0 * CH);
+        assert_eq!(target_at(rect, &geo, left), Target::Side(Side::Left));
+        let beyond = Pos2::new(-30.0 * CW, 10.0 * CH);
+        assert_eq!(target_at(rect, &geo, beyond), Target::Float);
     }
 
     #[test]

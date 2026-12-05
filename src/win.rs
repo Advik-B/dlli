@@ -38,11 +38,14 @@ mod imp {
                 DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
                 DwmSetWindowAttribute,
             },
-            Gdi::ScreenToClient,
+            Gdi::{ClientToScreen, ScreenToClient},
         },
         UI::{
             HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
-            Input::KeyboardAndMouse::{TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent},
+            Input::KeyboardAndMouse::{
+                GetAsyncKeyState, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent,
+                VK_LBUTTON, VK_RBUTTON,
+            },
             WindowsAndMessaging::*,
         },
     };
@@ -92,6 +95,134 @@ mod imp {
                 &colorref as *const _ as *const _,
                 4,
             );
+        }
+    }
+
+    /// The cursor in physical screen pixels, and whether the primary button is held.
+    pub fn cursor() -> Option<(Pos2, bool)> {
+        let mut pt = POINT { x: 0, y: 0 };
+        if unsafe { GetCursorPos(&mut pt) } == 0 {
+            return None;
+        }
+        // GetAsyncKeyState reads the physical buttons, so undo a swap here.
+        let vk = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 {
+            VK_RBUTTON
+        } else {
+            VK_LBUTTON
+        };
+        let down = unsafe { GetAsyncKeyState(vk as i32) } as u16 & 0x8000 != 0;
+        Some((Pos2::new(pt.x as f32, pt.y as f32), down))
+    }
+
+    /// The top-left of dlli's client area, in physical screen pixels.
+    pub fn client_origin() -> Option<Pos2> {
+        let hwnd = HWND_VAL.load(Ordering::Relaxed) as HWND;
+        if hwnd.is_null() {
+            return None;
+        }
+        let mut pt = POINT { x: 0, y: 0 };
+        unsafe { ClientToScreen(hwnd, &mut pt) };
+        Some(Pos2::new(pt.x as f32, pt.y as f32))
+    }
+
+    /// Our top-level window titled `title`. Another dlli can have one by the
+    /// same name, hence the process check.
+    fn find_window(title: &str) -> Option<HWND> {
+        let wide: Vec<u16> = title.encode_utf16().chain([0]).collect();
+        let me = std::process::id();
+        let mut after: HWND = std::ptr::null_mut();
+        loop {
+            let h = unsafe {
+                FindWindowExW(std::ptr::null_mut(), after, std::ptr::null(), wide.as_ptr())
+            };
+            if h.is_null() {
+                return None;
+            }
+            let mut pid = 0;
+            unsafe { GetWindowThreadProcessId(h, &mut pid) };
+            if pid == me {
+                return Some(h);
+            }
+            after = h;
+        }
+    }
+
+    /// Windows made for floating panels: title, handle, border colour.
+    static FLOATS: Mutex<Vec<(String, isize, u32)>> = Mutex::new(Vec::new());
+
+    /// Puts a floating panel's window at `r` (physical screen pixels) with a
+    /// `border`-coloured edge, owned by dlli's window so it stays above it,
+    /// minimises with it and has no taskbar button. Cheap when nothing changed.
+    pub fn place_float(title: &str, r: Rect, border: egui::Color32) {
+        let main = HWND_VAL.load(Ordering::Relaxed) as HWND;
+        if main.is_null() {
+            return;
+        }
+        let mut floats = FLOATS.lock().unwrap();
+        floats.retain(|(_, h, _)| unsafe { IsWindow(*h as HWND) } != 0);
+        let i = match floats.iter().position(|(t, _, _)| t == title) {
+            Some(i) => i,
+            None => {
+                let Some(h) = find_window(title) else { return };
+                unsafe {
+                    SetWindowLongPtrW(h, GWLP_HWNDPARENT, main as isize);
+                    let pref = DWMWCP_ROUND;
+                    DwmSetWindowAttribute(
+                        h,
+                        DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                        &pref as *const _ as *const _,
+                        std::mem::size_of_val(&pref) as u32,
+                    );
+                }
+                floats.push((title.to_owned(), h as isize, u32::MAX));
+                floats.len() - 1
+            }
+        };
+        let (_, h, color) = &mut floats[i];
+        let hwnd = *h as HWND;
+        let colorref = border.r() as u32 | (border.g() as u32) << 8 | (border.b() as u32) << 16;
+        if *color != colorref {
+            *color = colorref;
+            unsafe {
+                DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_BORDER_COLOR as u32,
+                    &colorref as *const _ as *const _,
+                    4,
+                );
+            }
+        }
+        let want = (
+            r.min.x.round() as i32,
+            r.min.y.round() as i32,
+            r.width().round() as i32,
+            r.height().round() as i32,
+        );
+        let mut cur = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        unsafe { GetWindowRect(hwnd, &mut cur) };
+        if (
+            cur.left,
+            cur.top,
+            cur.right - cur.left,
+            cur.bottom - cur.top,
+        ) != want
+        {
+            unsafe {
+                SetWindowPos(
+                    hwnd,
+                    std::ptr::null_mut(),
+                    want.0,
+                    want.1,
+                    want.2,
+                    want.3,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
         }
     }
 
@@ -246,12 +377,24 @@ mod imp {
 }
 
 #[cfg(windows)]
-pub use imp::{install, max_hovered, max_pressed, publish, set_border};
+pub use imp::{
+    client_origin, cursor, install, max_hovered, max_pressed, place_float, publish, set_border,
+};
 
 #[cfg(not(windows))]
 pub fn install(_: isize, _: egui::Context) {}
 #[cfg(not(windows))]
 pub fn publish(_: Hits) {}
+#[cfg(not(windows))]
+pub fn cursor() -> Option<(egui::Pos2, bool)> {
+    None
+}
+#[cfg(not(windows))]
+pub fn client_origin() -> Option<egui::Pos2> {
+    None
+}
+#[cfg(not(windows))]
+pub fn place_float(_: &str, _: Rect, _: egui::Color32) {}
 #[cfg(not(windows))]
 pub fn set_border(_: egui::Color32) {}
 #[cfg(not(windows))]
