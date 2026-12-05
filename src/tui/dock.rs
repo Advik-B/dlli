@@ -320,6 +320,10 @@ pub fn dock<P: Panel>(
     let drag: Option<DragState<P>> = ctx.data(|d| d.get_temp(id.with("drag")));
 
     keyboard(ui, rect, layout, focused);
+    // Float and close clicks in a tab row wait until every panel is drawn: done
+    // at once, the panel would be drawn docked and floating in the same frame.
+    let mut float_req: Option<(P, i32, i32)> = None;
+    let mut remove_req: Option<P> = None;
 
     // Handles.
     for (side, hr) in &geo.handles {
@@ -470,10 +474,9 @@ pub fn dock<P: Panel>(
             );
             super::widgets::tooltip(&ctx, &fr, "float");
             if fr.clicked() {
-                let (c, rws) = (40, 14);
                 let fx = ((r.min.x - rect.min.x) / CW) as i32 + 4;
                 let fy = ((r.min.y - rect.min.y) / CH) as i32 + 2;
-                layout.float(panel, fx, fy, c, rws);
+                float_req = Some((panel, fx, fy));
                 out.focus = Some(panel);
             }
             if panel.closable() {
@@ -489,7 +492,7 @@ pub fn dock<P: Panel>(
                 );
                 super::widgets::tooltip(&ctx, &cr, "close");
                 if cr.clicked() {
-                    layout.remove(panel);
+                    remove_req = Some(panel);
                 }
             }
         }
@@ -741,6 +744,12 @@ pub fn dock<P: Panel>(
         out.focus = Some(panel);
     }
     if let Some(panel) = close_req {
+        layout.remove(panel);
+    }
+    if let Some((panel, x, y)) = float_req {
+        layout.float(panel, x, y, 40, 14);
+    }
+    if let Some(panel) = remove_req {
         layout.remove(panel);
     }
 
