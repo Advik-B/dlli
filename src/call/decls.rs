@@ -97,6 +97,7 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
         }
         x = r.max.x + CW;
     }
+    let editor_cmd = v.editor_cmd.clone();
     let Some(ed) = editor(v, doc) else {
         term.text(Pos2::new(x, y), "can't find dlli.exe's folder", Ink::new(p.error));
         return Vec::new();
@@ -112,10 +113,19 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
     } else if ed.dirty() {
         term.text(Pos2::new(x + CW, y), "● unsaved — ctrl+s saves and rereads", Ink::new(p.warning));
     }
+    let ext = button(ui, Pos2::new(rect.max.x - 10.0 * CW, y), "open ↗", false);
+    tooltip(&ctx, &ext, "open the file in your editor (the `editor` setting in dlli.toml)");
     let shown = ed.path().display().to_string();
-    let cols = ((rect.max.x - x) / CW) as usize;
+    let cols = ((ext.rect.min.x - x) / CW) as usize;
     if !ed.dirty() && !ed.disk_changed && cols > 20 {
-        term.text_right(Pos2::new(rect.max.x - CW, y), &truncate(&shown, cols - 4), Ink::new(p.fg_faint));
+        term.text_right(Pos2::new(ext.rect.min.x - CW, y), &truncate(&shown, cols - 4), Ink::new(p.fg_faint));
+    }
+    let mut problem = None;
+    if ext.clicked() {
+        // Saved first, so the other editor sees what's here.
+        let saved = if ed.dirty() { ed.save().map_err(|e| e.to_string()) } else { Ok(()) };
+        let opened = saved.and_then(|()| crate::config::open_in_editor(&editor_cmd, ed.path(), 1, 1));
+        problem = opened.err();
     }
     if reload {
         ed.reload();
@@ -123,7 +133,7 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
     if keep {
         ed.disk_changed = false;
     }
-    let mut problem = ed.problem.clone();
+    let mut problem = problem.or_else(|| ed.problem.clone());
 
     // The editor, under a blank row.
     let body = Rect::from_min_max(Pos2::new(rect.min.x, y + 2.0 * CH), Pos2::new(rect.max.x, rect.max.y - CH));
@@ -135,7 +145,7 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
             if let Some(e) = editor(v, doc) {
                 e.goto(t.pos.line, t.pos.col);
             }
-        } else if let Err(e) = crate::config::open_in_editor(&v.editor_cmd, &t.path, t.pos.line + 1, t.pos.col + 1) {
+        } else if let Err(e) = crate::config::open_in_editor(&editor_cmd, &t.path, t.pos.line + 1, t.pos.col + 1) {
             problem = Some(e);
         }
     }
