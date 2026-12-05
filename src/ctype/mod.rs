@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 
+pub mod cdef;
 pub mod cparse;
 pub mod decode;
 pub mod encode;
