@@ -66,14 +66,19 @@ pub fn statusbar(
 
 /// One-line key help. `?` (outside text fields) or a click toggles it; hidden, a faint
 /// `? keys` hint stays. Returns the new shown state.
-pub fn help(ui: &mut Ui, rect: Rect, bindings: &[(&str, &str)], shown: bool) -> bool {
+/// `keys` off while a dialog has the keyboard: `?` is then left alone.
+pub fn help(ui: &mut Ui, rect: Rect, bindings: &[(&str, &str)], shown: bool, keys: bool) -> bool {
     let ctx = ui.ctx().clone();
     let p = pal(&ctx);
     let mut shown = shown;
     let resp = ui.interact(rect, Id::unique("help-row"), Sense::click());
+    if resp.hovered() {
+        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     let typing = ctx.egui_wants_keyboard_input();
     if resp.clicked()
-        || (!typing
+        || (keys
+            && !typing
             && ui.input_mut(|i| {
                 i.consume_key(Modifiers::SHIFT, Key::Questionmark)
                     || i.consume_key(Modifiers::NONE, Key::Questionmark)
@@ -96,11 +101,12 @@ pub fn help(ui: &mut Ui, rect: Rect, bindings: &[(&str, &str)], shown: bool) -> 
         let mut x = rect.min.x + CW - (1.0 - t) * CW;
         let y = rect.min.y;
         for (i, (k, d)) in bindings.iter().enumerate() {
+            let sep = if i > 0 { 3 } else { 0 };
+            if x + (sep + width(k) + width(d) + 1) as f32 * CW > rect.max.x - 10.0 * CW {
+                break;
+            }
             if i > 0 {
                 x = tt.text(Pos2::new(x, y), " • ", Ink::new(p.fg_faint));
-            }
-            if x + (width(k) + width(d) + 1) as f32 * CW > rect.max.x - 10.0 * CW {
-                break;
             }
             x = tt.text(Pos2::new(x, y), k, Ink::new(p.fg));
             x = tt.text(Pos2::new(x + CW, y), d, Ink::new(p.fg_muted));
@@ -114,7 +120,7 @@ pub fn help(ui: &mut Ui, rect: Rect, bindings: &[(&str, &str)], shown: bool) -> 
         th.text(
             Pos2::new(rect.min.x + CW, rect.min.y),
             "? keys",
-            Ink::new(p.fg_faint),
+            Ink::new(p.fg_muted),
         );
     }
     shown

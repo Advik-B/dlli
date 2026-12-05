@@ -314,6 +314,13 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
             {
                 cx.views.overview_top = cx.views.overview_top.saturating_sub(1);
             }
+            let page = visible.saturating_sub(1).max(1);
+            if i.consume_key(Modifiers::NONE, Key::PageDown) {
+                cx.views.overview_top = (cx.views.overview_top + page).min(max_top);
+            }
+            if i.consume_key(Modifiers::NONE, Key::PageUp) {
+                cx.views.overview_top = cx.views.overview_top.saturating_sub(page);
+            }
         });
     }
     cx.views.overview_top = cx.views.overview_top.min(max_top);

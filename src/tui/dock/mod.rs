@@ -7,7 +7,8 @@
 //!   that crosses the edge of dlli's window gets a window of its own (see `float`).
 //! - The one-cell handles between regions resize in whole cells, 8 cells to half.
 //! - Alt+←/→/↓ dock the focused panel to that side, Alt+↑ to the center,
-//!   Alt+F floats it, Alt+W closes it, Ctrl+Tab cycles tabs.
+//!   Alt+Shift+F floats it (Alt+F is the File menu), Alt+W closes it,
+//!   Ctrl+Tab cycles tabs.
 
 use egui::{CursorIcon, Id, Key, Modifiers, Order, Pos2, Rect, Sense, Stroke, Ui, UiBuilder, Vec2};
 use serde::{Deserialize, Serialize};
@@ -481,7 +482,7 @@ pub fn dock<P: Panel>(
                     p.fg_muted
                 }),
             );
-            super::widgets::tooltip(&ctx, &fr, "float");
+            super::widgets::tooltip(&ctx, &fr, "Float  alt+shift+f");
             if fr.clicked() {
                 let fx = ((r.min.x - rect.min.x) / CW) as i32 + 4;
                 let fy = ((r.min.y - rect.min.y) / CH) as i32 + 2;
@@ -499,7 +500,7 @@ pub fn dock<P: Panel>(
                     "×",
                     Ink::new(if cr.hovered() { p.error } else { p.fg_muted }),
                 );
-                super::widgets::tooltip(&ctx, &cr, "close");
+                super::widgets::tooltip(&ctx, &cr, "Close  alt+w");
                 if cr.clicked() {
                     remove_req = Some(panel);
                 }
@@ -647,7 +648,7 @@ fn keyboard<P: Panel>(ui: &Ui, rect: Rect, layout: &mut Layout<P>, focused: Opti
             i.consume_key(Modifiers::ALT, Key::ArrowRight),
             i.consume_key(Modifiers::ALT, Key::ArrowDown),
             i.consume_key(Modifiers::ALT, Key::ArrowUp),
-            i.consume_key(Modifiers::ALT, Key::F),
+            i.consume_key(Modifiers::ALT | Modifiers::SHIFT, Key::F),
             i.consume_key(Modifiers::ALT, Key::W),
             i.consume_key(Modifiers::CTRL, Key::Tab),
         )

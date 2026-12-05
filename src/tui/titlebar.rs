@@ -37,6 +37,8 @@ pub fn titlebar<A: Clone>(
     name: &str,
     menus: &[Menu<A>],
     title: &str,
+    // Off while a dialog owns the keyboard: Alt+letter and F10 stay shut.
+    keys: bool,
 ) -> TitleOut<A> {
     let ctx = ui.ctx().clone();
     let p = pal(&ctx);
@@ -70,7 +72,7 @@ pub fn titlebar<A: Clone>(
     x = term.text(Pos2::new(x, ty), name, Ink::new(p.fg_bar).bold());
     x += CW;
 
-    let bar = menubar(ui, id.with("menus"), x, rect, menus);
+    let bar = menubar(ui, id.with("menus"), x, rect, menus, keys);
     let menus_end = bar.title_rects.last().map_or(x, |r| r.max.x);
 
     // Window buttons.

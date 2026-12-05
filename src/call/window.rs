@@ -84,7 +84,7 @@ pub fn show(
             (Some(d), None) => d.file_name.clone(),
             (None, _) => String::new(),
         };
-        let _ = titlebar::<()>(ui, title_r, hwnd, "Call", &[], &title);
+        let _ = titlebar::<()>(ui, title_r, hwnd, "Call", &[], &title, false);
 
         // The tabs under the title bar, then the tab shown.
         let tabs_r = Rect::from_min_size(

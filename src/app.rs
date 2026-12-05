@@ -49,6 +49,13 @@ pub enum Cmd {
     RunExport,
     CallWindow,
     CallTimeout(u64),
+    ScriptTimeout(u64),
+    EditorCommand(String),
+    /// Help › Keys: shows the help line (? toggles it).
+    ShowHelp,
+    /// A command asked about first (clearing recent files, resetting the
+    /// layout), now confirmed.
+    Confirmed(Box<Cmd>),
 }
 
 enum Loaded {
@@ -83,6 +90,8 @@ pub struct App {
     goto: Option<Goto>,
     settings: Option<ListState>,
     about: bool,
+    /// A command waiting for a yes (see `Cmd::Confirmed`).
+    confirm: Option<Cmd>,
     gridlint: bool,
     title_sent: String,
 }
@@ -121,6 +130,7 @@ impl App {
             goto: None,
             settings: None,
             about: false,
+            confirm: None,
             gridlint: false,
             title_sent: String::new(),
         };
@@ -326,7 +336,7 @@ impl App {
             recent.push(Item::new("No recent files", Cmd::ClearRecent).enabled(false));
         } else {
             recent.push(Item::Separator);
-            recent.push(Item::new("Clear recent", Cmd::ClearRecent));
+            recent.push(Item::new("Clear recent…", Cmd::ClearRecent));
         }
         let mut file = vec![Item::new("Open…", Cmd::Open).key("ctrl+o"), Item::Separator];
         file.extend(recent);
@@ -373,10 +383,20 @@ impl App {
             Item::new("Help line", Cmd::HelpLine)
                 .key("?")
                 .checked(self.s.help),
+            Item::new("Isolate live previews", Cmd::IsolatePreviews)
+                .checked(self.s.isolate_previews),
             Item::new("Floats stay when minimised", Cmd::FloatsStay).checked(self.s.floats_stay),
+            Item::new(
+                format!("Call time-out: {}", seconds(self.s.call_timeout)),
+                Cmd::CallTimeout(next_timeout(self.s.call_timeout)),
+            ),
+            Item::new(
+                format!("Script time-out: {}", seconds(self.s.script_timeout)),
+                Cmd::ScriptTimeout(next_timeout(self.s.script_timeout)),
+            ),
             Item::Separator,
-            Item::new("Reset layout", Cmd::ResetLayout),
-            Item::new("Maximize", Cmd::Fullscreen).key("f11"),
+            Item::new("Reset layout…", Cmd::ResetLayout),
+            Item::new("Maximise", Cmd::Fullscreen).key("f11"),
             Item::new("Grid overlay", Cmd::GridLint)
                 .key("f12")
                 .checked(self.gridlint),
@@ -387,13 +407,18 @@ impl App {
                 .key("ctrl+g")
                 .enabled(has_doc),
             Item::new("Run function…", Cmd::RunExport)
-                .key("r")
-                .enabled(matches!(self.sel, Sel::Export(_))),
+                // r is the Exports panel's key, so it's shown only there.
+                .key(if self.focused == PanelId::Exports {
+                    "r"
+                } else {
+                    ""
+                })
+                .enabled(has_doc),
             Item::new("Next panel", Cmd::FocusNext).key("f6"),
             Item::new("Commands…", Cmd::Palette).key("ctrl+k"),
         ];
         let help = vec![
-            Item::new("Keys", Cmd::HelpLine).key("?"),
+            Item::new("Keys", Cmd::ShowHelp).key("?"),
             Item::new("About dlli", Cmd::About),
         ];
         vec![
@@ -432,6 +457,7 @@ impl App {
                 {
                     let label = match action {
                         Cmd::Show(_) => format!("Show {label}"),
+                        Cmd::CallWindow => "Open Call window".to_owned(),
                         Cmd::OpenRecent(_) => format!(
                             "Open recent: {}",
                             label.split_once(' ').map_or(label.as_str(), |x| x.1)
@@ -458,7 +484,21 @@ impl App {
                     self.open(ctx, p);
                 }
             }
-            Cmd::ClearRecent => self.s.recent.clear(),
+            Cmd::ClearRecent | Cmd::ResetLayout => self.confirm = Some(cmd),
+            Cmd::Confirmed(c) => match *c {
+                Cmd::ClearRecent => {
+                    self.s.recent.clear();
+                    self.toasts
+                        .push(ctx, Level::Success, "Recent files cleared".to_owned());
+                }
+                Cmd::ResetLayout => {
+                    self.s.layout = default_layout();
+                    self.focused = PanelId::Overview;
+                    self.toasts
+                        .push(ctx, Level::Success, "Layout reset".to_owned());
+                }
+                other => self.run(ctx, other),
+            },
             Cmd::Close => {
                 if let Some(d) = self.doc.take() {
                     self.log(Level::Info, format!("closed {}", d.file_name));
@@ -475,10 +515,6 @@ impl App {
             Cmd::Settings => self.settings = Some(ListState::default()),
             Cmd::ShowConfig => self.show_config(ctx),
             Cmd::Show(p) => self.show(p),
-            Cmd::ResetLayout => {
-                self.s.layout = default_layout();
-                self.focused = PanelId::Overview;
-            }
             Cmd::Theme(t) => {
                 self.s.theme = t;
                 theme::apply(ctx, t);
@@ -522,11 +558,11 @@ impl App {
                 ctx.send_viewport_cmd(ViewportCommand::Maximized(!max));
             }
             Cmd::About => self.about = true,
-            Cmd::RunExport => {
-                if let Sel::Export(i) = self.sel {
-                    self.call.open_on(i);
-                }
-            }
+            Cmd::RunExport => match self.sel {
+                Sel::Export(i) => self.call.open_on(i),
+                // Nothing picked: the Call window's own picker.
+                _ => self.call.show(),
+            },
             Cmd::CallWindow => {
                 // On the export selected in dlli, if it's not on one yet.
                 match self.sel {
@@ -535,6 +571,9 @@ impl App {
                 }
             }
             Cmd::CallTimeout(s) => self.s.call_timeout = s,
+            Cmd::ScriptTimeout(s) => self.s.script_timeout = s,
+            Cmd::EditorCommand(c) => self.s.editor = c,
+            Cmd::ShowHelp => self.s.help = true,
         }
     }
 
@@ -673,36 +712,59 @@ impl App {
         if self.doc.is_none() {
             b.push(("ctrl+o", "open"));
         }
+        // What the focused panel answers to, as each one handles it.
+        let lists = [("↑↓/jk", "move"), ("pgup/pgdn", "page"), ("g/G", "ends")];
         match self.focused {
-            PanelId::Exports => b.extend([
-                ("↑/k", "up"),
-                ("↓/j", "down"),
-                ("/", "filter"),
-                ("enter", "hex"),
-                ("r", "call"),
-            ]),
-            PanelId::Strings => b.extend([
-                ("↑/k", "up"),
-                ("↓/j", "down"),
-                ("/", "filter"),
-                ("enter", "hex"),
-            ]),
-            PanelId::Imports | PanelId::Structure | PanelId::Dependencies | PanelId::Resources => b
-                .extend([
-                    ("↑/k", "up"),
-                    ("↓/j", "down"),
+            PanelId::Exports => {
+                b.extend(lists);
+                b.extend([("/", "filter"), ("enter", "hex"), ("r", "call")]);
+            }
+            PanelId::Strings => {
+                b.extend(lists);
+                b.extend([("/", "filter"), ("enter", "hex")]);
+            }
+            PanelId::Sections | PanelId::Headers => {
+                b.extend(lists);
+                b.push(("enter", "hex"));
+            }
+            PanelId::Imports => {
+                b.extend(lists);
+                b.extend([("←/→", "fold"), ("/", "filter"), ("enter", "hex")]);
+            }
+            PanelId::Structure => {
+                b.extend(lists);
+                b.extend([("←/→", "fold"), ("enter", "go")]);
+            }
+            PanelId::Dependencies => {
+                b.extend(lists);
+                b.push(("←/→", "fold"));
+            }
+            PanelId::Resources => {
+                b.extend(lists);
+                b.extend([
                     ("←/→", "fold"),
-                    ("/", "filter"),
-                ]),
+                    ("tab", "tree/preview"),
+                    ("v", "view"),
+                    ("o", "open live"),
+                    ("enter", "hex"),
+                ]);
+            }
             PanelId::Hex => {
                 b.extend([("↑↓←→", "move"), ("pgup/pgdn", "page"), ("ctrl+g", "go to")])
             }
-            _ => b.extend([("↑/k", "up"), ("↓/j", "down"), ("enter", "open")]),
+            PanelId::Log => b.extend(lists),
+            PanelId::Overview | PanelId::Details => {
+                b.extend([("↑↓/jk", "scroll"), ("pgup/pgdn", "page")])
+            }
         }
         b.extend([
             ("f6", "next panel"),
+            ("ctrl+tab", "next tab"),
             ("alt+←→↑↓", "move panel"),
+            ("alt+shift+f", "float"),
+            ("alt+w", "close"),
             ("ctrl+k", "commands"),
+            ("f10", "menu"),
         ]);
         b
     }
@@ -764,7 +826,11 @@ impl App {
 
     /// A dialog or the palette owns the keyboard while it is open.
     fn modal(&self) -> bool {
-        self.palette.open || self.goto.is_some() || self.settings.is_some() || self.about
+        self.palette.open
+            || self.goto.is_some()
+            || self.settings.is_some()
+            || self.about
+            || self.confirm.is_some()
     }
 
     /// Shows `dlli.toml` in Explorer, selected (writing it first, so it exists).
@@ -793,11 +859,16 @@ impl App {
     /// File › Settings: every setting in one list. Enter, space or a click changes
     /// the row; ←/→ step the theme. Changes apply and save straight away.
     fn settings_dialog(&mut self, ctx: &Context) {
-        const ROWS: usize = 13;
-        const TIMEOUTS: [u64; 6] = [5, 10, 30, 60, 300, 0];
+        const ROWS: usize = 15;
+        // Rows that step through values with ←/→ (and Enter).
+        const STEPPED: [usize; 3] = [0, 7, 8];
+        const EDITOR_ROW: usize = 9;
         let Some(mut state) = self.settings.take() else {
             return;
         };
+        // The editor command being typed, while it is.
+        let edit_id = egui::Id::unique("settings-editor-command");
+        let mut editing: Option<String> = ctx.data(|d| d.get_temp(edit_id));
         let mut run: Vec<Cmd> = Vec::new();
         let s = self.s.clone();
         let path = self.config.path.clone();
@@ -835,34 +906,52 @@ impl App {
             Theme::ALL[(i + d).rem_euclid(Theme::ALL.len() as i32) as usize]
         };
 
+        // Clearing recent files or the layout wants a second Enter.
+        let armed_id = egui::Id::unique("settings-armed");
+        let mut armed: Option<usize> = ctx.data(|d| d.get_temp(armed_id));
+        let step_timeout = |now: u64, d: i32| {
+            let i = TIMEOUTS.iter().position(|&t| t == now).unwrap_or(1) as i32;
+            TIMEOUTS[(i + d).rem_euclid(TIMEOUTS.len() as i32) as usize]
+        };
+
         let out = dialog(
             ctx,
             egui::Id::unique("settings"),
             "Settings",
-            70,
-            20,
+            78,
+            22,
             |ui, r| {
                 let p = pal(ui.ctx());
                 let list_r = Rect::from_min_size(r.min, Vec2::new(r.width(), ROWS as f32 * CH));
-                // ←/→ on the theme row; space toggles like Enter.
-                let (left, right, space) = ui.input_mut(|i| {
-                    (
-                        i.consume_key(Modifiers::NONE, Key::ArrowLeft),
-                        i.consume_key(Modifiers::NONE, Key::ArrowRight),
-                        i.consume_key(Modifiers::NONE, Key::Space),
-                    )
-                });
+                // While the editor command is typed, the field has the keys:
+                // enter keeps it, esc drops it (and not the dialog).
+                let typing = editing.is_some();
+                let esc = typing && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+                // ←/→ on stepped rows; space toggles like Enter.
+                let (left, right, space) = if typing {
+                    (false, false, false)
+                } else {
+                    ui.input_mut(|i| {
+                        (
+                            i.consume_key(Modifiers::NONE, Key::ArrowLeft),
+                            i.consume_key(Modifiers::NONE, Key::ArrowRight),
+                            i.consume_key(Modifiers::NONE, Key::Space),
+                        )
+                    })
+                };
                 let opts = ListOpts::new(ui, egui::Id::unique("settings-list"))
-                    .focused(true)
+                    .focused(!typing)
                     .no_stagger();
                 let check = |on: bool| if on { "[✓]" } else { "[ ]" };
+                let x1_cols = 28.0;
                 let lo = list(ui, list_r, ROWS, &mut state, opts, |t, row, st| {
                     let fg = if st.lit { p.selection_fg } else { p.fg };
                     let muted = if st.lit { p.selection_fg } else { p.fg_muted };
                     let y = row.min.y;
                     let x0 = row.min.x + CW;
-                    let x1 = row.min.x + 22.0 * CW;
-                    let x2 = row.min.x + 38.0 * CW;
+                    let x1 = row.min.x + x1_cols * CW;
+                    let x2 = row.min.x + 46.0 * CW;
+                    let armed_here = armed == Some(st.index);
                     let (label, value, about): (&str, String, &str) = match st.index {
                         0 => ("Theme", format!("‹ {} ›", s.theme.name()), "←/→ to change"),
                         1 => (
@@ -886,54 +975,105 @@ impl App {
                             "keys under the status bar",
                         ),
                         5 => (
-                            "Popups apart",
+                            "Isolate live previews",
                             check(s.isolate_previews).into(),
-                            "live previews in own process",
+                            "each in a process of its own",
                         ),
                         6 => (
-                            "Floats stay up",
+                            "Floats stay when minimised",
                             check(s.floats_stay).into(),
-                            "when dlli is minimised",
+                            "they stay on screen",
                         ),
                         7 => (
                             "Call time-out",
-                            if s.call_timeout == 0 {
-                                "‹ none ›".into()
-                            } else {
-                                format!("‹ {} s ›", s.call_timeout)
-                            },
+                            format!("‹ {} ›", seconds(s.call_timeout)),
                             "a called function is stopped",
                         ),
-                        8 => ("Other-bit helper", other_helper.clone(), other_about),
-                        9 => (
+                        8 => (
+                            "Script time-out",
+                            format!("‹ {} ›", seconds(s.script_timeout)),
+                            "a running script is stopped",
+                        ),
+                        EDITOR_ROW => (
+                            "Editor command",
+                            if s.editor.is_empty() {
+                                "default".into()
+                            } else {
+                                truncate(&s.editor, 16)
+                            },
+                            "enter to edit",
+                        ),
+                        10 => ("Other-bit helper", other_helper.clone(), other_about),
+                        11 => (
                             "Windows metadata",
                             winmd_value.clone(),
                             winmd_about.as_str(),
                         ),
-                        10 => (
+                        12 => (
                             "Recent files",
                             format!("{} kept", s.recent.len()),
-                            "enter clears them",
+                            if armed_here {
+                                "enter again to clear them"
+                            } else {
+                                "enter clears them"
+                            },
                         ),
-                        11 => ("Layout", "reset".into(), "enter puts panels back"),
+                        13 => (
+                            "Layout",
+                            "reset".into(),
+                            if armed_here {
+                                "enter again to reset it"
+                            } else {
+                                "enter puts panels back"
+                            },
+                        ),
                         _ => ("Settings file", config::FILE_NAME.into(), "enter shows it"),
                     };
                     t.text(Pos2::new(x0, y), label, Ink::new(fg));
-                    t.text(Pos2::new(x1, y), &value, Ink::new(fg).bold());
-                    t.text(Pos2::new(x2, y), about, Ink::new(muted));
+                    let about_c = if armed_here { p.warning } else { muted };
+                    if !(st.index == EDITOR_ROW && editing.is_some()) {
+                        t.text(Pos2::new(x1, y), &value, Ink::new(fg).bold());
+                        t.text(Pos2::new(x2, y), about, Ink::new(about_c));
+                    }
                 });
 
+                // The editor command field sits over its row.
+                if let Some(text) = editing.as_mut() {
+                    let y = list_r.min.y + (EDITOR_ROW - state.top) as f32 * CH;
+                    let field = Rect::from_min_max(
+                        Pos2::new(list_r.min.x + x1_cols * CW, y),
+                        Pos2::new(list_r.max.x - CW, y + CH),
+                    );
+                    let res = input(
+                        ui,
+                        field,
+                        egui::Id::unique("settings-editor-input"),
+                        text,
+                        "code -g {file}:{line}:{col}",
+                        "",
+                        true,
+                    );
+                    if res.submitted {
+                        run.push(Cmd::EditorCommand(text.trim().to_owned()));
+                        editing = None;
+                    } else if esc || res.cancelled {
+                        editing = None;
+                    }
+                }
+
                 let row = state.selected;
-                let changed = lo.activated.or(lo.clicked).is_some() || (space && row != 0);
-                let step = if right
-                    || ((row == 0 || row == 7) && (space || lo.activated.or(lo.clicked).is_some()))
-                {
+                let activated = lo.activated.or(lo.clicked).is_some();
+                let changed = activated || (space && !STEPPED.contains(&row));
+                let step = if right || (STEPPED.contains(&row) && (space || activated)) {
                     1
                 } else if left {
                     -1
                 } else {
                     0
                 };
+                if lo.changed {
+                    armed = None;
+                }
                 match row {
                     0 if step != 0 => run.push(Cmd::Theme(theme_step(s.theme, step))),
                     1 if changed => run.push(Cmd::Ligatures),
@@ -943,23 +1083,33 @@ impl App {
                     5 if changed => run.push(Cmd::IsolatePreviews),
                     6 if changed => run.push(Cmd::FloatsStay),
                     7 if step != 0 => {
-                        let i = TIMEOUTS
-                            .iter()
-                            .position(|&t| t == s.call_timeout)
-                            .unwrap_or(1) as i32;
-                        let n = TIMEOUTS.len() as i32;
-                        run.push(Cmd::CallTimeout(
-                            TIMEOUTS[(i + step).rem_euclid(n) as usize],
-                        ));
+                        run.push(Cmd::CallTimeout(step_timeout(s.call_timeout, step)))
                     }
-                    9 if changed => {
+                    8 if step != 0 => {
+                        run.push(Cmd::ScriptTimeout(step_timeout(s.script_timeout, step)));
+                    }
+                    EDITOR_ROW if changed && editing.is_none() && !typing => {
+                        editing = Some(s.editor.clone());
+                    }
+                    11 if changed => {
                         if let Some(v) = winmd_update.clone() {
                             crate::sigs::winmd::download(v);
                         }
                     }
-                    10 if changed => run.push(Cmd::ClearRecent),
-                    11 if changed => run.push(Cmd::ResetLayout),
-                    12 if changed => run.push(Cmd::ShowConfig),
+                    12 | 13 if changed => {
+                        if armed == Some(row) {
+                            let c = if row == 12 {
+                                Cmd::ClearRecent
+                            } else {
+                                Cmd::ResetLayout
+                            };
+                            run.push(Cmd::Confirmed(Box::new(c)));
+                            armed = None;
+                        } else {
+                            armed = Some(row);
+                        }
+                    }
+                    14 if changed => run.push(Cmd::ShowConfig),
                     _ => {}
                 }
 
@@ -1018,8 +1168,59 @@ impl App {
         for c in run {
             self.run(ctx, c);
         }
-        if !out.close {
+        let open = !out.close;
+        ctx.data_mut(|d| {
+            match editing.filter(|_| open) {
+                Some(e) => {
+                    d.insert_temp(edit_id, e);
+                }
+                None => d.remove::<String>(edit_id),
+            }
+            match armed.filter(|_| open) {
+                Some(a) => {
+                    d.insert_temp(armed_id, a);
+                }
+                None => d.remove::<usize>(armed_id),
+            }
+        });
+        if open {
             self.settings = Some(state);
+        }
+    }
+
+    /// Asks before a command that can't be undone.
+    fn confirm_dialog(&mut self, ctx: &Context) {
+        let Some(cmd) = self.confirm.take() else {
+            return;
+        };
+        let question = match &cmd {
+            Cmd::ClearRecent => format!("Forget the {} recent files?", self.s.recent.len()),
+            Cmd::ResetLayout => "Put every panel back where it started?".to_owned(),
+            _ => "Go ahead?".to_owned(),
+        };
+        let mut yes = false;
+        let out = dialog(
+            ctx,
+            egui::Id::unique("confirm"),
+            "Are you sure?",
+            48,
+            6,
+            |ui, r| {
+                let p = pal(ui.ctx());
+                let t = Term::new(ui.painter().clone());
+                t.text(r.min + Vec2::new(CW, 0.0), &question, Ink::new(p.fg));
+                t.text(
+                    r.min + Vec2::new(CW, 2.0 * CH),
+                    "enter yes • esc no",
+                    Ink::new(p.fg_muted),
+                );
+                yes = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+            },
+        );
+        if yes {
+            self.run(ctx, Cmd::Confirmed(Box::new(cmd)));
+        } else if !out.close {
+            self.confirm = Some(cmd);
         }
     }
 
@@ -1272,6 +1473,7 @@ impl eframe::App for App {
             "dlli",
             &menus,
             &shown_title,
+            !self.modal(),
         );
         if let Some(c) = tout.action {
             self.run(&ctx, c);
@@ -1384,14 +1586,14 @@ impl eframe::App for App {
             if self.s.help { 0 } else { HINT_COLS as usize },
         );
         self.s.help = if self.s.help {
-            help(ui, help_r, &self.bindings(), true)
+            help(ui, help_r, &self.bindings(), true, !modal)
         } else {
             // Hidden: the faint `? keys` hint sits just left of the status segments.
             let hint = Rect::from_min_max(
                 Pos2::new(segs_x - HINT_COLS * CW, status_r.min.y),
                 Pos2::new(segs_x, status_r.max.y),
             );
-            help(ui, hint, &[], false)
+            help(ui, hint, &[], false, !modal)
         };
 
         // Overlays.
@@ -1410,6 +1612,7 @@ impl eframe::App for App {
         if self.about {
             self.about_dialog(&ctx);
         }
+        self.confirm_dialog(&ctx);
         call::window::show(
             &ctx,
             &mut self.call,
@@ -1438,6 +1641,21 @@ impl eframe::App for App {
     }
 }
 
+/// The time-outs Settings and the View menu step through; 0 is none.
+const TIMEOUTS: [u64; 6] = [5, 10, 30, 60, 300, 0];
+
+fn next_timeout(now: u64) -> u64 {
+    let i = TIMEOUTS.iter().position(|&t| t == now).unwrap_or(1);
+    TIMEOUTS[(i + 1) % TIMEOUTS.len()]
+}
+
+fn seconds(s: u64) -> String {
+    if s == 0 {
+        "none".to_owned()
+    } else {
+        format!("{s} s")
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

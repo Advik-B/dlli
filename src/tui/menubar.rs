@@ -87,7 +87,14 @@ fn split_mnemonic(label: &str) -> (String, Option<usize>, Option<char>) {
 }
 
 /// Draws the menu titles in `row` starting at `x`, and the open menu below.
-pub fn menubar<A: Clone>(ui: &mut Ui, id: Id, x: f32, row: Rect, menus: &[Menu<A>]) -> BarOut<A> {
+pub fn menubar<A: Clone>(
+    ui: &mut Ui,
+    id: Id,
+    x: f32,
+    row: Rect,
+    menus: &[Menu<A>],
+    keys: bool,
+) -> BarOut<A> {
     let ctx = ui.ctx().clone();
     let p = pal(&ctx);
     let mut st: State = ctx.data(|d| d.get_temp(id)).unwrap_or_default();
@@ -97,9 +104,12 @@ pub fn menubar<A: Clone>(ui: &mut Ui, id: Id, x: f32, row: Rect, menus: &[Menu<A
         open: false,
     };
 
-    // Keys that open menus.
+    // Keys that open menus, unless a dialog has the keyboard.
     let typing = ctx.egui_wants_keyboard_input();
     ui.input_mut(|i| {
+        if !keys {
+            return;
+        }
         if i.consume_key(Modifiers::NONE, Key::F10) {
             st = State {
                 open: if st.open.is_some() { None } else { Some(0) },
@@ -107,7 +117,8 @@ pub fn menubar<A: Clone>(ui: &mut Ui, id: Id, x: f32, row: Rect, menus: &[Menu<A
                 by_key: true,
             };
         }
-        if !typing {
+        // Alt+Shift+letter belongs to the dock (alt+shift+f floats).
+        if !typing && !i.modifiers.shift {
             for (mi, m) in menus.iter().enumerate() {
                 if let (_, _, Some(ch)) = split_mnemonic(m.label)
                     && let Some(key) = Key::from_name(&ch.to_ascii_uppercase().to_string())
@@ -271,6 +282,29 @@ fn dropdown<A: Clone>(
         }
         if i.consume_key(Modifiers::NONE, Key::ArrowLeft) {
             result = DropOut::Move(-1);
+        }
+        // Items numbered `1 name` (recent files) answer to their digit.
+        for (d, key) in [
+            Key::Num1,
+            Key::Num2,
+            Key::Num3,
+            Key::Num4,
+            Key::Num5,
+            Key::Num6,
+            Key::Num7,
+            Key::Num8,
+            Key::Num9,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let prefix = format!("{} ", d + 1);
+            if let Some(Item::Action { action, .. }) = items.iter().find(|it| {
+                matches!(it, Item::Action { label, enabled: true, .. } if label.starts_with(&prefix))
+            }) && i.consume_key(Modifiers::NONE, key)
+            {
+                result = DropOut::Chose(action.clone());
+            }
         }
         if i.consume_key(Modifiers::NONE, Key::Escape) {
             result = DropOut::Close;
