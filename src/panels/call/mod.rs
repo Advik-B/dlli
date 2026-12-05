@@ -58,7 +58,7 @@ pub struct CallView {
     running: Option<Pending>,
     history: HashMap<PathBuf, Vec<Run>>,
     /// Arguments as you left them, per (file, export).
-    saved: HashMap<(PathBuf, String), Args>,
+    saved: HashMap<(PathBuf, String), (Args, Vec<String>)>,
     results: ListState,
     count: u64,
 }
@@ -232,7 +232,7 @@ impl CallView {
         self.keep_args(doc);
         let Some((_, sources)) = &self.sources else { return };
         let e = &doc.exports[i];
-        let res = sources.resolve(doc, e);
+        let mut res = sources.resolve(doc, e);
         let winmd = sigs::winmd::status(ptr);
         sigs::winmd::check_for_update();
         let pdb_pending = sources.pdb_pending() || winmd == sigs::winmd::Status::Loading;
@@ -245,16 +245,22 @@ impl CallView {
         let key = (doc.path.clone(), res.sig.name.clone());
         let args = match self.saved.get(&key) {
             // Extra `...` arguments stay while the declared ones still fit.
-            Some(a)
-                if (a.len() == fresh.len() || res.sig.variadic && a.len() > fresh.len())
+            Some((a, extras))
+                if a.len() == fresh.len() + extras.len()
+                    && (extras.is_empty() || res.sig.variadic)
                     && a.iter()
                         .zip(&fresh)
-                        .all(|((t, v), (ft, _))| t == ft && args::fits(&res.db, ft, v))
-                    && a[fresh.len()..]
-                        .iter()
-                        .all(|(t, v)| extra_ok(&res.db, t) && args::fits(&res.db, t, v)) =>
+                        .all(|((t, v), (ft, _))| t == ft && args::fits(&res.db, ft, v)) =>
             {
-                a.clone()
+                // Extra `...` arguments: their types read again into this TypeDb.
+                let mut out = a[..fresh.len()].to_vec();
+                for ((_, v), text) in a[fresh.len()..].iter().zip(extras) {
+                    if let Ok(ty) = extra_type(&mut res.db, text) {
+                        let v = if args::fits(&res.db, &ty, v) { v.clone() } else { default_value(&res.db, &ty) };
+                        out.push((ty, v));
+                    }
+                }
+                out
             }
             _ => fresh,
         };
@@ -285,8 +291,14 @@ impl CallView {
 
     fn keep_args(&mut self, doc: &PeDoc) {
         if let Some(t) = &self.target {
+            // Extra arguments' types as C: a type's index means nothing in
+            // the next resolve's TypeDb.
+            let extras = t.args[t.res.sig.params.len().min(t.args.len())..]
+                .iter()
+                .map(|(ty, _)| t.res.db.spell(ty, ""))
+                .collect();
             self.saved
-                .insert((doc.path.clone(), t.res.sig.name.clone()), t.args.clone());
+                .insert((doc.path.clone(), t.res.sig.name.clone()), (t.args.clone(), extras));
         }
     }
 
