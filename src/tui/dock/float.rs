@@ -1,12 +1,12 @@
 //! Floating panels. One that fits in dlli's window is drawn there, as an egui
 //! Area. Once any of it crosses the window's edge it gets an OS window of its
 //! own, the way Dear ImGui's multi-viewports work: an egui viewport, owned by
-//! dlli's window so it stays above it, minimises with it and has no taskbar
-//! button. Moving and resizing follow the screen cursor rather than one
+//! dlli's window so it stays above it, and with no taskbar button. It stays on
+//! screen when dlli's window is minimised. Moving and resizing follow the screen cursor rather than one
 //! window's pointer, so a single drag can carry a panel out and back in.
 
 use egui::{
-    Area, Context, CursorIcon, Id, Order, Pos2, Rect, Sense, Stroke, Ui, UiBuilder, Vec2,
+    Area, Color32, Context, CursorIcon, Id, Order, Pos2, Rect, Sense, Stroke, Ui, UiBuilder, Vec2,
     ViewportBuilder, ViewportCommand, ViewportId,
 };
 
@@ -19,8 +19,6 @@ use crate::tui::tokens;
 use crate::win;
 
 const MIN: Vec2 = Vec2::new(20.0 * CW, 5.0 * CH);
-/// How far a floating window's hard shadow reaches past its box.
-const SHADOW: Vec2 = Vec2::new(CW, CH);
 
 /// The mouse, read once a frame. Where the OS can tell us, it's read from
 /// there: a drag can leave every window we have, and then no window gets
@@ -103,6 +101,10 @@ pub(super) fn floats<P: Panel>(
     out: &mut DockOut<P>,
 ) -> Reqs<P> {
     let content = ctx.content_rect();
+    // While dlli's window is minimised, a panel with a window of its own keeps
+    // it and the rest stay hidden with dlli: where things are in a window
+    // that isn't on screen means nothing.
+    let minimised = ctx.input(|i| i.viewport().minimized == Some(true));
     let mut reqs = Reqs {
         to_front: None,
         dock: None,
@@ -166,29 +168,33 @@ pub(super) fn floats<P: Panel>(
             full
         };
         let wr = Rect::from_min_size(shown, size);
-        let outer = Rect::from_min_max(wr.min, wr.max + SHADOW);
+        let native = if minimised {
+            ctx.data(|d| d.get_temp(wid.with("native")))
+                .unwrap_or(false)
+        } else {
+            ptr.origin.is_some() && !content.contains_rect(wr)
+        };
+        ctx.data_mut(|d| d.insert_temp(wid.with("native"), native));
         let look = Look {
             front: fi + 1 == n,
             busy,
-            native: ptr.origin.is_some() && !content.contains_rect(outer),
+            native,
             focused: focused == Some(f.panel),
         };
 
         let w = if let (true, Some(origin)) = (look.native, ptr.origin) {
             let title = format!("{} · dlli", f.panel.title());
-            // The window is the box and its shadow, nothing else: Windows cuts
-            // it to their shape, without the border and rounding it would add,
-            // so it looks just as it does inside dlli's window.
-            let phys = Rect::from_min_size(
-                origin + outer.min.to_vec2() * ptr.ppp,
-                outer.size() * ptr.ppp,
-            );
+            // The window is the box, nothing else: Windows cuts it to its
+            // shape, without the border and rounding it would add, so it looks
+            // just as it does inside dlli's window.
+            let phys =
+                Rect::from_min_size(origin + wr.min.to_vec2() * ptr.ppp, wr.size() * ptr.ppp);
             // Where it was made. The builder keeps saying so, so egui sends no
             // moves of its own: they'd go through logical pixels, and the ones
             // below are physical, like the cursor.
             let made: Rect = ctx.data_mut(|d| {
                 *d.get_temp_mut_or_insert_with(wid.with("made"), || {
-                    Rect::from_min_size((phys.min.to_vec2() / ptr.ppp).to_pos2(), outer.size())
+                    Rect::from_min_size((phys.min.to_vec2() / ptr.ppp).to_pos2(), wr.size())
                 })
             });
             let builder = ViewportBuilder::default()
@@ -211,7 +217,7 @@ pub(super) fn floats<P: Panel>(
                 }
                 w
             });
-            win::place_float(&title, phys, SHADOW * ptr.ppp, RADIUS_OVERLAY * ptr.ppp);
+            win::place_float(&title, phys, RADIUS_OVERLAY * ptr.ppp);
             w
         } else {
             ctx.data_mut(|d| d.remove::<Rect>(wid.with("made")));
@@ -235,7 +241,10 @@ pub(super) fn floats<P: Panel>(
         if w.close && f.panel.closable() {
             reqs.close = Some(f.panel);
         }
+        // Positions are kept relative to dlli's window, so none can change
+        // while it's minimised.
         if op.is_none()
+            && !minimised
             && let Some(c) = ptr.pos
         {
             let start = if w.grab_title {
@@ -285,17 +294,13 @@ fn window<P: Panel>(
     } else {
         p.border
     };
-    if look.native {
-        // Inside dlli the shadow darkens dlli's background; out here that's
-        // painted first, so the shadow comes out the same.
-        term.fill(Rect::from_min_max(wr.min, wr.max + SHADOW), p.bg);
-    }
     frame::draw(
         &term,
         wr,
         &BoxStyle {
             fill: p.bg,
-            elevated: Some(p.shadow_overlay),
+            // An overlay's rounded shape, without its shadow.
+            elevated: Some(Color32::TRANSPARENT),
             ..BoxStyle::new(Border::Rounded, color)
         },
     );

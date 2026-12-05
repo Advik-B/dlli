@@ -38,10 +38,7 @@ mod imp {
                 DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE,
                 DWMWCP_DONOTROUND, DWMWCP_ROUND, DwmSetWindowAttribute,
             },
-            Gdi::{
-                ClientToScreen, CombineRgn, CreateRoundRectRgn, DeleteObject, RGN_OR,
-                ScreenToClient, SetWindowRgn,
-            },
+            Gdi::{ClientToScreen, CreateRoundRectRgn, ScreenToClient, SetWindowRgn},
         },
         UI::{
             HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
@@ -165,6 +162,13 @@ mod imp {
         if msg == WM_NCCALCSIZE && wparam != 0 {
             return 0;
         }
+        // Windows hides a window along with its owner when the owner is
+        // minimised, and shows it again after. A floating panel stays out.
+        if msg == WM_SHOWWINDOW
+            && (lparam as u32 == SW_PARENTCLOSING || lparam as u32 == SW_PARENTOPENING)
+        {
+            return 0;
+        }
         unsafe {
             let proc: WNDPROC = std::mem::transmute(FLOAT_ORIGINAL.load(Ordering::SeqCst));
             CallWindowProcW(proc, hwnd, msg, wparam, lparam)
@@ -177,12 +181,11 @@ mod imp {
     static FLOATS: Mutex<Vec<Float>> = Mutex::new(Vec::new());
 
     /// Puts a floating panel's window at `r` (physical screen pixels), owned
-    /// by dlli's window so it stays above it, minimises with it and has no
-    /// taskbar button. The window is cut to the shape of a box with corners of
-    /// `radius` and its hard shadow, `shadow` down and right, with Windows' own
-    /// border and rounding off: all there is of it is what dlli draws.
-    /// Cheap when nothing changed.
-    pub fn place_float(title: &str, r: Rect, shadow: egui::Vec2, radius: f32) {
+    /// by dlli's window so it stays above it, with no taskbar button. The
+    /// window is cut to the shape of a box with corners of `radius`, with
+    /// Windows' own border and rounding off: all there is of it is what dlli
+    /// draws. Cheap when nothing changed.
+    pub fn place_float(title: &str, r: Rect, radius: f32) {
         let main = HWND_VAL.load(Ordering::Relaxed) as HWND;
         if main.is_null() {
             return;
@@ -230,18 +233,17 @@ mod imp {
         let size = (r.width().round() as i32, r.height().round() as i32);
         if *shaped != size {
             *shaped = size;
-            let (sx, sy) = (shadow.x.round() as i32, shadow.y.round() as i32);
             let d = (2.0 * radius).round() as i32;
             unsafe {
-                // The box and the shadow behind it. The region's right and
-                // bottom edges are exclusive, hence the + 1.
-                let shape = CreateRoundRectRgn(0, 0, size.0 - sx + 1, size.1 - sy + 1, d, d);
-                let behind = CreateRoundRectRgn(sx, sy, size.0 + 1, size.1 + 1, d, d);
-                CombineRgn(shape, shape, behind, RGN_OR);
-                DeleteObject(behind);
+                // The region's right and bottom edges are exclusive.
+                let shape = CreateRoundRectRgn(0, 0, size.0 + 1, size.1 + 1, d, d);
                 // The window owns `shape` from here on.
                 SetWindowRgn(hwnd, shape, 1);
             }
+        }
+        // Minimised, dlli's window is parked far off screen, and so would this be.
+        if unsafe { IsIconic(main) } != 0 {
+            return;
         }
         let want = (
             r.min.x.round() as i32,
@@ -445,7 +447,7 @@ pub fn client_origin() -> Option<egui::Pos2> {
     None
 }
 #[cfg(not(windows))]
-pub fn place_float(_: &str, _: Rect, _: egui::Vec2, _: f32) {}
+pub fn place_float(_: &str, _: Rect, _: f32) {}
 #[cfg(not(windows))]
 pub fn set_border(_: egui::Color32) {}
 #[cfg(not(windows))]
