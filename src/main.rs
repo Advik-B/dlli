@@ -7,6 +7,7 @@ mod config;
 mod ctype;
 mod dlglive;
 mod dlgrender;
+mod editor;
 mod jobs;
 mod lsp;
 mod opendlg;
