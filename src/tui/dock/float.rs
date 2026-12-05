@@ -248,8 +248,10 @@ pub(super) fn floats<P: Panel>(
             // The window is the box, nothing else: Windows cuts it to its
             // shape, without the border and rounding it would add, so it looks
             // just as it does inside dlli's window.
-            let phys =
-                Rect::from_min_size(origin + wr.min.to_vec2() * ptr.ppp, wr.size() * ptr.ppp);
+            // The panel draws at its own monitor's scale, which needn't be
+            // dlli's: size the window by that, place it by dlli's.
+            let fppp: f32 = ctx.data(|d| d.get_temp(wid.with("ppp"))).unwrap_or(ptr.ppp);
+            let phys = Rect::from_min_size(origin + wr.min.to_vec2() * ptr.ppp, wr.size() * fppp);
             // Where it was made. The builder keeps saying so, so egui sends no
             // moves of its own: they'd go through logical pixels, and the ones
             // below are physical, like the cursor.
@@ -268,6 +270,8 @@ pub(super) fn floats<P: Panel>(
                 .with_inner_size(made.size());
             let w = ctx.show_viewport_immediate(ViewportId::from_hash_of(wid), builder, |ui, _| {
                 let local = Rect::from_min_size(Pos2::ZERO, wr.size());
+                let own = ui.ctx().pixels_per_point();
+                ui.ctx().data_mut(|d| d.insert_temp(wid.with("ppp"), own));
                 let mut w = window(ui, wid, local, &f, fi, look, body);
                 if ui.ctx().input(|i| i.viewport().close_requested()) {
                     if f.panel.closable() {
@@ -280,13 +284,13 @@ pub(super) fn floats<P: Panel>(
             });
             // Cut it to what's drawn: the box's fill stops short of the top
             // and bottom edges, and only the tabs reach up there.
-            let px = |r: Rect| Rect::from_min_max(r.min * ptr.ppp, r.max * ptr.ppp);
+            let px = |r: Rect| Rect::from_min_max(r.min * fppp, r.max * fppp);
             let local = Rect::from_min_size(Pos2::ZERO, wr.size());
             win::place_float(
                 &title,
                 phys,
                 px(frame::lines(local).expand(CW / 2.0)),
-                RADIUS_OVERLAY * ptr.ppp,
+                RADIUS_OVERLAY * fppp,
                 &w.tabs.iter().copied().map(px).collect::<Vec<_>>(),
             );
             w
