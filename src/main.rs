@@ -94,6 +94,7 @@ fn main() -> eframe::Result {
         if !cpu {
             no_cpu_adapter(&mut options.wgpu_options);
         }
+        no_debug_messages_in_x86(&mut options.wgpu_options);
         eframe::run_native(
             "dlli",
             options,
@@ -117,6 +118,20 @@ fn main() -> eframe::Result {
         result = run(eframe::Renderer::Wgpu, true);
     }
     result
+}
+
+/// A debug build asks Vulkan for its debug messages, and in a 32-bit
+/// build wgpu-hal reads them through a pointer that trips Rust's debug
+/// checks: dlli-x86.exe aborts as it starts. Validation stays on.
+fn no_debug_messages_in_x86(wgpu: &mut eframe::egui_wgpu::WgpuConfiguration) {
+    if cfg!(target_pointer_width = "32")
+        && let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut wgpu.wgpu_setup
+    {
+        setup
+            .instance_descriptor
+            .flags
+            .remove(eframe::wgpu::InstanceFlags::DEBUG);
+    }
 }
 
 /// Has wgpu pick as it would, but never a CPU adapter: that's left to
