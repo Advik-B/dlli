@@ -291,6 +291,50 @@ fn geometry<P: Panel>(rect: Rect, l: &Layout<P>) -> Geo {
     Geo { regions, handles }
 }
 
+/// Regions glide to where the layout puts them: a panel docked, closed or
+/// moved, or a side toggled, reflows over `DURATION_BASE` instead of at
+/// once. Resizing the window or dragging a handle follows at once.
+fn glide(ctx: &egui::Context, id: Id, rect: Rect, mut geo: Geo) -> Geo {
+    let rect_id = id.with("geo-rect");
+    let last: Option<Rect> = ctx.data(|d| d.get_temp(rect_id));
+    let dragging = geo
+        .handles
+        .iter()
+        .any(|(s, _)| ctx.dragged_id() == Some(id.with(("handle", *s))));
+    let follow = dragging || last != Some(rect);
+    if last != Some(rect) {
+        ctx.data_mut(|d| d.insert_temp(rect_id, rect));
+    }
+    // A side that just opened grows from its outer edge.
+    let sides_id = id.with("geo-sides");
+    let before: Option<Vec<Side>> = ctx.data(|d| d.get_temp(sides_id));
+    let now: Vec<Side> = geo.regions.iter().map(|(s, _)| *s).collect();
+    if before.as_ref() != Some(&now) {
+        ctx.data_mut(|d| d.insert_temp(sides_id, now));
+    }
+    let new = |s: Side| before.as_ref().is_some_and(|b| !b.contains(&s));
+    let shut = |s: Side, r: Rect| match s {
+        Side::Left => Rect::from_min_max(r.min, Pos2::new(r.min.x, r.max.y)),
+        Side::Right => Rect::from_min_max(Pos2::new(r.max.x, r.min.y), r.max),
+        Side::Bottom => Rect::from_min_max(Pos2::new(r.min.x, r.max.y), r.max),
+        Side::Center => r,
+    };
+    for (key, list) in [("geo", &mut geo.regions), ("geo-handle", &mut geo.handles)] {
+        for (side, r) in list.iter_mut() {
+            let rid = id.with((key, *side));
+            if !follow && new(*side) {
+                motion::jump(ctx, rid, shut(*side, *r));
+            }
+            if follow {
+                motion::jump(ctx, rid, *r);
+            } else {
+                *r = motion::tween(ctx, rid, *r, tokens::DURATION_BASE, Ease::Glide);
+            }
+        }
+    }
+    geo
+}
+
 #[derive(Clone, Copy, Debug)]
 enum DragKind<P> {
     Tab(P),
@@ -375,6 +419,14 @@ fn seek_id<P: Panel>(panel: P) -> Id {
     Id::unique("dock-seek").with(panel)
 }
 
+/// How a panel body is drawn: whether it has the keys, its scroll bar's
+/// colour, and how far it sits from where it rests (a tab coming in).
+pub(super) struct BodyLook {
+    pub focused: bool,
+    pub color: Color32,
+    pub shift: Vec2,
+}
+
 /// Draws a panel's body in `ui`, inside `frame_r`'s box, handing it the
 /// seek its scroll bar left last frame, then the scroll bar on the box's
 /// right line. Returns whether the bar was pressed.
@@ -383,14 +435,20 @@ pub(super) fn draw_body<P: Panel>(
     term: &Term,
     panel: P,
     frame_r: Rect,
-    focused: bool,
-    color: Color32,
+    look: BodyLook,
     body: &mut Body<'_, P>,
 ) -> bool {
+    let BodyLook {
+        focused,
+        color,
+        shift,
+    } = look;
     let ctx = ui.ctx().clone();
     let sid = seek_id(panel);
     let seek = ctx.data_mut(|d| d.remove_temp::<frame::Seek>(sid));
-    let bo = body(ui, panel, frame::inner(frame_r), BodyIn { focused, seek });
+    // The body only: the box and its scroll bar stay put.
+    let inner = frame::inner(frame_r).translate(shift);
+    let bo = body(ui, panel, inner, BodyIn { focused, seek });
     let Some(thumb) = bo.thumb else {
         return false;
     };
@@ -427,7 +485,7 @@ pub fn dock<P: Panel>(
     let mut out = DockOut { focus: None };
     // Keys first, so the panels are laid out and drawn where they now are.
     keyboard(ui, rect, layout, focused);
-    let geo = geometry(rect, layout);
+    let geo = glide(&ctx, id, rect, geometry(rect, layout));
     let mut drag: Option<DragState<P>> = ctx.data(|d| d.get_temp(id.with("drag")));
     // Esc calls a drag off: the panel stays where it was (a window stays
     // where it has been moved to, but doesn't dock).
@@ -727,8 +785,20 @@ pub fn dock<P: Panel>(
                 );
                 child.set_clip_rect(inner);
                 let mut c2 = child;
-                if reveal < 1.0 {
-                    c2.multiply_opacity(reveal);
+                // Another tab's content comes in from the side it was on.
+                let key = Id::unique(panel).value();
+                let idx = reg.active as f32;
+                let last_id = id.with(("tab-last", *side));
+                let last: Option<(u64, f32)> = ctx.data(|d| d.get_temp(last_id));
+                let dir = match last {
+                    Some((k, at)) if k != key => (idx - at).signum(),
+                    _ => 0.0,
+                };
+                ctx.data_mut(|d| d.insert_temp(last_id, (key, idx)));
+                let (shift, shown) = motion::shift(&ctx, id.with(("tab-shift", *side)), key, dir);
+                if reveal * shown < 1.0 {
+                    c2.multiply_opacity(reveal * shown);
+                    ctx.request_repaint();
                 }
                 let color = if has_focus { p.accent } else { p.fg_muted };
                 let pressed = draw_body(
@@ -736,8 +806,11 @@ pub fn dock<P: Panel>(
                     &term,
                     panel,
                     *r,
-                    focused == Some(panel),
-                    color,
+                    BodyLook {
+                        focused: focused == Some(panel),
+                        color,
+                        shift,
+                    },
                     body,
                 );
                 if pressed {

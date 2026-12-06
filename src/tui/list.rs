@@ -59,6 +59,37 @@ pub struct ListOpts {
     pub bar_unfocused: Color32,
     /// Where the scroll bar on the frame sent the view.
     pub seek: Option<Seek>,
+    /// A subtree opening or closing (`tui::tree`).
+    pub fold: Option<Fold>,
+}
+
+/// A gap after row `at` that grows or shrinks, `gap` rows tall out of
+/// `full`. Rows `at + 1 ..= at + len` show only within the gap, and the rows
+/// after them sit `full - gap` rows higher than they rest. Opening, `len`
+/// rows grow from nothing; closing, `len` and `full` are 0 and the rows
+/// below rise as the gap shuts. `full` is at most a screen, so a subtree of
+/// thousands opens as fast as one of ten.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fold {
+    pub at: usize,
+    pub len: usize,
+    pub gap: f32,
+    pub full: f32,
+}
+
+impl Fold {
+    /// How far row `i` sits from where it rests, in rows.
+    fn dy(&self, i: usize) -> f32 {
+        if i > self.at + self.len {
+            self.gap - self.full
+        } else {
+            0.0
+        }
+    }
+
+    fn inside(&self, i: usize) -> bool {
+        i > self.at && i <= self.at + self.len
+    }
 }
 
 impl ListOpts {
@@ -74,6 +105,7 @@ impl ListOpts {
             // must still read as different from a row under the pointer.
             bar_unfocused: p.bg_control,
             seek: None,
+            fold: None,
         }
     }
     pub fn focused(mut self, f: bool) -> Self {
@@ -92,11 +124,24 @@ impl ListOpts {
         self.seek = seek;
         self
     }
+    pub fn fold(mut self, fold: Option<Fold>) -> Self {
+        self.fold = fold;
+        self
+    }
     pub fn bar(mut self, focused: Color32, unfocused: Color32) -> Self {
         self.bar = focused;
         self.bar_unfocused = unfocused;
         self
     }
+}
+
+/// The row under the pointer and the one it just left, for the hover fade.
+#[derive(Clone, Copy, Default)]
+struct Hover {
+    row: Option<usize>,
+    at: f64,
+    prev: Option<usize>,
+    left: f64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -120,6 +165,8 @@ pub struct ListOut {
     pub visible: usize,
     /// The list took a click this frame (focus it).
     pub interacted: bool,
+    /// Where the fold's gap starts on screen, while there is one.
+    pub fold_y: Option<f32>,
 }
 
 /// Arrow-ish keys a focused list reacts to. Letters only when no text field has focus.
@@ -250,20 +297,66 @@ pub fn list(
         f32::MAX
     };
 
+    let fold = opts.fold;
+    let dy = |i: usize| fold.map_or(0.0, |f| f.dy(i));
+    let row_y = |i: usize| rect.min.y + (i as f32 - top + dy(i)) * CH;
+    out.fold_y = fold.map(|f| row_y(f.at + 1));
+
     let painter = ui.painter_at(rect);
     let term = Term::new(painter.clone());
     if n > 0 {
         let p = pal(&ctx);
         let bar_rect = Rect::from_min_size(
-            Pos2::new(rect.min.x, rect.min.y + (bar_y - top) * CH),
+            Pos2::new(
+                rect.min.x,
+                rect.min.y + (bar_y - top + dy(state.selected)) * CH,
+            ),
             Vec2::new(rect.width(), CH),
         );
-        if let Some(h) = hover_row.filter(|&h| h != state.selected) {
-            let r = Rect::from_min_size(
-                Pos2::new(rect.min.x, rect.min.y + (h as f32 - top) * CH),
-                Vec2::new(rect.width(), CH),
+        // The hover fill fades in on the row under the pointer, and out on
+        // the one it left.
+        let now = ctx.input(|i| i.time);
+        let hid = opts.id.with("hover");
+        let mut hv: Hover = ctx.data(|d| d.get_temp(hid)).unwrap_or_default();
+        let cur = hover_row.filter(|&h| h != state.selected);
+        if cur != hv.row {
+            hv = Hover {
+                row: cur,
+                at: now,
+                prev: hv.row,
+                left: now,
+            };
+            ctx.data_mut(|d| d.insert_temp(hid, hv));
+        }
+        let fade_in = motion::progress(
+            &ctx,
+            (now - hv.at) as f32,
+            0.0,
+            tokens::DURATION_FAST,
+            Ease::Glide,
+        );
+        let fade_out = 1.0
+            - motion::progress(
+                &ctx,
+                (now - hv.left) as f32,
+                0.0,
+                tokens::DURATION_FAST,
+                Ease::Glide,
             );
-            term.fill(r, p.bg_raised);
+        if fade_in < 1.0 || fade_out > 0.0 {
+            ctx.request_repaint();
+        }
+        for (h, a) in [(hv.prev, fade_out), (cur, fade_in)] {
+            let Some(h) = h.filter(|&h| h != state.selected && h < n) else {
+                continue;
+            };
+            if a > 0.0 {
+                let r = Rect::from_min_size(
+                    Pos2::new(rect.min.x, row_y(h)),
+                    Vec2::new(rect.width(), CH),
+                );
+                term.fill(r, p.bg_raised.gamma_multiply(a));
+            }
         }
         term.fill(
             bar_rect,
@@ -276,11 +369,33 @@ pub fn list(
     }
 
     let first = top.floor().max(0.0) as usize;
-    let last = (first + visible + 2).min(n);
+    // Rows below an opening subtree start higher up, so more of them show.
+    let lift = fold.map_or(0, |f| (f.full - f.gap).ceil().max(0.0) as usize);
+    let last = (first + visible + 2 + lift).min(n);
+    // An opening subtree shows only as far as its gap reaches.
+    let gap_clip = fold.map(|f| {
+        let y0 = row_y(f.at + 1);
+        Rect::from_min_max(
+            Pos2::new(rect.min.x, y0),
+            Pos2::new(rect.max.x, y0 + f.gap.max(0.0) * CH),
+        )
+        .intersect(rect)
+    });
     for i in first..last {
-        let y = rect.min.y + (i as f32 - top) * CH;
+        let y = row_y(i);
+        if y >= rect.max.y {
+            continue;
+        }
         let mut r = Rect::from_min_size(Pos2::new(rect.min.x, y), Vec2::new(rect.width(), CH));
         let mut rp = painter.clone();
+        if let (Some(f), Some(clip)) = (fold, gap_clip)
+            && f.inside(i)
+        {
+            if !clip.is_positive() {
+                continue;
+            }
+            rp = rp.with_clip_rect(clip);
+        }
         if opts.stagger && since < 10.0 {
             let delay = motion::stagger_delay(i.saturating_sub(first), motion::STAGGER_LIST);
             let t = motion::progress(&ctx, since, delay, tokens::DURATION_BASE, Ease::Glide);

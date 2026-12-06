@@ -15,7 +15,8 @@ use egui::{
 };
 
 use super::{
-    Body, DockOut, DragKind, DragState, Floating, Geo, Layout, Panel, Side, Target, draw_body,
+    Body, BodyLook, DockOut, DragKind, DragState, Floating, Geo, Layout, Panel, Side, Target,
+    draw_body,
 };
 use crate::tui::frame::{self, Border, BoxStyle};
 use crate::tui::grid::{CH, CW, Ink, RADIUS_OVERLAY, STROKE_HEAVY, Term, snap, truncate};
@@ -444,7 +445,18 @@ fn window<P: Panel>(
     let mut child = ui.new_child(UiBuilder::new().max_rect(inner).id_salt(("floatbody", fi)));
     child.set_clip_rect(inner);
     let color = if look.front { p.accent } else { p.fg_muted };
-    draw_body(&mut child, &term, f.panel, wr, look.focused, color, body);
+    draw_body(
+        &mut child,
+        &term,
+        f.panel,
+        wr,
+        BodyLook {
+            focused: look.focused,
+            color,
+            shift: Vec2::ZERO,
+        },
+        body,
+    );
 
     // The resize grip: a heavy stroke over the bottom-right arc.
     let grip = Rect::from_min_size(wr.max - Vec2::new(2.0 * CW, CH), Vec2::new(2.0 * CW, CH));

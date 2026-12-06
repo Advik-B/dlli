@@ -184,7 +184,11 @@ go straight through it. A theme change cross-fades (`tui/crossfade.rs`):
 lerping the palette would lay text out again every frame, since galleys
 bake their colours in. So each window screenshots its last frame in the
 old theme, the new theme goes on once the shots are in (at most 150 ms
-later), and the shot fades out over it. Set `DLLI_SLOW_MOTION=10` to run every tween,
+later), and the shot fades out over it. In a tree, opening a node grows
+a gap under it (`list::Fold`) that the rows below glide with. Closing one
+keeps a copy of its children, fading in a gap that shuts. Dock regions
+glide to where the layout puts them, and a side that opens grows from its
+edge. Resizing the window or dragging a handle follows at once. Set `DLLI_SLOW_MOTION=10` to run every tween,
 entrance and ghost ten times slower, so you can watch motion closely or
 catch it mid-way in a screenshot.
 

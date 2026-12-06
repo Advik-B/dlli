@@ -8,7 +8,9 @@ use egui::{Color32, Id, Pos2, Rect, Sense, Ui, Vec2, ViewportCommand};
 
 use super::grid::{CH, CW, Ink, Term, truncate, width};
 use super::menubar::{Menu, menubar};
+use super::motion::{self, Ease};
 use super::theme::pal;
+use super::tokens;
 use crate::win;
 
 pub struct TitleOut<A> {
@@ -117,6 +119,21 @@ pub fn titlebar<A: Clone>(
             (_, true) => (p.bg_raised, p.fg),
             _ => (Color32::TRANSPARENT, p.fg_bar),
         };
+        // Eased, as Windows does: the close button warms to red.
+        let bg = motion::tween(
+            ui.ctx(),
+            id.with(("btn-bg", which as u8)),
+            bg,
+            tokens::DURATION_FAST,
+            Ease::Glide,
+        );
+        let fg = motion::tween(
+            ui.ctx(),
+            id.with(("btn-fg", which as u8)),
+            fg,
+            tokens::DURATION_FAST,
+            Ease::Glide,
+        );
         term.fill(r, bg);
         let glyph = match which {
             Btn::Min => "─",

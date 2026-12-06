@@ -14,10 +14,12 @@ use crate::editor::card::{self, Page};
 use crate::tui::frame;
 use crate::tui::grid::{CH, CW, Term};
 use crate::tui::icons;
+use crate::tui::motion::{self, Ease};
 use crate::tui::select::Select;
 use crate::tui::tabs::{self, tabs};
 use crate::tui::theme::pal;
 use crate::tui::titlebar::{self, titlebar};
+use crate::tui::tokens;
 use crate::win;
 
 /// The pages, in order: their files' names (as links give them), and
@@ -218,10 +220,33 @@ pub fn show(ctx: &Context, g: &mut Guide) {
             thumb.1,
             CH,
         );
+        let glide = Id::unique("guide-top");
         if let Some(s) = bar.seek {
             g.top = (s.to * n).round().clamp(0.0, most);
+            // Dragged, the page follows the pointer at once.
+            if s.snap {
+                motion::jump(&ctx, glide, g.top.round());
+            }
         }
-        let first = g.top.round() as usize;
+        // The wheel, the keys and links to headings glide the page to the
+        // whole row it settles on; a new page starts where it starts.
+        if g.page
+            != ctx
+                .data(|d| d.get_temp(glide.with("page")))
+                .unwrap_or(usize::MAX)
+        {
+            ctx.data_mut(|d| d.insert_temp(glide.with("page"), g.page));
+            motion::jump(&ctx, glide, g.top.round());
+        }
+        let shown = motion::tween(
+            &ctx,
+            glide,
+            g.top.round(),
+            tokens::DURATION_FAST,
+            Ease::Glide,
+        );
+        let first = shown.floor().max(0.0) as usize;
+        let frac = shown - first as f32;
 
         let x0 = body.min.x + (room.saturating_sub(cols) / 2 + 2) as f32 * CW;
         // Not over the scroll bar, so dragging it doesn't select text.
@@ -232,8 +257,8 @@ pub fn show(ctx: &Context, g: &mut Guide) {
         let term = Term::new(ui.painter().with_clip_rect(text_clip));
         let sel_id = Id::unique("guide-select");
         let mut sel = Select::begin(&ui.painter().with_clip_rect(text_clip), sel_id, text_clip);
-        for (k, line) in lines.iter().skip(first).take(rows).enumerate() {
-            let y = body.min.y + k as f32 * CH;
+        for (k, line) in lines.iter().skip(first).take(rows + 1).enumerate() {
+            let y = body.min.y + (k as f32 - frac) * CH;
             let mut x = x0;
             for (s, ink) in line {
                 x = term.text(Pos2::new(x, y), s, *ink);
@@ -256,7 +281,7 @@ pub fn show(ctx: &Context, g: &mut Guide) {
             let r = Rect::from_min_size(
                 Pos2::new(
                     x0 + l.cols.start as f32 * CW,
-                    body.min.y + (l.line - first) as f32 * CH,
+                    body.min.y + ((l.line - first) as f32 - frac) * CH,
                 ),
                 Vec2::new(l.cols.len() as f32 * CW, CH),
             );

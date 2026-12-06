@@ -7,7 +7,9 @@ use egui::{
 };
 
 use super::grid::{CH, CW, Ink, Term};
+use super::motion::{self, Ease};
 use super::theme::pal;
+use super::tokens;
 
 pub struct InputOut {
     pub response: Response,
@@ -60,9 +62,22 @@ pub fn input(
     let te_out = te.show(&mut child);
     let response = te_out.response.response;
 
-    if value.is_empty() && !placeholder.is_empty() {
+    // The placeholder fades as typing starts, and back when it's cleared.
+    let ph = motion::tween(
+        ui.ctx(),
+        id.with("placeholder"),
+        if value.is_empty() { 1.0 } else { 0.0 },
+        tokens::DURATION_FAST,
+        Ease::Glide,
+    );
+    if ph > 0.0 && !placeholder.is_empty() {
         let shown = super::grid::truncate(placeholder, (field.width() / CW) as usize);
-        term.text(field.min, &shown, Ink::new(p.fg_faint));
+        let x = field.min.x + (1.0 - ph) * CW;
+        term.text(
+            Pos2::new(x, field.min.y),
+            &shown,
+            Ink::new(p.fg_faint.gamma_multiply(ph)),
+        );
     }
     let has_focus = response.has_focus() || response.lost_focus();
     let (submitted, cancelled) = if has_focus {

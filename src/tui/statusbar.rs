@@ -123,9 +123,50 @@ pub fn statusbar(
         }
     }
     let room = ((right - text_x) / CW) as usize;
-    term.text(
-        Pos2::new(text_x + CW, rect.min.y),
-        &truncate(text, room.saturating_sub(2 + reserve)),
+    // A new message rolls in from below as the old one rolls up and fades
+    // (Swap). Messages that change faster than SKIM, a count going up,
+    // just change.
+    let now = ctx.input(|i| i.time);
+    let sid = Id::unique("status-swap");
+    let mut sw: Swap = ctx.data(|d| d.get_temp(sid)).unwrap_or_default();
+    if sw.cur != text {
+        let at = if now - sw.at < motion::SKIM {
+            now - 3600.0
+        } else {
+            now
+        };
+        sw = Swap {
+            prev: std::mem::replace(&mut sw.cur, text.to_string()),
+            cur: text.to_string(),
+            at,
+        };
+        ctx.data_mut(|d| d.insert_temp(sid, sw.clone()));
+    }
+    let k = motion::progress(
+        &ctx,
+        (now - sw.at) as f32,
+        0.0,
+        tokens::DURATION_FAST,
+        Ease::Glide,
+    );
+    let clip = Rect::from_min_max(Pos2::new(text_x, rect.min.y), Pos2::new(right, rect.max.y));
+    let mut tt = Term::new(ui.painter().with_clip_rect(clip));
+    let x = text_x + CW;
+    let shown = |s: &str| truncate(s, room.saturating_sub(2 + reserve));
+    if k < 1.0 {
+        ctx.request_repaint();
+        let mut old = tt.clone();
+        old.painter.multiply_opacity(1.0 - k);
+        old.text(
+            Pos2::new(x, rect.min.y - k * CH / 2.0),
+            &shown(&sw.prev),
+            Ink::new(p.fg_bar),
+        );
+        tt.painter.multiply_opacity(k);
+    }
+    tt.text(
+        Pos2::new(x, rect.min.y + (1.0 - k) * CH / 2.0),
+        &shown(text),
         Ink::new(p.fg_bar),
     );
     right
@@ -191,4 +232,12 @@ pub fn help(ui: &mut Ui, rect: Rect, bindings: &[(&str, &str)], shown: bool, key
         );
     }
     shown
+}
+
+/// The status message, and the one it replaced, for the Swap.
+#[derive(Clone, Default)]
+struct Swap {
+    cur: String,
+    prev: String,
+    at: f64,
 }
