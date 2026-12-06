@@ -8,6 +8,7 @@ mod ctype;
 mod dlglive;
 mod dlgrender;
 mod editor;
+mod guide;
 mod jobs;
 mod lsp;
 mod opendlg;

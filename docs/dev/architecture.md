@@ -125,6 +125,11 @@ instead, and the 32-bit build goes the other way to `dlli-x64.exe` or
 - **`app.rs`: the window.** It holds the open file, the dock, the menus,
   search (`search.rs`), the tour (`tour.rs`) and the custom title bar
   (`win.rs`).
+- **`guide.rs`: the user guide.** `docs/user/*.md` is bundled into the
+  exe with `include_str!` and shown in a window of its own (F1, or Help ›
+  User guide). It lays the pages out with the cards' Markdown
+  (`editor::card::page`), which also gives it tables, the links and where
+  each heading is, so a link to another page goes to that heading.
 
 ## UI
 

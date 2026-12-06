@@ -2,13 +2,16 @@
 //! hold Markdown (what language servers send), parsed by `pulldown-cmark`
 //! and wrapped by `textwrap` to the grid; fenced code is coloured. The hover
 //! card takes the pointer ([`show`]): its text can be selected and copied,
-//! as in VS Code.
+//! as in VS Code. [`page`] lays out the same Markdown for the user guide,
+//! with tables, and says where its links and headings went.
 
 use egui::{
     Color32, Context, CornerRadius, CursorIcon, Id, LayerId, Order, Pos2, Rect, Sense, Stroke,
     StrokeKind, Ui, UiBuilder, Vec2,
 };
-use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
+use std::ops::Range;
+
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use textwrap::core::Fragment;
 
 use super::highlight::{self, Lang};
@@ -19,11 +22,19 @@ use crate::tui::tokens::Palette;
 
 pub type Line = Vec<(String, Ink)>;
 
-/// A word with its ink, and whether a space follows it.
+/// A styled run of text, and the link it's part of (an index into the
+/// page's links).
+type Run = (String, Ink, Option<usize>);
+
+/// A link's place on a line: (the line, its columns, which link).
+type Span = (usize, Range<usize>, usize);
+
+/// A word with its ink, its link, and whether a space follows it.
 #[derive(Debug)]
 struct Word {
     text: String,
     ink: Ink,
+    link: Option<usize>,
     space: bool,
 }
 
@@ -41,9 +52,9 @@ impl Fragment for Word {
 
 /// Styled runs as words: a run's spaces split it, and a space at a run's
 /// edge goes with the word before it.
-fn words(runs: &[(String, Ink)]) -> Vec<Word> {
+fn words(runs: &[Run]) -> Vec<Word> {
     let mut out: Vec<Word> = Vec::new();
-    for (s, ink) in runs {
+    for (s, ink, link) in runs {
         for (k, w) in s.split(' ').enumerate() {
             if k > 0
                 && let Some(last) = out.last_mut()
@@ -54,6 +65,7 @@ fn words(runs: &[(String, Ink)]) -> Vec<Word> {
                 out.push(Word {
                     text: w.to_owned(),
                     ink: *ink,
+                    link: *link,
                     space: false,
                 });
             }
@@ -63,8 +75,15 @@ fn words(runs: &[(String, Ink)]) -> Vec<Word> {
 }
 
 /// Runs wrapped to `cols`, the first line after `lead` (a bullet) and the
-/// rest indented to match.
-fn wrap(runs: &[(String, Ink)], cols: usize, lead: &str, lead_ink: Ink, out: &mut Vec<Line>) {
+/// rest indented to match. Where the links went goes in `spans`.
+fn wrap(
+    runs: &[Run],
+    cols: usize,
+    lead: &str,
+    lead_ink: Ink,
+    out: &mut Vec<Line>,
+    spans: &mut Vec<Span>,
+) {
     let indent = width(lead);
     let room = cols.saturating_sub(indent).max(1);
     let words = words(runs);
@@ -91,12 +110,26 @@ fn wrap(runs: &[(String, Ink)], cols: usize, lead: &str, lead_ink: Ink, out: &mu
         let mut used = 0;
         for (i, w) in line.iter().enumerate() {
             if i > 0 && line[i - 1].space {
-                l.push((" ".into(), w.ink));
+                // A space is underlined only inside a link.
+                let mut ink = w.ink;
+                ink.underline &= line[i - 1].link == w.link;
+                l.push((" ".into(), ink));
                 used += 1;
             }
             // A word longer than the line is cut.
             let t = truncate(&w.text, room.saturating_sub(used).max(1));
+            let at = indent + used;
             used += width(&t);
+            if let Some(id) = w.link {
+                // One span for a link's words on a line, and the spaces
+                // between them.
+                match spans.last_mut() {
+                    Some((ln, r, j)) if *ln == out.len() && *j == id && r.end + 1 >= at => {
+                        r.end = indent + used;
+                    }
+                    _ => spans.push((out.len(), at..indent + used, id)),
+                }
+            }
             l.push((t, w.ink));
         }
         out.push(l);
@@ -138,12 +171,145 @@ fn code(text: &str, lang: Option<Lang>, cols: usize, p: &Palette, out: &mut Vec<
     out.push(line);
 }
 
+/// A link on a laid-out page: its line, the columns it covers there, and
+/// where it goes (as the Markdown says: `scripts.md#declarations`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Link {
+    pub line: usize,
+    pub cols: Range<usize>,
+    pub to: String,
+}
+
+/// Markdown laid out as a page: its lines, its links, and the line each
+/// heading starts on, by its anchor (`calling-an-export`).
+#[derive(Clone, Debug, Default)]
+pub struct Page {
+    pub lines: Vec<Line>,
+    pub links: Vec<Link>,
+    pub heads: Vec<(String, usize)>,
+}
+
+/// A heading's anchor, as GitHub makes them: lower case, spaces to
+/// hyphens, other punctuation dropped.
+pub fn anchor(heading: &str) -> String {
+    heading
+        .trim()
+        .to_lowercase()
+        .chars()
+        .filter_map(|c| match c {
+            ' ' => Some('-'),
+            c if c.is_alphanumeric() || c == '-' || c == '_' => Some(c),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A table's rows: (a heading row, its cells' runs).
+type Rows = Vec<(bool, Vec<Vec<Run>>)>;
+
+/// A table, its columns two apart. The last column takes what room is
+/// left and wraps in it; the others are as wide as their widest cell, a
+/// rule goes under the heading row.
+fn table(rows: &Rows, cols: usize, p: &Palette, out: &mut Vec<Line>, spans: &mut Vec<Span>) {
+    const GAP: usize = 2;
+    let n = rows.iter().map(|r| r.1.len()).max().unwrap_or(0);
+    if n == 0 {
+        return;
+    }
+    let cell_w = |c: &[Run]| c.iter().map(|(s, _, _)| width(s)).sum::<usize>();
+    let mut w: Vec<usize> = (0..n)
+        .map(|k| {
+            rows.iter()
+                .map(|r| r.1.get(k).map_or(0, |c| cell_w(c)))
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    let before: usize = w[..n - 1].iter().map(|x| x + GAP).sum();
+    // Too narrow for the last column beside the others: each row's last
+    // cell goes under the rest of it, indented.
+    if n > 1 && cols.saturating_sub(before) < 20.min(w[n - 1]) {
+        for (head, cells) in rows {
+            let mut first: Vec<Run> = Vec::new();
+            for (c, cell) in cells.iter().take(n - 1).enumerate() {
+                if c > 0 {
+                    first.push((" ".repeat(GAP), Ink::new(p.fg), None));
+                }
+                first.extend(cell.iter().cloned());
+            }
+            wrap(&first, cols, "", Ink::new(p.fg), out, spans);
+            if let Some(last) = cells.get(n - 1) {
+                wrap(last, cols, "    ", Ink::new(p.fg), out, spans);
+            }
+            if *head {
+                out.push(vec![("─".repeat(cols), Ink::new(p.border))]);
+            }
+        }
+        return;
+    }
+    w[n - 1] = w[n - 1].min(cols.saturating_sub(before)).max(8);
+    for (head, cells) in rows {
+        let last = cells.get(n - 1).map(Vec::as_slice).unwrap_or_default();
+        let (mut wrapped, mut wspans) = (Vec::new(), Vec::new());
+        wrap(
+            last,
+            w[n - 1],
+            "",
+            Ink::new(p.fg),
+            &mut wrapped,
+            &mut wspans,
+        );
+        if wrapped.is_empty() {
+            wrapped.push(Vec::new());
+        }
+        let top = out.len();
+        for (ln, r, id) in wspans {
+            spans.push((top + ln, before + r.start..before + r.end, id));
+        }
+        for (k, rest) in wrapped.into_iter().enumerate() {
+            let mut line: Line = Vec::new();
+            if k == 0 {
+                for (c, &cw) in w.iter().enumerate().take(n - 1) {
+                    let mut used = 0;
+                    for (s, ink, _) in cells.get(c).map(Vec::as_slice).unwrap_or_default() {
+                        if used >= cw {
+                            break;
+                        }
+                        let t = truncate(s, cw - used);
+                        used += width(&t);
+                        line.push((t, *ink));
+                    }
+                    line.push((" ".repeat(cw - used + GAP), Ink::new(p.fg)));
+                }
+            } else {
+                line.push((" ".repeat(before), Ink::new(p.fg)));
+            }
+            line.extend(rest);
+            out.push(line);
+        }
+        if *head {
+            let rule = (before + w[n - 1]).min(cols);
+            out.push(vec![("─".repeat(rule), Ink::new(p.border))]);
+        }
+    }
+}
+
 /// Markdown laid out in lines at most `cols` wide.
 pub fn layout(md: &str, cols: usize, p: &Palette) -> Vec<Line> {
+    page(md, cols, p).lines
+}
+
+/// Markdown laid out as a [`Page`], at most `cols` wide.
+pub fn page(md: &str, cols: usize, p: &Palette) -> Page {
     let mut out: Vec<Line> = Vec::new();
-    let mut runs: Vec<(String, Ink)> = Vec::new();
+    let mut spans: Vec<Span> = Vec::new();
+    let mut targets: Vec<String> = Vec::new();
+    let mut heads: Vec<(String, usize)> = Vec::new();
+    let mut runs: Vec<Run> = Vec::new();
     let (mut bold, mut italic, mut heading) = (0, 0, false);
+    let mut link: Option<usize> = None;
     let mut fence: Option<(Option<Lang>, String)> = None;
+    let mut rows: Option<Rows> = None;
     // Bullets of the lists we're in: None for a bulleted list, else the
     // next number.
     let mut lists: Vec<Option<u64>> = Vec::new();
@@ -153,20 +319,24 @@ pub fn layout(md: &str, cols: usize, p: &Palette) -> Vec<Line> {
             out.push(Vec::new());
         }
     };
-    let ink = |bold: i32, italic: i32, heading: bool| {
-        let mut i = Ink::new(p.fg);
+    let ink = |bold: i32, italic: i32, heading: bool, link: Option<usize>| {
+        let mut i = Ink::new(if link.is_some() { p.accent } else { p.fg });
         if bold > 0 || heading {
             i = i.bold();
         }
         if italic > 0 {
             i = i.italic();
         }
+        if link.is_some() {
+            i = i.underline();
+        }
         i
     };
-    let flush = |runs: &mut Vec<(String, Ink)>,
+    let flush = |runs: &mut Vec<Run>,
                  lead: &mut Option<String>,
                  depth: usize,
-                 out: &mut Vec<Line>| {
+                 out: &mut Vec<Line>,
+                 spans: &mut Vec<Span>| {
         let indent = "  ".repeat(depth.saturating_sub(1));
         match lead.take() {
             Some(b) => wrap(
@@ -175,13 +345,14 @@ pub fn layout(md: &str, cols: usize, p: &Palette) -> Vec<Line> {
                 &format!("{indent}{b}"),
                 Ink::new(p.fg_muted),
                 out,
+                spans,
             ),
-            None if !runs.is_empty() => wrap(runs, cols, &indent, Ink::new(p.fg_muted), out),
+            None if !runs.is_empty() => wrap(runs, cols, &indent, Ink::new(p.fg_muted), out, spans),
             None => {}
         }
         runs.clear();
     };
-    for ev in Parser::new(md) {
+    for ev in Parser::new_ext(md, Options::ENABLE_TABLES) {
         if let Some((_, text)) = &mut fence {
             match ev {
                 Event::Text(t) => text.push_str(&t),
@@ -193,23 +364,28 @@ pub fn layout(md: &str, cols: usize, p: &Palette) -> Vec<Line> {
             }
             continue;
         }
+        let depth = lists.len();
         match ev {
             Event::Start(Tag::Paragraph) => {
                 if lead.is_none() && lists.is_empty() {
                     gap(&mut out);
                 }
             }
-            Event::End(TagEnd::Paragraph) => flush(&mut runs, &mut lead, lists.len(), &mut out),
+            Event::End(TagEnd::Paragraph) => {
+                flush(&mut runs, &mut lead, depth, &mut out, &mut spans)
+            }
             Event::Start(Tag::Heading { .. }) => {
                 gap(&mut out);
                 heading = true;
             }
             Event::End(TagEnd::Heading(_)) => {
-                flush(&mut runs, &mut lead, 0, &mut out);
+                let text: String = runs.iter().map(|(s, _, _)| s.as_str()).collect();
+                heads.push((anchor(&text), out.len()));
+                flush(&mut runs, &mut lead, 0, &mut out, &mut spans);
                 heading = false;
             }
             Event::Start(Tag::CodeBlock(kind)) => {
-                flush(&mut runs, &mut lead, lists.len(), &mut out);
+                flush(&mut runs, &mut lead, depth, &mut out, &mut spans);
                 gap(&mut out);
                 let lang = match kind {
                     CodeBlockKind::Fenced(info) => Lang::from_fence(&info),
@@ -218,7 +394,7 @@ pub fn layout(md: &str, cols: usize, p: &Palette) -> Vec<Line> {
                 fence = Some((lang, String::new()));
             }
             Event::Start(Tag::List(start)) => {
-                flush(&mut runs, &mut lead, lists.len(), &mut out);
+                flush(&mut runs, &mut lead, depth, &mut out, &mut spans);
                 if lists.is_empty() {
                     gap(&mut out);
                 }
@@ -228,7 +404,7 @@ pub fn layout(md: &str, cols: usize, p: &Palette) -> Vec<Line> {
                 lists.pop();
             }
             Event::Start(Tag::Item) => {
-                flush(&mut runs, &mut lead, lists.len(), &mut out);
+                flush(&mut runs, &mut lead, depth, &mut out, &mut spans);
                 lead = Some(match lists.last_mut() {
                     Some(Some(n)) => {
                         *n += 1;
@@ -237,17 +413,50 @@ pub fn layout(md: &str, cols: usize, p: &Palette) -> Vec<Line> {
                     _ => "• ".into(),
                 });
             }
-            Event::End(TagEnd::Item) => flush(&mut runs, &mut lead, lists.len(), &mut out),
+            Event::End(TagEnd::Item) => flush(&mut runs, &mut lead, depth, &mut out, &mut spans),
+            Event::Start(Tag::Table(_)) => {
+                flush(&mut runs, &mut lead, depth, &mut out, &mut spans);
+                gap(&mut out);
+                rows = Some(Vec::new());
+            }
+            Event::Start(Tag::TableHead) => {
+                heading = true;
+                rows.get_or_insert_default().push((true, Vec::new()));
+            }
+            Event::End(TagEnd::TableHead) => heading = false,
+            Event::Start(Tag::TableRow) => rows.get_or_insert_default().push((false, Vec::new())),
+            Event::Start(Tag::TableCell) => runs.clear(),
+            Event::End(TagEnd::TableCell) => {
+                if let Some(row) = rows.as_mut().and_then(|r| r.last_mut()) {
+                    row.1.push(std::mem::take(&mut runs));
+                }
+            }
+            Event::End(TagEnd::Table) => {
+                if let Some(r) = rows.take() {
+                    table(&r, cols, p, &mut out, &mut spans);
+                }
+            }
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                link = Some(targets.len());
+                targets.push(dest_url.into_string());
+            }
+            Event::End(TagEnd::Link) => link = None,
             Event::Start(Tag::Strong) => bold += 1,
             Event::End(TagEnd::Strong) => bold -= 1,
             Event::Start(Tag::Emphasis) => italic += 1,
             Event::End(TagEnd::Emphasis) => italic -= 1,
-            Event::Text(t) => runs.push((t.into_string(), ink(bold, italic, heading))),
-            Event::Code(t) => runs.push((t.into_string(), Ink::new(p.info).plain())),
-            Event::SoftBreak => runs.push((" ".into(), ink(bold, italic, heading))),
-            Event::HardBreak => flush(&mut runs, &mut lead, lists.len(), &mut out),
+            Event::Text(t) => runs.push((t.into_string(), ink(bold, italic, heading, link), link)),
+            Event::Code(t) => {
+                let mut i = Ink::new(p.info).plain();
+                if link.is_some() {
+                    i = i.underline();
+                }
+                runs.push((t.into_string(), i, link));
+            }
+            Event::SoftBreak => runs.push((" ".into(), ink(bold, italic, heading, link), link)),
+            Event::HardBreak => flush(&mut runs, &mut lead, depth, &mut out, &mut spans),
             Event::Rule => {
-                flush(&mut runs, &mut lead, lists.len(), &mut out);
+                flush(&mut runs, &mut lead, depth, &mut out, &mut spans);
                 gap(&mut out);
                 out.push(vec![("─".repeat(cols), Ink::new(p.border))]);
             }
@@ -257,14 +466,31 @@ pub fn layout(md: &str, cols: usize, p: &Palette) -> Vec<Line> {
     if let Some((lang, text)) = fence {
         code(&text, lang, cols, p, &mut out);
     }
-    flush(&mut runs, &mut lead, 0, &mut out);
+    flush(&mut runs, &mut lead, 0, &mut out, &mut spans);
     while out.last().is_some_and(Vec::is_empty) {
         out.pop();
     }
-    while out.first().is_some_and(Vec::is_empty) {
-        out.remove(0);
+    // Blank lines taken off the top move everything up.
+    let blank = out.iter().take_while(|l| l.is_empty()).count();
+    out.drain(..blank);
+    let links = spans
+        .into_iter()
+        .filter(|(l, _, _)| *l >= blank && *l - blank < out.len())
+        .map(|(l, cols, id)| Link {
+            line: l - blank,
+            cols,
+            to: targets[id].clone(),
+        })
+        .collect();
+    let heads = heads
+        .into_iter()
+        .map(|(a, l)| (a, l.saturating_sub(blank).min(out.len().saturating_sub(1))))
+        .collect();
+    Page {
+        lines: out,
+        links,
+        heads,
     }
-    out
 }
 
 /// How big a card of `lines` is.
@@ -551,6 +777,62 @@ mod tests {
             .iter()
             .map(|l| l.iter().map(|(s, _)| s.as_str()).collect())
             .collect()
+    }
+
+    #[test]
+    fn lays_out_pages() {
+        let p = crate::tui::theme::Theme::default().palette();
+        let md = "# The Call window\n\nSee [scripts](scripts.md#declarations) for more.\n\n\
+                  ## Calling an export\n\n| Key | Does |\n|---|---|\n\
+                  | ctrl+p | find an export in the side bar |\n| F5 | run it |\n";
+        let pg = page(md, 30, &p);
+        assert_eq!(
+            text(&pg.lines),
+            [
+                "The Call window",
+                "",
+                "See scripts for more.",
+                "",
+                "Calling an export",
+                "",
+                "Key     Does",
+                &"─".repeat(30),
+                "ctrl+p  find an export in the",
+                "        side bar",
+                "F5      run it",
+            ]
+        );
+        assert_eq!(
+            pg.links,
+            [Link {
+                line: 2,
+                cols: 4..11,
+                to: "scripts.md#declarations".into()
+            }]
+        );
+        // Narrow, the last column goes under the rest of its row.
+        let t = text(&page(md, 16, &p).lines);
+        assert_eq!(
+            t[t.iter().position(|l| l == "Key").unwrap()..],
+            [
+                "Key",
+                "    Does",
+                &"─".repeat(16),
+                "ctrl+p",
+                "    find an",
+                "    export in",
+                "    the side bar",
+                "F5",
+                "    run it",
+            ]
+        );
+        assert_eq!(
+            pg.heads,
+            [
+                ("the-call-window".to_owned(), 0),
+                ("calling-an-export".to_owned(), 4)
+            ]
+        );
     }
 
     #[test]

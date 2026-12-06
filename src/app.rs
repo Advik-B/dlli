@@ -46,6 +46,8 @@ pub enum Cmd {
     FocusNext,
     Fullscreen,
     About,
+    /// Help › User guide.
+    Guide,
     RunExport,
     CallWindow,
     CallTimeout(u64),
@@ -96,6 +98,7 @@ pub struct App {
     goto: Option<Goto>,
     settings: Option<ListState>,
     about: bool,
+    guide: crate::guide::Guide,
     /// The first-run tour, at this step.
     tour: Option<usize>,
     search: crate::search::Search,
@@ -142,6 +145,7 @@ impl App {
             goto: None,
             settings: None,
             about: false,
+            guide: Default::default(),
             tour,
             search: Default::default(),
             confirm: None,
@@ -518,6 +522,7 @@ impl App {
             Item::new("Commands…", Cmd::Palette).key("ctrl+k"),
         ];
         let help = vec![
+            Item::new("User guide", Cmd::Guide).key("f1"),
             Item::new("Keys", Cmd::ShowHelp).key("?"),
             Item::new("Tour", Cmd::Tour),
             Item::new("About dlli", Cmd::About),
@@ -665,6 +670,7 @@ impl App {
                 ctx.send_viewport_cmd(ViewportCommand::Maximized(!max));
             }
             Cmd::About => self.about = true,
+            Cmd::Guide => self.guide.open_at(crate::guide::PAGES[0].0),
             Cmd::RunExport => match self.sel {
                 Sel::Export(i) => self.call.open_on(i),
                 // Nothing picked: the Call window's own picker.
@@ -854,6 +860,7 @@ impl App {
                     KeyboardShortcut::new(Modifiers::NONE, Key::F6),
                     Cmd::FocusNext,
                 ),
+                (KeyboardShortcut::new(Modifiers::NONE, Key::F1), Cmd::Guide),
             ] {
                 if i.consume_shortcut(&sc) {
                     run.push(cmd);
@@ -1938,6 +1945,7 @@ impl eframe::App for App {
             self.generation,
             &mut self.s,
         );
+        crate::guide::show(&ctx, &mut self.guide);
         // "Show in dlli" in the Call window.
         if let Some(i) = self.call.reveal.take() {
             self.navigate(Nav::Reveal(Sel::Export(i)), visible);

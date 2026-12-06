@@ -92,4 +92,6 @@ never panic: it opens with warnings, or it fails to open and says why.
   [docs/dev/architecture.md](docs/dev/architecture.md#ui) lists where dlli
   deliberately differs from it.
 - **Docs:** docs for users go in `docs/user/`, docs for developers in
-  `docs/dev/`. Code comments explain what a reader can't see in the code.
+  `docs/dev/`. The user docs are built into dlli as its guide: add a new
+  page to `guide::PAGES` (a test fails until you do), and link between
+  pages by file name and heading (`scripts.md#declarations`). Code comments explain what a reader can't see in the code.
