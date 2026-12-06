@@ -1,0 +1,76 @@
+# The Call window
+
+alt+8 opens the Call window on the open DLL. Press r on an export in
+dlli's Exports list to open it on that export. It is laid out like VS Code:
+
+- **The side bar** lists the exports, with where each one's declaration
+  comes from (`pdb`, `winmd`, `mangled` or `guess`). Under them are the
+  open export's presets and the file's run history.
+- **The editor tabs** hold the open export, `<file>.h`, `common.h` and
+  `<file>.lua`.
+- **The panel** underneath has the runs (RESULTS), a script's OUTPUT and
+  the editors' PROBLEMS.
+
+| Key | Does |
+|---|---|
+| ctrl+p | find an export |
+| ctrl+b | show or hide the side bar |
+| ctrl+j | show or hide the panel |
+| ctrl+1 to ctrl+4, ctrl+tab | go to a tab |
+| ? | show or hide the keys along the bottom |
+
+## Calling an export
+
+The export's tab opens on a card with its prototype, where the
+declaration came from, its ordinal, and the first lines of its docs. Its
+arguments are under that, as a tree:
+
+| Key | Does |
+|---|---|
+| enter | edit the argument |
+| [ and ] | step through its choices (an enum's values, flags) |
+| ← and → | fold or unfold a struct |
+| tab | the next argument |
+| F5 or ctrl+enter | run it |
+| esc | stop a run |
+
+The run's result shows under the Run button, and in RESULTS and the
+history. Presets ▾ saves the arguments under a name, and puts them back.
+Presets and history are kept in `calls\<file>.toml` beside dlli.exe.
+
+## Declarations
+
+The first time the Call window sees a DLL, it writes `decls\<file>.h` with
+every export declared, on a thread with a progress bar. Each line dlli
+wrote ends in a mark such as `// dlli:winmd 3f9a1c`. While the line is as
+dlli wrote it, it follows its source: a PDB that turns up later, or newer
+Windows metadata, rewrites it. Once you change the line, or take the mark
+off, it's yours. Lines marked `// dlli:guess` are guesses: check them
+(see [scripts](scripts.md#declarations)).
+
+Functions from Windows metadata get Microsoft's docs in a comment above
+them. A doc comment of your own (`/** ... */` just above a prototype)
+works the same way. Hovers, the export's card and scripts' completions
+show it.
+
+Above each prototype is a row of links: `▷ Call` opens the export,
+`N runs` shows its history, and `+ doc` starts a doc comment. When the
+DLL has exports the header doesn't declare, `+ Add N undeclared` at the
+top declares them at the end.
+
+Hover a name to see its declaration and docs. The card stays while the
+pointer is on the name or the card, and you can select and copy its text.
+Esc or a click elsewhere puts it away.
+
+| Key | Does |
+|---|---|
+| ctrl+s | save |
+| ctrl+space | complete |
+| F12 | go to the definition |
+| F8 | the next problem |
+| ctrl+f | find |
+| ctrl+/ | comment the line out or back in |
+
+## Scripts
+
+`<file>.lua` runs LuaJIT against the DLL: see [scripts](scripts.md).

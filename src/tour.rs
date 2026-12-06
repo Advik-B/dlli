@@ -81,10 +81,11 @@ const STEPS: [Step; 5] = [
         target: Target::Status,
         title: "Call it",
         text: &[
-            "alt+8 opens the Call window: call an",
-            "export with arguments, declare its C",
-            "types, or script it in LuaJIT. ? shows",
-            "or hides the keys along the bottom.",
+            "alt+8 opens the Call window. Pick an",
+            "export, fill in its arguments, run it.",
+            "Its C declarations come written, with",
+            "docs where there are any, and LuaJIT",
+            "scripts it. ? shows or hides the keys.",
         ],
     },
 ];
