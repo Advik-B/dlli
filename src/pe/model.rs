@@ -203,6 +203,9 @@ pub struct PeDoc {
     pub hybrid: Option<Hybrid>,
     /// Checked in the background after loading.
     pub signature: super::sign::Signature,
+    /// RVAs of the pointers Control Flow Guard's indirect calls go through
+    /// (`__guard_check_icall_fptr`, `__guard_dispatch_icall_fptr`).
+    pub cfg_slots: Vec<u32>,
 }
 
 /// Bytes appended past the image: an installer's payload, a game's data.

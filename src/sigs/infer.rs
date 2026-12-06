@@ -112,6 +112,9 @@ pub struct Image<'a> {
     /// Where functions start (x64's .pdata, the exports): a jump to one is
     /// a tail call.
     starts: HashSet<u32>,
+    /// Control Flow Guard's pointers: a call through one is any indirect
+    /// call, not one through a function pointer of the library's.
+    cfg: HashSet<u32>,
 }
 
 struct Chunk<'a> {
@@ -174,6 +177,7 @@ impl<'a> Image<'a> {
             imports,
             no_return,
             starts: doc.exports.iter().filter_map(|e| e.rva).collect(),
+            cfg: doc.cfg_slots.iter().copied().collect(),
         };
         if bits == 64
             && let Some(d) = doc.data_dirs.iter().find(|d| d.index == 3)
@@ -213,6 +217,7 @@ impl<'a> Image<'a> {
             imports: HashSet::new(),
             no_return: HashSet::new(),
             starts: HashSet::new(),
+            cfg: HashSet::new(),
         }
     }
 
@@ -305,8 +310,18 @@ mod w {
     pub const USED: u16 = 256;
     /// As it was at the entry: written by nothing on the way.
     pub const ENTRY: u16 = 512;
+    /// The first parameter, rcx, as it came: the hidden pointer to a struct
+    /// returned by value, which the function hands back.
+    pub const ARG0: u16 = 1024;
+    /// xmm0 compared since it was written (`comiss xmm0, ...`): a float
+    /// looked at for a branch, less likely the result.
+    pub const COMPARED: u16 = 2048;
+    /// What a call through a function pointer kept in data returned
+    /// (GLFW's platform table, GL's entry points, a callback): C libraries
+    /// call these to do things more than to ask for values.
+    pub const PTR: u16 = 4096;
     /// What a call's result can be.
-    pub const FROM_CALL: u16 = UNKNOWN | CALL_INT32 | CALL_INT64;
+    pub const FROM_CALL: u16 = UNKNOWN | CALL_INT32 | CALL_INT64 | PTR;
     /// Not a result.
     pub const NOT: u16 = GARBAGE | ENTRY;
 }
@@ -356,6 +371,11 @@ struct State {
     last: u16,
     /// Registers holding the image's base, for a switch's jump table.
     bases: Vec<Register>,
+    /// Registers holding rcx as it came (`mov rbx, rcx`).
+    arg0: Vec<Register>,
+    /// Registers holding a function pointer read from data (a callback),
+    /// and the slot it was read from.
+    fptrs: Vec<(Register, u32)>,
     /// A jump table just read from (its RVA), and how many entries the
     /// last compare allows.
     table: Option<u32>,
@@ -372,6 +392,8 @@ impl State {
             xmm0: w::ENTRY,
             last: 0,
             bases: Vec::new(),
+            arg0: vec![Register::RCX],
+            fptrs: Vec::new(),
             table: None,
             bound: None,
         }
@@ -389,6 +411,8 @@ impl State {
         self.xmm0 |= other.xmm0;
         self.last |= other.last;
         self.bases.retain(|r| other.bases.contains(r));
+        self.arg0.retain(|r| other.arg0.contains(r));
+        self.fptrs.retain(|r| other.fptrs.contains(r));
         if self.table != other.table {
             self.table = None;
         }
@@ -608,7 +632,12 @@ impl<'a> Analyzer<'a> {
     /// The function a `jmp`/`call` through memory goes to, when it's a
     /// table slot the DLL fills. Some(None) when it's an import.
     fn through(&self, ins: &Instruction) -> Option<Option<u32>> {
-        let slot = self.slot_of(ins)?;
+        self.resolve(self.slot_of(ins)?)
+    }
+
+    /// What a pointer slot holds: Some(None) for an import, the function
+    /// for one the code fills or the file holds, None when it can't tell.
+    fn resolve(&self, slot: u32) -> Option<Option<u32>> {
         if self.img.imports.contains(&slot) {
             return Some(None);
         }
@@ -619,6 +648,30 @@ impl<'a> Analyzer<'a> {
                 .filter(|&t| self.img.is_data(slot) && self.img.is_code(t))
         })?;
         Some(Some(t))
+    }
+
+    /// Whether `ins` calls or jumps through a function pointer kept at a
+    /// fixed place in data (not an import's, nor Control Flow Guard's).
+    fn through_pointer(&self, ins: &Instruction) -> bool {
+        self.slot_of(ins).is_some_and(|s| {
+            self.img.is_data(s) && !self.img.imports.contains(&s) && !self.img.cfg.contains(&s)
+        })
+    }
+
+    /// Whether `ins` is `mov r64, [slot]` from a pointer kept in data, as
+    /// a callback is read before it's called.
+    fn loads_pointer(&self, ins: &Instruction) -> Option<u32> {
+        if !(ins.mnemonic() == Mnemonic::Mov
+            && ins.op0_kind() == OpKind::Register
+            && ins.op0_register().size() == 8
+            && ins.op1_kind() == OpKind::Memory
+            && ins.is_ip_rel_memory_operand())
+        {
+            return None;
+        }
+        self.img.rva(ins.ip_rel_memory_address()).filter(|&s| {
+            self.img.is_data(s) && !self.img.imports.contains(&s) && !self.img.cfg.contains(&s)
+        })
     }
 
     /// The slot `jmp [slot]` or `call [slot]` reads.
@@ -915,8 +968,8 @@ impl<'a> Analyzer<'a> {
             pops: walk.pops,
             // Its own `ret`s, as a jump elsewhere on failure
             // (`__security_check_cookie`) needn't keep them.
-            keeps_rax: keeps(walk.own_rax),
-            keeps_xmm0: keeps(walk.own_xmm0),
+            keeps_rax: keeps(walk.own_rax) && keeps(walk.rax),
+            keeps_xmm0: keeps(walk.own_xmm0) && keeps(walk.xmm0),
             no_return: walk.complete && walk.rets == 0,
         };
         self.summaries.insert(rva, Some(s));
@@ -954,6 +1007,13 @@ impl<'a> Analyzer<'a> {
                 (None, None, false)
             };
             let idiom = write_only(&ins);
+            // `mov r64, r64` from a register holding rcx as it came.
+            let copies_arg0 = x64
+                && ins.mnemonic() == Mnemonic::Mov
+                && ins.op0_kind() == OpKind::Register
+                && ins.op1_kind() == OpKind::Register
+                && ins.op0_register().size() == 8
+                && st.arg0.contains(&ins.op1_register());
             let mut writes = 0u16;
             for u in &self.cache[i].regs {
                 if u.register().is_gpr()
@@ -961,6 +1021,8 @@ impl<'a> Analyzer<'a> {
                 {
                     let full = u.register().full_register();
                     st.bases.retain(|&r| r != full);
+                    st.arg0.retain(|&r| r != full);
+                    st.fptrs.retain(|f| f.0 != full);
                 }
                 let Some(b) = bit(u.register()) else { continue };
                 let reads = matches!(
@@ -973,6 +1035,14 @@ impl<'a> Analyzer<'a> {
                     && u.register().full_register() == ins.op0_register().full_register());
                 if reads && b == RAX && st.rax & w::FROM_CALL != 0 {
                     st.rax = (st.rax & !w::FROM_CALL) | w::USED;
+                }
+                // A callback read from data, checked for NULL: not a result.
+                if reads
+                    && b == RAX
+                    && st.fptrs.iter().any(|f| f.0 == Register::RAX)
+                    && matches!(ins.mnemonic(), Mnemonic::Test | Mnemonic::Cmp)
+                {
+                    st.rax = w::USED;
                 }
                 if reads && st.written & b == 0 {
                     if (XMM0..RAX).contains(&b) {
@@ -991,7 +1061,13 @@ impl<'a> Analyzer<'a> {
                         let wide = ins.op0_kind() == OpKind::Register
                             && ins.op0_register().full_register() == Register::RAX
                             && ins.op0_register().size() == 8;
-                        st.rax = if wide { w::INT64 } else { w::INT32 };
+                        st.rax = if copies_arg0 {
+                            w::ARG0
+                        } else if wide {
+                            w::INT64
+                        } else {
+                            w::INT32
+                        };
                         st.last = w::INT64;
                     }
                     if b == XMM0 {
@@ -1007,6 +1083,41 @@ impl<'a> Analyzer<'a> {
                 }
             }
             st.written |= writes;
+            // The stack cookie (`mov rax, [__security_cookie]; xor rax, rsp`):
+            // only it is mixed with the stack pointer.
+            if ins.mnemonic() == Mnemonic::Xor
+                && ins.op0_kind() == OpKind::Register
+                && ins.op0_register().full_register() == Register::RAX
+                && ins.op1_kind() == OpKind::Register
+                && (ins.op1_register().full_register() == Register::RSP
+                    || (!x64 && ins.op1_register() == Register::EBP))
+            {
+                st.rax = w::GARBAGE;
+            }
+            // A float worked out and stored (`movss [rax+8], xmm0`): put
+            // away, not handed back.
+            if ins.op0_kind() == OpKind::Memory
+                && ins.op1_kind() == OpKind::Register
+                && ins.op1_register() == Register::XMM0
+                && matches!(ins.mnemonic(), Mnemonic::Movss | Mnemonic::Movsd)
+                && st.xmm0 & (w::FLOAT | w::DOUBLE) != 0
+            {
+                st.xmm0 = w::GARBAGE;
+            }
+            if matches!(
+                ins.mnemonic(),
+                Mnemonic::Comiss | Mnemonic::Ucomiss | Mnemonic::Comisd | Mnemonic::Ucomisd
+            ) && (0..ins.op_count())
+                .any(|k| ins.op_kind(k) == OpKind::Register && ins.op_register(k) == Register::XMM0)
+            {
+                st.xmm0 |= w::COMPARED;
+            }
+            if copies_arg0 {
+                st.arg0.push(ins.op0_register());
+            }
+            if x64 && let Some(slot) = self.loads_pointer(&ins) {
+                st.fptrs.push((ins.op0_register().full_register(), slot));
+            }
             self.switch_state(&mut st, &ins);
             // va_start: the address of a home or stack slot taken.
             if x64 && ins.mnemonic() == Mnemonic::Lea && ins.memory_index() == Register::None {
@@ -1072,7 +1183,7 @@ impl<'a> Analyzer<'a> {
                 }
                 FlowControl::UnconditionalBranch => match self.target(&ins) {
                     Some(t) if at != entry && t != entry && self.img.starts.contains(&t) => {
-                        self.tail_call(&mut out, &st, Some(t), level);
+                        self.tail_call(&mut out, &st, Some(t), level, w::UNKNOWN);
                     }
                     Some(t) => succ.push((t, st)),
                     None => {}
@@ -1080,7 +1191,7 @@ impl<'a> Analyzer<'a> {
                 FlowControl::IndirectBranch => match self.through(&ins) {
                     // A thunk: its function is the export's.
                     Some(Some(t)) if at == entry => succ.push((t, st)),
-                    Some(Some(t)) => self.tail_call(&mut out, &st, Some(t), level),
+                    Some(Some(t)) => self.tail_call(&mut out, &st, Some(t), level, w::UNKNOWN),
                     Some(None)
                         if self
                             .slot_of(&ins)
@@ -1092,11 +1203,29 @@ impl<'a> Analyzer<'a> {
                         out.xmm0 |= w::UNKNOWN;
                     }
                     // A switch's jump table, when it can be read.
+                    // `jmp rax` with a pointer read from a slot it can follow.
+                    None if let Some(t) = calls_fptr(&st, &ins)
+                        .and_then(|s| self.resolve(s))
+                        .flatten() =>
+                    {
+                        self.tail_call(&mut out, &st, Some(t), level, w::UNKNOWN);
+                    }
                     None => {
                         let targets = self.switch_targets(&st, &ins);
-                        // Somewhere it can't follow: it may return from there.
+                        // A function pointer (GLFW's platform table, GL's
+                        // entry points): a tail call to something unknown.
                         if targets.is_empty() {
                             out.complete = false;
+                        }
+                        // A thunk through an empty slot says nothing.
+                        if targets.is_empty() && at != entry {
+                            let r = if self.through_pointer(&ins) || calls_fptr(&st, &ins).is_some()
+                            {
+                                w::PTR
+                            } else {
+                                w::UNKNOWN
+                            };
+                            self.tail_call(&mut out, &st, None, level, r);
                         }
                         for t in targets {
                             succ.push((t, st.clone()));
@@ -1104,10 +1233,13 @@ impl<'a> Analyzer<'a> {
                     }
                 },
                 FlowControl::Call | FlowControl::IndirectCall => {
+                    let fptr = calls_fptr(&st, &ins);
                     let callee = if ins.flow_control() == FlowControl::Call {
                         self.target(&ins)
                     } else {
-                        self.through(&ins).flatten()
+                        self.through(&ins)
+                            .flatten()
+                            .or_else(|| fptr.and_then(|s| self.resolve(s)).flatten())
                     };
                     let s = callee.and_then(|c| self.summary(c, level + 1));
                     let exits = self
@@ -1116,6 +1248,7 @@ impl<'a> Analyzer<'a> {
                     if exits || s.is_some_and(|s| s.no_return) {
                         continue;
                     }
+                    let via_fptr = fptr.is_some();
                     let mut after = st;
                     match s {
                         Some(s) => {
@@ -1136,7 +1269,14 @@ impl<'a> Analyzer<'a> {
                             }
                         }
                         None => {
-                            (after.rax, after.xmm0) = (w::UNKNOWN, w::UNKNOWN);
+                            // Not an import, nor code it can find: a pointer.
+                            let r = if callee.is_none() && (self.through_pointer(&ins) || via_fptr)
+                            {
+                                w::PTR
+                            } else {
+                                w::UNKNOWN
+                            };
+                            (after.rax, after.xmm0) = (r, r);
                             after.last = w::INT64;
                             if !x64 {
                                 after.depth = None;
@@ -1274,16 +1414,24 @@ impl<'a> Analyzer<'a> {
         out
     }
 
-    /// A jump to `callee` (None: one not known) in place of a `ret`.
-    fn tail_call(&mut self, out: &mut Walk, st: &State, callee: Option<u32>, level: u8) {
+    /// A jump to `callee` (None: one not known) in place of a `ret`;
+    /// `unknown` is what it leaves when it can't be read.
+    fn tail_call(
+        &mut self,
+        out: &mut Walk,
+        st: &State,
+        callee: Option<u32>,
+        level: u8,
+        unknown: u16,
+    ) {
         let s = callee.and_then(|c| self.summary(c, level + 1));
         if s.is_some_and(|s| s.no_return) {
             return;
         }
         out.rets += 1;
         let Some(s) = s else {
-            out.rax |= w::UNKNOWN;
-            out.xmm0 |= w::UNKNOWN;
+            out.rax |= unknown;
+            out.xmm0 |= unknown;
             return;
         };
         for (b, k) in s.reads.iter().enumerate() {
@@ -1320,7 +1468,8 @@ impl<'a> Analyzer<'a> {
 /// entry: on one path at least, and on the others, if any, what a call to an
 /// import left (which may well be nothing).
 fn keeps(at_rets: u16) -> bool {
-    at_rets & w::ENTRY != 0 && at_rets & !(w::ENTRY | w::UNKNOWN) == 0
+    let at_rets = at_rets & !w::COMPARED;
+    at_rets & w::ENTRY != 0 && at_rets & !(w::ENTRY | w::UNKNOWN | w::PTR) == 0
 }
 
 /// From what wrote rax and xmm0 at each `ret`.
@@ -1328,13 +1477,17 @@ fn ret_of(walk: &Walk) -> Ret {
     if walk.rets == 0 {
         return Ret::Unknown;
     }
-    let ints = walk.rax & (w::INT32 | w::INT64 | w::CALL_INT32 | w::CALL_INT64);
+    // The hidden pointer handed back: a struct returned by value.
+    if walk.rax & w::ARG0 != 0 && walk.rax & (w::NOT | w::INT32) == 0 {
+        return Ret::Is(Kind::Int64);
+    }
+    let ints = walk.rax & (w::INT32 | w::INT64 | w::CALL_INT32 | w::CALL_INT64 | w::ARG0);
     let floats = walk.xmm0 & (w::FLOAT | w::DOUBLE);
     // A path that left rax as it found it can't be returning an integer.
     let int_ok = ints != 0 && walk.rax & w::NOT == 0;
     let float_ok = floats != 0 && walk.xmm0 & w::NOT == 0;
     let int = || {
-        Ret::Is(if ints & (w::INT64 | w::CALL_INT64) != 0 {
+        Ret::Is(if ints & (w::INT64 | w::CALL_INT64 | w::ARG0) != 0 {
             Kind::Int64
         } else {
             Kind::Int32
@@ -1348,14 +1501,26 @@ fn ret_of(walk: &Walk) -> Ret {
         })
     };
     match (int_ok, float_ok) {
-        (true, true) if walk.last_float > walk.last_int => float(),
+        (true, true) if walk.xmm0 & w::COMPARED == 0 && walk.last_float > walk.last_int => float(),
         (true, _) => int(),
         (false, true) => float(),
         _ if walk.rax & w::NOT != 0 && walk.xmm0 & w::NOT != 0 => Ret::Void,
         // A call's result looked at and left: likelier void.
         _ if walk.rax & w::USED != 0 && walk.rax & w::UNKNOWN == 0 => Ret::Void,
+        // Only calls through function pointers before the `ret`s.
+        _ if walk.rax & w::PTR != 0 && walk.rax & w::UNKNOWN == 0 => Ret::Void,
         _ => Ret::Unknown,
     }
+}
+
+/// The slot of the function pointer `call r`/`jmp r` goes through, when
+/// `r` holds one read from data.
+fn calls_fptr(st: &State, ins: &Instruction) -> Option<u32> {
+    if ins.op0_kind() != OpKind::Register {
+        return None;
+    }
+    let r = ins.op0_register().full_register();
+    st.fptrs.iter().find(|f| f.0 == r).map(|f| f.1)
 }
 
 /// Moves the stack pointer and frame registers as `ins` does.
@@ -1676,6 +1841,47 @@ mod tests {
     }
 
     #[test]
+    fn what_is_and_isnt_a_result() {
+        // mov rax, rcx; cvtsi2ss xmm0, r8d; ret: the hidden pointer to a
+        // returned struct, handed back, outweighs a float worked out last.
+        let code = &[0x48, 0x89, 0xc8, 0xf3, 0x41, 0x0f, 0x2a, 0xc0, 0xc3];
+        assert_eq!(one(64, code), "I IIi");
+        // cvtsi2ss xmm0, edx; movss [rcx], xmm0; ret: a float stored away.
+        let code = &[0xf3, 0x0f, 0x2a, 0xc2, 0xf3, 0x0f, 0x11, 0x01, 0xc3];
+        assert_eq!(one(64, code), "v Ii");
+        // xor eax, eax; movss xmm0, [rcx]; comiss xmm0, [rdx]; ret: a float
+        // only compared, so the int is the result.
+        let code = &[0x31, 0xc0, 0xf3, 0x0f, 0x10, 0x01, 0x0f, 0x2f, 0x02, 0xc3];
+        assert_eq!(one(64, code), "i II");
+        // mov rax, [rip+cookie]; xor rax, rsp; mov [rcx], edx; ret: the
+        // stack cookie isn't a result.
+        let mut code = vec![0x48, 0x8b, 0x05];
+        code.extend((0x8000i32 - 0x1007).to_le_bytes());
+        code.extend([0x48, 0x31, 0xe0, 0x89, 0x11, 0xc3]);
+        assert_eq!(one(64, Box::leak(code.into_boxed_slice())), "v Ii");
+    }
+
+    #[test]
+    fn calls_through_function_pointers() {
+        // mov [rcx], edx; jmp [rip+slot]: a tail call through a pointer the
+        // library keeps in data (GLFW's platform table, GL's entry points).
+        let mut jump = vec![0x89, 0x11, 0xff, 0x25];
+        jump.extend((0x8000i32 - 0x1008).to_le_bytes());
+        let jump: &'static [u8] = Box::leak(jump.into_boxed_slice());
+        assert_eq!(one(64, jump), "v Ii");
+        // The same through Control Flow Guard's pointer: any call at all.
+        let mut img = image(64, &[(0x1000, jump)], &[0; 16]);
+        img.cfg.insert(0x8000);
+        assert_eq!(short(&shape(&img, 0x1000).unwrap()), "I Ii");
+        // mov rax, [rip+slot]; test rax, rax; je +2; call rax; ret: a
+        // callback, called when it's set.
+        let mut code = vec![0x48, 0x8b, 0x05];
+        code.extend((0x8000i32 - 0x1007).to_le_bytes());
+        code.extend([0x48, 0x85, 0xc0, 0x74, 0x02, 0xff, 0xd0, 0xc3]);
+        assert_eq!(one(64, Box::leak(code.into_boxed_slice())), "v -");
+    }
+
+    #[test]
     fn variadic() {
         // As MSVC starts a printf-like function with one fixed argument:
         // mov [rsp+10h], rdx; mov [rsp+18h], r8; mov [rsp+20h], r9;
@@ -1772,6 +1978,9 @@ mod tests {
         n: usize,
         count: usize,
         whole: usize,
+        /// Functions that return something read as void: the costly miss,
+        /// as the Call sheet then hides the result.
+        lost: usize,
     }
 
     /// Reads `dlls` in `examples/<dir>` and scores them against its
@@ -1805,7 +2014,7 @@ mod tests {
             }
         }
         let truth = std::fs::read_to_string(dir.join("shapes.txt")).unwrap();
-        let (mut n, mut count, mut kinds, mut ret, mut whole) = (0, 0, 0, 0, 0);
+        let (mut n, mut count, mut kinds, mut ret, mut whole, mut lost) = (0, 0, 0, 0, 0, 0);
         let mut wrong = Vec::new();
         for line in truth.lines().filter(|l| !l.starts_with('#')) {
             let mut f = line.split_whitespace();
@@ -1839,6 +2048,7 @@ mod tests {
             kinds += usize::from(k);
             ret += usize::from(r);
             whole += usize::from(k && r);
+            lost += usize::from(want_ret != "v" && got_ret == "v");
             if !(k && r) {
                 wrong.push(format!(
                     "{name}: want {want_ret} {want_params}  got {got_ret} {got_params}"
@@ -1851,11 +2061,17 @@ mod tests {
         eprintln!("  parameter kinds right : {kinds} ({:.1}%)", pct(kinds));
         eprintln!("  return kind right     : {ret} ({:.1}%)", pct(ret));
         eprintln!("  whole shape right     : {whole} ({:.1}%)", pct(whole));
+        eprintln!("  results lost (void)   : {lost}");
         wrong.sort();
         for w in wrong.iter().take(40) {
             eprintln!("    {w}");
         }
-        Some(Score { n, count, whole })
+        Some(Score {
+            n,
+            count,
+            whole,
+            lost,
+        })
     }
 
     /// SDL2 2.28.5 (`examples/sdl2`), the library the rules were tuned on.
@@ -1865,9 +2081,10 @@ mod tests {
             return;
         };
         assert!(s.n > 800, "only {} scored", s.n);
-        // 795 and 705 when this was written.
+        // 806, 708 and 7 when this was written.
         assert!(s.count >= 780, "parameter counts: {}", s.count);
-        assert!(s.whole >= 680, "whole shapes: {}", s.whole);
+        assert!(s.whole >= 690, "whole shapes: {}", s.whole);
+        assert!(s.lost <= 9, "results read as void: {}", s.lost);
     }
 
     /// GLFW 3.4, which the rules weren't tuned on.
@@ -1877,9 +2094,10 @@ mod tests {
             return;
         };
         assert!(s.n > 100, "only {} scored", s.n);
-        // 111 and 79 when this was written.
+        // 111, 111 and 0 when this was written.
         assert!(s.count >= 105, "parameter counts: {}", s.count);
-        assert!(s.whole >= 75, "whole shapes: {}", s.whole);
+        assert!(s.whole >= 105, "whole shapes: {}", s.whole);
+        assert!(s.lost <= 2, "results read as void: {}", s.lost);
     }
 
     /// raylib 5.5, which the rules weren't tuned on.
@@ -1889,9 +2107,10 @@ mod tests {
             return;
         };
         assert!(s.n > 500, "only {} scored", s.n);
-        // 550 and 414 when this was written.
+        // 550, 450 and 3 when this was written.
         assert!(s.count >= 530, "parameter counts: {}", s.count);
-        assert!(s.whole >= 400, "whole shapes: {}", s.whole);
+        assert!(s.whole >= 435, "whole shapes: {}", s.whole);
+        assert!(s.lost <= 5, "results read as void: {}", s.lost);
     }
 
     /// CSFML 2.6.1, SFML's C binding, which the rules weren't tuned on.
@@ -1903,9 +2122,10 @@ mod tests {
             return;
         };
         assert!(s.n > 700, "only {} scored", s.n);
-        // 775 and 586 when this was written.
+        // 775, 597 and 40 when this was written.
         assert!(s.count >= 750, "parameter counts: {}", s.count);
-        assert!(s.whole >= 565, "whole shapes: {}", s.whole);
+        assert!(s.whole >= 580, "whole shapes: {}", s.whole);
+        assert!(s.lost <= 42, "results read as void: {}", s.lost);
     }
 
     /// Writes `shapes.txt` lines for the functions a header declares, as
@@ -1994,7 +2214,7 @@ mod tests {
                 start.elapsed().as_millis()
             );
         }
-        let (mut n, mut code, mut guess, mut read) = (0, 0, 0, 0);
+        let (mut n, mut code, mut guess, mut read, mut lost) = (0, 0, 0, 0, 0);
         for name in DLLS {
             let Ok(doc) = crate::pe::parse::load(&sys.join(name)) else {
                 eprintln!("{name}: not there");
@@ -2051,6 +2271,7 @@ mod tests {
                     .iter()
                     .map(|k| if k.is_float() { 'f' } else { 'i' })
                     .collect();
+                lost += usize::from(want_ret != 'v' && got_ret == 'v');
                 if got_ret == want_ret && got == want && s.variadic == sig.variadic {
                     dcode += 1;
                 } else {
@@ -2070,7 +2291,7 @@ mod tests {
         if n > 0 {
             let pct = |x: usize| 100.0 * x as f64 / n as f64;
             eprintln!(
-                "all: {n} known, {read} read; whole shape right: code {code} ({:.1}%), guess {guess} ({:.1}%)",
+                "all: {n} known, {read} read; whole shape right: code {code} ({:.1}%), guess {guess} ({:.1}%); results lost (void) {lost}",
                 pct(code),
                 pct(guess)
             );

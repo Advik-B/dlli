@@ -45,7 +45,11 @@ instead, and the 32-bit build goes the other way to `dlli-x64.exe` or
   load: it walks each export's branches, tail jumps and calls for a few
   hundred instructions, taking registers read before they're written as
   parameters (by slot, so integer or float) and what last wrote rax or
-  xmm0 at the `ret`s as the return. Exports that jump through a table the
+  xmm0 at the `ret`s as the return. A function whose every path ends in
+  a call through a function pointer kept in data (GLFW's platform table,
+  GL's entry points, a callback) reads as void; Control Flow Guard's
+  pointers (`PeDoc::cfg_slots`) and imports don't count, as Windows'
+  wrappers return what they call. Exports that jump through a table the
   DLL fills (SDL's dynamic API) are read through it, from a sweep of the
   code for the stores that fill it. Its tests score it against SDL2,
   GLFW, raylib and CSFML (`examples\<library>\shapes.txt`) and against

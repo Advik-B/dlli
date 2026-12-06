@@ -607,6 +607,34 @@ macro_rules! bitness {
                     })
                 });
                 let has_cfg = file.load_config().is_ok();
+                // Control Flow Guard's two pointers, in the block just past
+                // the load config's first fields (pelite reads it as
+                // IMAGE_GUARDCF), when the load config is that long.
+                let cfg_slots: Vec<u32> = file
+                    .data_directory()
+                    .get(10)
+                    .and_then(|d| {
+                        use pelite::$module::image::{IMAGE_GUARDCF, IMAGE_LOAD_CONFIG_DIRECTORY};
+                        let lc: &IMAGE_LOAD_CONFIG_DIRECTORY = file.derva(d.VirtualAddress).ok()?;
+                        let head = std::mem::size_of::<IMAGE_LOAD_CONFIG_DIRECTORY>();
+                        let need = head + 2 * std::mem::size_of_val(&lc.SecurityCookie);
+                        if (lc.Size as usize) < need {
+                            return None;
+                        }
+                        let at = d.VirtualAddress.checked_add(head as u32)?;
+                        let g: &IMAGE_GUARDCF = file.derva(at).ok()?;
+                        Some(
+                            [
+                                g.GuardCFCheckFunctionPointer,
+                                g.GuardCFDispatchFunctionPointer,
+                            ]
+                            .into_iter()
+                            .filter(|&va| va != 0)
+                            .map(|va| (va as u64).wrapping_sub(oh.ImageBase as u64) as u32)
+                            .collect(),
+                        )
+                    })
+                    .unwrap_or_default();
 
                 let kind = if fh.Characteristics & 0x2000 != 0 {
                     Kind::Dll
@@ -655,6 +683,7 @@ macro_rules! bitness {
                     signature: crate::pe::sign::Signature::Checking,
                     unwind: None,
                     hybrid: None,
+                    cfg_slots,
                     rich: file.rich_structure().ok().map(|r| Rich {
                         tools: r
                             .records()
