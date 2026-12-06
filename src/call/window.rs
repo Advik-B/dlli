@@ -14,6 +14,7 @@ use crate::config;
 use crate::pe::PeDoc;
 use crate::sigs;
 use crate::tui::grid::{CH, CW, Ink, Term};
+use crate::tui::icons;
 use crate::tui::menubar::{Item, Menu};
 use crate::tui::tabs::{self, tabs};
 use crate::tui::theme::pal;
@@ -23,6 +24,9 @@ use crate::win;
 /// Its title, as Windows knows it. It never changes, so [`win::adopt`]
 /// can find the window; what's being called shows in the drawn title bar.
 const TITLE: &str = "Call · dlli";
+
+/// The icons of Simple Mode, Declarations, Common and Advanced.
+const TAB_ICONS: [char; 4] = [icons::METHOD, icons::LANG_H, icons::LANG_H, icons::LANG_LUA];
 
 /// What the menus do.
 #[derive(Clone, Copy)]
@@ -140,15 +144,22 @@ pub fn show(
                 Item::new(label, Act::Tab(k))
                     .key(&format!("ctrl+{}", k + 1))
                     .checked(was == k)
+                    .icon(TAB_ICONS[k])
             };
             let menus = [
                 Menu {
                     label: "&File",
                     items: vec![
-                        Item::new("Save", Act::Save).key("ctrl+s"),
-                        Item::new("Show in dlli", Act::Reveal).enabled(v.export.is_some()),
+                        Item::new("Save", Act::Save)
+                            .key("ctrl+s")
+                            .icon(icons::DOWNLOAD),
+                        Item::new("Show in dlli", Act::Reveal)
+                            .enabled(v.export.is_some())
+                            .icon(icons::PACKAGE),
                         Item::Separator,
-                        Item::new("Close window", Act::Close).key("ctrl+w"),
+                        Item::new("Close window", Act::Close)
+                            .key("ctrl+w")
+                            .icon(icons::X),
                     ],
                 },
                 Menu {
@@ -172,19 +183,23 @@ pub fn show(
                     items: vec![
                         Item::new("Run", Act::Run)
                             .key(if script { "ctrl+enter" } else { "f5" })
-                            .enabled(can_run),
+                            .enabled(can_run)
+                            .icon(icons::PLAY),
                         Item::new("Stop", Act::Stop)
                             .key(if script { "ctrl+." } else { "esc" })
-                            .enabled(can_stop),
+                            .enabled(can_stop)
+                            .icon(icons::STOP),
                         Item::Separator,
-                        Item::new("Find export…", Act::Find).key("ctrl+p"),
+                        Item::new("Find export…", Act::Find)
+                            .key("ctrl+p")
+                            .icon(icons::SEARCH),
                     ],
                 },
                 Menu {
                     label: "&Help",
                     items: vec![
-                        Item::new("User guide", Act::Guide),
-                        Item::new("Keys", Act::Keys).key("?"),
+                        Item::new("User guide", Act::Guide).icon(icons::BOOK),
+                        Item::new("Keys", Act::Keys).key("?").icon(icons::KEYBOARD),
                     ],
                 },
             ];

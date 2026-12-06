@@ -12,6 +12,7 @@ use crate::pe::PeDoc;
 use crate::pe::deps::{Dep, DepCache, SearchPath};
 use crate::tui::dock::{self, BodyOut, Panel};
 use crate::tui::grid::{CH, CW, Ink, Term, truncate};
+use crate::tui::icons;
 use crate::tui::input::input;
 use crate::tui::list::{ListOpts, ListState, list};
 use crate::tui::menubar::{Item, Menu};
@@ -33,6 +34,7 @@ pub enum Cmd {
     ResetLayout,
     Theme(Theme),
     Ligatures,
+    MenuIcons,
     ReducedMotion,
     Demangle,
     HelpLine,
@@ -120,6 +122,7 @@ impl App {
         ctx.set_fonts(fonts::definitions(s.ligatures));
         theme::apply(ctx, s.theme);
         motion::set_reduced(ctx, s.reduced_motion);
+        icons::set_menu_icons(ctx, s.menu_icons);
         if let Some(h) = crate::win::hwnd(cc) {
             crate::win::install(h, ctx.clone());
         }
@@ -179,6 +182,7 @@ impl App {
             theme::apply(ctx, self.s.theme);
         }
         motion::set_reduced(ctx, self.s.reduced_motion);
+        icons::set_menu_icons(ctx, self.s.menu_icons);
     }
 
     /// Writes changed settings and picks up hand edits of `dlli.toml`.
@@ -431,6 +435,7 @@ impl App {
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| p.display().to_string());
                 Item::new(format!("{} {name}", i + 1), Cmd::OpenRecent(i))
+                    .icon(icons::for_file(&name).0)
             })
             .collect();
         if recent.is_empty() {
@@ -439,14 +444,23 @@ impl App {
             recent.push(Item::Separator);
             recent.push(Item::new("Clear recent…", Cmd::ClearRecent));
         }
-        let mut file = vec![Item::new("Open…", Cmd::Open).key("ctrl+o"), Item::Separator];
+        let mut file = vec![
+            Item::new("Open…", Cmd::Open)
+                .key("ctrl+o")
+                .icon(icons::FOLDER_OPEN),
+            Item::Separator,
+        ];
         file.extend(recent);
         file.extend([
             Item::Separator,
-            Item::new("Close", Cmd::Close).enabled(has_doc || self.loading.is_some()),
+            Item::new("Close", Cmd::Close)
+                .enabled(has_doc || self.loading.is_some())
+                .icon(icons::X),
             Item::Separator,
-            Item::new("Settings…", Cmd::Settings).key("ctrl+,"),
-            Item::new("Show settings file", Cmd::ShowConfig),
+            Item::new("Settings…", Cmd::Settings)
+                .key("ctrl+,")
+                .icon(icons::GEAR),
+            Item::new("Show settings file", Cmd::ShowConfig).icon(icons::CONFIG),
             Item::Separator,
             Item::new("Quit", Cmd::Quit).key("ctrl+q"),
         ]);
@@ -454,9 +468,13 @@ impl App {
         let mut view: Vec<Item<Cmd>> = PanelId::ALL
             .iter()
             .map(|&p| {
-                Item::new(p.title(), Cmd::Show(p))
+                let it = Item::new(p.title(), Cmd::Show(p))
                     .key(p.shortcut())
-                    .checked(self.s.layout.is_open(p))
+                    .checked(self.s.layout.is_open(p));
+                match p.icon() {
+                    Some(c) => it.icon(c),
+                    None => it,
+                }
             })
             .collect();
         // After Hex, where the Call panel was.
@@ -468,6 +486,7 @@ impl App {
             at,
             Item::new("Call window", Cmd::CallWindow)
                 .key("alt+8")
+                .icon(icons::TERMINAL)
                 .checked(self.call.open),
         );
         view.push(Item::Separator);
@@ -477,6 +496,7 @@ impl App {
         view.extend([
             Item::Separator,
             Item::new("Ligatures", Cmd::Ligatures).checked(self.s.ligatures),
+            Item::new("Menu icons", Cmd::MenuIcons).checked(self.s.menu_icons),
             Item::new("Demangle names", Cmd::Demangle)
                 .key("ctrl+d")
                 .checked(self.s.demangle),
@@ -506,11 +526,14 @@ impl App {
         let go = vec![
             Item::new("Search everything…", Cmd::Search)
                 .key("ctrl+shift+f")
-                .enabled(has_doc),
+                .enabled(has_doc)
+                .icon(icons::SEARCH),
             Item::new("Go to offset…", Cmd::Goto)
                 .key("ctrl+g")
-                .enabled(has_doc),
+                .enabled(has_doc)
+                .icon(icons::HASH),
             Item::new("Run function…", Cmd::RunExport)
+                .icon(icons::PLAY)
                 // r is the Exports panel's key, so it's shown only there.
                 .key(if self.focused == PanelId::Exports {
                     "r"
@@ -519,13 +542,19 @@ impl App {
                 })
                 .enabled(has_doc),
             Item::new("Next panel", Cmd::FocusNext).key("f6"),
-            Item::new("Commands…", Cmd::Palette).key("ctrl+k"),
+            Item::new("Commands…", Cmd::Palette)
+                .key("ctrl+k")
+                .icon(icons::COMMAND),
         ];
         let help = vec![
-            Item::new("User guide", Cmd::Guide).key("f1"),
-            Item::new("Keys", Cmd::ShowHelp).key("?"),
-            Item::new("Tour", Cmd::Tour),
-            Item::new("About dlli", Cmd::About),
+            Item::new("User guide", Cmd::Guide)
+                .key("f1")
+                .icon(icons::BOOK),
+            Item::new("Keys", Cmd::ShowHelp)
+                .key("?")
+                .icon(icons::KEYBOARD),
+            Item::new("Tour", Cmd::Tour).icon(icons::ROCKET),
+            Item::new("About dlli", Cmd::About).icon(icons::INFO),
         ];
         vec![
             Menu {
@@ -634,6 +663,10 @@ impl App {
             Cmd::Ligatures => {
                 self.s.ligatures = !self.s.ligatures;
                 ctx.set_fonts(fonts::definitions(self.s.ligatures));
+            }
+            Cmd::MenuIcons => {
+                self.s.menu_icons = !self.s.menu_icons;
+                icons::set_menu_icons(ctx, self.s.menu_icons);
             }
             Cmd::ReducedMotion => {
                 self.s.reduced_motion = !self.s.reduced_motion;
@@ -1057,10 +1090,10 @@ impl App {
     /// File › Settings: every setting in one list. Enter, space or a click changes
     /// the row; ←/→ step the theme. Changes apply and save straight away.
     fn settings_dialog(&mut self, ctx: &Context) {
-        const ROWS: usize = 16;
+        const ROWS: usize = 17;
         // Rows that step through values with ←/→ (and Enter).
-        const STEPPED: [usize; 3] = [0, 7, 8];
-        const EDITOR_ROW: usize = 9;
+        const STEPPED: [usize; 3] = [0, 8, 9];
+        const EDITOR_ROW: usize = 10;
         let Some(mut state) = self.settings.take() else {
             return;
         };
@@ -1104,7 +1137,7 @@ impl App {
             egui::Id::unique("settings"),
             "Settings",
             78,
-            23,
+            24,
             |ui, r| {
                 let p = pal(ui.ctx());
                 let list_r = Rect::from_min_size(r.min, Vec2::new(r.width(), ROWS as f32 * CH));
@@ -1145,36 +1178,41 @@ impl App {
                             "join -> == in names",
                         ),
                         2 => (
+                            "Menu icons",
+                            check(s.menu_icons).into(),
+                            "beside menu items",
+                        ),
+                        3 => (
                             "Demangle names",
                             check(s.demangle).into(),
                             "C++ names as declared",
                         ),
-                        3 => (
+                        4 => (
                             "Reduced motion",
                             check(s.reduced_motion).into(),
                             "no animation",
                         ),
-                        4 => (
+                        5 => (
                             "Help line",
                             check(s.help).into(),
                             "keys under the status bar",
                         ),
-                        5 => (
+                        6 => (
                             "Isolate live previews",
                             check(s.isolate_previews).into(),
                             "each in a process of its own",
                         ),
-                        6 => (
+                        7 => (
                             "Floats stay when minimised",
                             check(s.floats_stay).into(),
                             "they stay on screen",
                         ),
-                        7 => (
+                        8 => (
                             "Call time-out",
                             format!("‹ {} ›", seconds(s.call_timeout)),
                             "a called function is stopped",
                         ),
-                        8 => (
+                        9 => (
                             "Script time-out",
                             format!("‹ {} ›", seconds(s.script_timeout)),
                             "a running script is stopped",
@@ -1188,14 +1226,14 @@ impl App {
                             },
                             "enter to edit",
                         ),
-                        10 => ("Helpers", other_helper.clone(), other_about),
-                        11 => (
+                        11 => ("Helpers", other_helper.clone(), other_about),
+                        12 => (
                             "Windows metadata",
                             winmd_value.clone(),
                             winmd_about.as_str(),
                         ),
-                        12 => ("Windows docs", docs_value.clone(), docs_about.as_str()),
-                        13 => (
+                        13 => ("Windows docs", docs_value.clone(), docs_about.as_str()),
+                        14 => (
                             "Recent files",
                             format!("{} kept", s.recent.len()),
                             if armed_here {
@@ -1204,7 +1242,7 @@ impl App {
                                 "enter clears them"
                             },
                         ),
-                        14 => (
+                        15 => (
                             "Layout",
                             "reset".into(),
                             if armed_here {
@@ -1263,33 +1301,34 @@ impl App {
                 match row {
                     0 if step != 0 => run.push(Cmd::Theme(theme_step(s.theme, step))),
                     1 if changed => run.push(Cmd::Ligatures),
-                    2 if changed => run.push(Cmd::Demangle),
-                    3 if changed => run.push(Cmd::ReducedMotion),
-                    4 if changed => run.push(Cmd::HelpLine),
-                    5 if changed => run.push(Cmd::IsolatePreviews),
-                    6 if changed => run.push(Cmd::FloatsStay),
-                    7 if step != 0 => {
+                    2 if changed => run.push(Cmd::MenuIcons),
+                    3 if changed => run.push(Cmd::Demangle),
+                    4 if changed => run.push(Cmd::ReducedMotion),
+                    5 if changed => run.push(Cmd::HelpLine),
+                    6 if changed => run.push(Cmd::IsolatePreviews),
+                    7 if changed => run.push(Cmd::FloatsStay),
+                    8 if step != 0 => {
                         run.push(Cmd::CallTimeout(step_timeout(s.call_timeout, step)))
                     }
-                    8 if step != 0 => {
+                    9 if step != 0 => {
                         run.push(Cmd::ScriptTimeout(step_timeout(s.script_timeout, step)));
                     }
                     EDITOR_ROW if changed && editing.is_none() && !typing => {
                         editing = Some(s.editor.clone());
                     }
-                    11 if changed => {
+                    12 if changed => {
                         if let Some(v) = winmd_update.clone() {
                             crate::sigs::winmd::download(v);
                         }
                     }
-                    12 if changed => {
+                    13 if changed => {
                         if let Some(v) = docs_update.clone() {
                             crate::sigs::apidocs::download(v);
                         }
                     }
-                    13 | 14 if changed => {
+                    14 | 15 if changed => {
                         if armed == Some(row) {
-                            let c = if row == 13 {
+                            let c = if row == 14 {
                                 Cmd::ClearRecent
                             } else {
                                 Cmd::ResetLayout
@@ -1300,7 +1339,7 @@ impl App {
                             armed = Some(row);
                         }
                     }
-                    15 if changed => run.push(Cmd::ShowConfig),
+                    16 if changed => run.push(Cmd::ShowConfig),
                     _ => {}
                 }
 

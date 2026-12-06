@@ -5,6 +5,7 @@ use egui::{Area, Context, Id, Key, Modifiers, Order, Pos2, Rect, Sense, Stroke, 
 
 use super::frame::{self, Border, BoxStyle};
 use super::grid::{CH, CW, Ink, STROKE_LIGHT, Term, width};
+use super::icons;
 use super::motion::{self, Ease};
 use super::theme::pal;
 use super::tokens;
@@ -17,6 +18,8 @@ pub enum Item<A> {
         action: A,
         checked: Option<bool>,
         enabled: bool,
+        /// Shown in a column before the labels while menu icons are on.
+        icon: Option<char>,
     },
     Separator,
 }
@@ -29,7 +32,14 @@ impl<A> Item<A> {
             action,
             checked: None,
             enabled: true,
+            icon: None,
         }
+    }
+    pub fn icon(mut self, c: char) -> Self {
+        if let Item::Action { icon, .. } = &mut self {
+            *icon = Some(c);
+        }
+        self
     }
     pub fn key(mut self, s: &str) -> Self {
         if let Item::Action { shortcut, .. } = &mut self {
@@ -232,8 +242,17 @@ enum DropOut<A> {
     Stay,
 }
 
-/// A dropdown's outer size: frame, check mark, labels, gap, keys.
-fn drop_size<A>(items: &[Item<A>]) -> Vec2 {
+/// Columns the icons take before the labels: none unless menu icons are
+/// on and an item has one.
+fn icon_cols<A>(ctx: &Context, items: &[Item<A>]) -> usize {
+    let any = items
+        .iter()
+        .any(|it| matches!(it, Item::Action { icon: Some(_), .. }));
+    if any && icons::menu_icons(ctx) { 2 } else { 0 }
+}
+
+/// A dropdown's outer size: frame, check mark, icons, labels, gap, keys.
+fn drop_size<A>(ctx: &Context, items: &[Item<A>]) -> Vec2 {
     let label_w = items
         .iter()
         .map(|it| match it {
@@ -250,8 +269,8 @@ fn drop_size<A>(items: &[Item<A>]) -> Vec2 {
         })
         .max()
         .unwrap_or(0);
-    // frame | ✓␠ | label | gap | key | frame
-    let cols = 1 + 1 + 2 + label_w + 3 + key_w + 1 + 1;
+    // frame | ✓␠ | icon␠ | label | gap | key | frame
+    let cols = 1 + 1 + 2 + icon_cols(ctx, items) + label_w + 3 + key_w + 1 + 1;
     let rows = items.len() + 2;
     Vec2::new(cols as f32 * CW, rows as f32 * CH)
 }
@@ -266,7 +285,8 @@ fn dropdown<A: Clone>(
     let p = pal(ctx);
     // Taller than the room below it: show what fits and scroll, with ▲/▼
     // in the frame saying there's more.
-    let full = drop_size(items);
+    let full = drop_size(ctx, items);
+    let icon_w = icon_cols(ctx, items) as f32 * CW;
     let room = ((ctx.content_rect().max.y - anchor.y) / CH).floor() as usize;
     let shown = items.len().min(room.saturating_sub(2).max(3));
     let rect = Rect::from_min_size(anchor, Vec2::new(full.x, (shown + 2) as f32 * CH));
@@ -414,6 +434,7 @@ fn dropdown<A: Clone>(
                         action,
                         checked,
                         enabled,
+                        icon,
                     } => {
                         let resp = ui.interact(r, id.with(("item", i)), Sense::click());
                         if resp.hovered()
@@ -448,7 +469,27 @@ fn dropdown<A: Clone>(
                             p.success
                         };
                         term.text(Pos2::new(r.min.x + CW, y), mark, Ink::new(mark_c));
-                        term.text(Pos2::new(r.min.x + 3.0 * CW, y), label, Ink::new(fg));
+                        if icon_w > 0.0
+                            && let Some(c) = icon
+                        {
+                            let ic = if hot {
+                                p.selection_fg
+                            } else if !enabled {
+                                p.fg_faint
+                            } else {
+                                p.fg_muted
+                            };
+                            term.text(
+                                Pos2::new(r.min.x + 3.0 * CW, y),
+                                &c.to_string(),
+                                Ink::new(ic),
+                            );
+                        }
+                        term.text(
+                            Pos2::new(r.min.x + 3.0 * CW + icon_w, y),
+                            label,
+                            Ink::new(fg),
+                        );
                         let kc = if hot { p.selection_fg } else { p.fg_muted };
                         term.text_right(Pos2::new(r.max.x - CW, y), shortcut, Ink::new(kc));
                     }
@@ -488,7 +529,7 @@ pub fn context_menu<A: Clone + Send + Sync + 'static>(
     }
     let mut m: Popup<A> = ctx.data(|d| d.get_temp(key))?;
     // Keep it on screen: flip left or up from the pointer if it would spill.
-    let size = drop_size(&m.items);
+    let size = drop_size(ctx, &m.items);
     let screen = ctx.content_rect();
     let mut at = m.at;
     if at.x + size.x > screen.max.x {

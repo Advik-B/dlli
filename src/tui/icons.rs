@@ -1,97 +1,68 @@
-//! Nerd Font icons, named as `TUI.icons` names them. They come from TUI
-//! Symbols, which `fonts.rs` puts behind every face, so each is one cell.
-//! An icon goes beside a word, never in its place (`TUI/README.md`).
+//! Nerd Font icons, named as `TUI.icons` names them. Each carries its name
+//! in Nerd Fonts' cheat sheet (nerdfonts.com/cheat-sheet). The glyphs come
+//! from TUI Symbols, which `fonts.rs` puts behind every face, so each is
+//! one cell. An icon goes beside a word, never in its place (`TUI/README.md`).
+//!
+//! The `nerd_font` crate has these as enums, but its proc macro builds
+//! zlib-ng through CMake, which links the DLL C runtime and fails with our
+//! `crt-static`.
 
 use egui::{Color32, Context, Id};
 
 use super::tokens::Palette;
 
-pub const INFO: char = '\u{F449}';
-pub const HASH: char = '\u{F4DF}';
-pub const DATABASE: char = '\u{F472}';
-pub const PACKAGE: char = '\u{F487}';
-pub const LINK: char = '\u{F44C}';
-pub const MEDIA: char = '\u{F40F}';
-pub const TAG: char = '\u{F412}';
-pub const CODE: char = '\u{F44F}';
-pub const WORKFLOW: char = '\u{F52E}';
-pub const FILE: char = '\u{F4A5}';
-pub const FILE_CODE: char = '\u{F40D}';
-pub const FILE_BINARY: char = '\u{F471}';
-pub const IMAGE: char = '\u{E60D}';
-pub const CONFIG: char = '\u{E615}';
-pub const GEAR: char = '\u{F423}';
-pub const SEARCH: char = '\u{F422}';
-pub const CPU: char = '\u{F4BC}';
-pub const TERMINAL: char = '\u{F489}';
-pub const LOG: char = '\u{F4ED}';
-pub const PLAY: char = '\u{F500}';
-pub const STOP: char = '\u{F46E}';
-pub const COPY: char = '\u{F4BB}';
-pub const DOWNLOAD: char = '\u{F409}';
-pub const X: char = '\u{F467}';
-pub const ALERT: char = '\u{F421}';
-pub const FOLDER: char = '\u{E5FF}';
-pub const FOLDER_OPEN: char = '\u{E5FE}';
-pub const HISTORY: char = '\u{F464}';
-pub const BOOK: char = '\u{F405}';
-pub const KEYBOARD: char = '\u{F40B}';
-/// Codicons' window, for dialog templates.
-pub const WINDOW: char = '\u{EB7F}';
-/// Octicons' three bars, for menus.
-pub const THREE_BARS: char = '\u{F44E}';
-/// Codicons' method symbol, for an export.
-pub const METHOD: char = '\u{EA8C}';
-pub const LANG_C: char = '\u{E61E}';
-pub const LANG_H: char = '\u{E649}';
-pub const LANG_LUA: char = '\u{E620}';
-pub const LANG_MD: char = '\u{E609}';
-/// Powerline separators. JetBrains Mono has them, edge to edge in the cell.
-pub const PL_RIGHT: char = '\u{E0B0}';
-pub const PL_LEFT: char = '\u{E0B2}';
+macro_rules! icons {
+    ($($name:ident = $cp:literal $nf:literal;)*) => {
+        $(#[doc = concat!("`", $nf, "`")] pub const $name: char = $cp;)*
+        #[cfg(test)]
+        const ALL: &[char] = &[$($name),*];
+    };
+}
 
-#[cfg(test)]
-const ALL: &[char] = &[
-    INFO,
-    HASH,
-    DATABASE,
-    PACKAGE,
-    LINK,
-    MEDIA,
-    TAG,
-    CODE,
-    WORKFLOW,
-    FILE,
-    FILE_CODE,
-    FILE_BINARY,
-    IMAGE,
-    CONFIG,
-    GEAR,
-    SEARCH,
-    CPU,
-    TERMINAL,
-    LOG,
-    PLAY,
-    STOP,
-    COPY,
-    DOWNLOAD,
-    X,
-    ALERT,
-    FOLDER,
-    FOLDER_OPEN,
-    HISTORY,
-    BOOK,
-    KEYBOARD,
-    WINDOW,
-    THREE_BARS,
-    METHOD,
-    LANG_C,
-    LANG_H,
-    LANG_LUA,
-    LANG_MD,
-    PL_RIGHT,
-    PL_LEFT,
-];
+icons! {
+    INFO = '\u{F449}' "oct-info";
+    HASH = '\u{F4DF}' "oct-hash";
+    DATABASE = '\u{F472}' "oct-database";
+    PACKAGE = '\u{F487}' "oct-package";
+    LINK = '\u{F44C}' "oct-link";
+    MEDIA = '\u{F40F}' "oct-file_media";
+    TAG = '\u{F412}' "oct-tag";
+    CODE = '\u{F44F}' "oct-code";
+    WORKFLOW = '\u{F52E}' "oct-workflow";
+    FILE = '\u{F4A5}' "oct-file";
+    FILE_CODE = '\u{F40D}' "oct-file_code";
+    FILE_BINARY = '\u{F471}' "oct-file_binary";
+    IMAGE = '\u{E60D}' "seti-image";
+    CONFIG = '\u{E615}' "seti-config";
+    GEAR = '\u{F423}' "oct-gear";
+    SEARCH = '\u{F422}' "oct-search";
+    CPU = '\u{F4BC}' "oct-cpu";
+    TERMINAL = '\u{F489}' "oct-terminal";
+    LOG = '\u{F4ED}' "oct-log";
+    PLAY = '\u{F500}' "oct-play";
+    STOP = '\u{F46E}' "oct-stop";
+    COPY = '\u{F4BB}' "oct-copy";
+    DOWNLOAD = '\u{F409}' "oct-download";
+    X = '\u{F467}' "oct-x";
+    ALERT = '\u{F421}' "oct-alert";
+    FOLDER = '\u{E5FF}' "seti-folder";
+    FOLDER_OPEN = '\u{E5FE}' "custom-folder_open";
+    HISTORY = '\u{F464}' "oct-history";
+    BOOK = '\u{F405}' "oct-book";
+    KEYBOARD = '\u{EA65}' "cod-record_keys";
+    COMMAND = '\u{F4B5}' "oct-command_palette";
+    ROCKET = '\u{F427}' "oct-rocket";
+    WINDOW = '\u{EB7F}' "cod-window";
+    THREE_BARS = '\u{F44E}' "oct-three_bars";
+    METHOD = '\u{EA8C}' "cod-symbol_method";
+    LANG_C = '\u{E61E}' "custom-c";
+    LANG_H = '\u{E649}' "seti-c";
+    LANG_LUA = '\u{E620}' "seti-lua";
+    LANG_MD = '\u{E609}' "seti-markdown";
+    // JetBrains Mono has these, edge to edge in the cell.
+    PL_RIGHT = '\u{E0B0}' "pl-left_hard_divider";
+    PL_LEFT = '\u{E0B2}' "pl-right_hard_divider";
+}
 
 /// The tones an icon takes, as `Icon`'s `tone` names them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

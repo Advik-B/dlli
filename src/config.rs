@@ -23,6 +23,7 @@ const HEADER: &str = "\
 #
 # theme           \"dark\", \"light\" or \"phosphor\"
 # ligatures       join -> == != in names (hex, offsets and strings never do)
+# menu_icons      icons beside menu items
 # demangle        show C++ names as they were declared
 # reduced_motion  no animation
 # help            the key help line under the status bar
@@ -92,6 +93,7 @@ pub struct Window {
 pub struct Settings {
     pub theme: Theme,
     pub ligatures: bool,
+    pub menu_icons: bool,
     pub demangle: bool,
     pub reduced_motion: bool,
     pub help: bool,
@@ -123,6 +125,7 @@ impl Default for Settings {
         Self {
             theme: Theme::Dark,
             ligatures: true,
+            menu_icons: true,
             demangle: true,
             reduced_motion: false,
             help: true,
@@ -568,6 +571,7 @@ height = 600
         assert_eq!(s.theme, Theme::Light);
         assert_eq!(s.layout, default_layout());
         assert!(s.ligatures);
+        assert!(s.menu_icons);
     }
 
     #[test]

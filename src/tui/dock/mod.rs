@@ -584,7 +584,13 @@ pub fn dock<P: Panel>(
             let open = resp.clicked().then(|| {
                 let items = hidden
                     .iter()
-                    .map(|&i| super::menubar::Item::new(reg.panels[i].title(), reg.panels[i]))
+                    .map(|&i| {
+                        let it = super::menubar::Item::new(reg.panels[i].title(), reg.panels[i]);
+                        match reg.panels[i].icon() {
+                            Some(c) => it.icon(c),
+                            None => it,
+                        }
+                    })
                     .collect();
                 (Pos2::new(cr.min.x, cr.max.y), items)
             });
