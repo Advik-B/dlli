@@ -5,7 +5,8 @@
 //!
 //! The `nerd_font` crate has these as enums, but its proc macro builds
 //! zlib-ng through CMake, which links the DLL C runtime and fails with our
-//! `crt-static`.
+//! `crt-static`. A test checks the names against the `nerd_fonts` crate's
+//! table instead.
 
 use egui::{Color32, Context, Id};
 
@@ -16,6 +17,8 @@ macro_rules! icons {
         $(#[doc = concat!("`", $nf, "`")] pub const $name: char = $cp;)*
         #[cfg(test)]
         const ALL: &[char] = &[$($name),*];
+        #[cfg(test)]
+        const NAMED: &[(char, &str)] = &[$(($name, $nf)),*];
     };
 }
 
@@ -45,7 +48,7 @@ icons! {
     DOWNLOAD = '\u{F409}' "oct-download";
     X = '\u{F467}' "oct-x";
     ALERT = '\u{F421}' "oct-alert";
-    FOLDER = '\u{E5FF}' "seti-folder";
+    FOLDER = '\u{E5FF}' "custom-folder";
     FOLDER_OPEN = '\u{E5FE}' "custom-folder_open";
     HISTORY = '\u{F464}' "oct-history";
     BOOK = '\u{F405}' "oct-book";
@@ -167,6 +170,19 @@ mod tests {
                 assert_eq!(width(&c.to_string()), 1);
             }
         }
+    }
+
+    #[test]
+    fn names_match_nerd_fonts() {
+        let nf = nerd_fonts::NerdFonts {
+            nf: nerd_fonts::NerdFonts::load(),
+        };
+        let wrong: Vec<String> = NAMED
+            .iter()
+            .filter(|&&(c, name)| nf.get(name) != Some(c))
+            .map(|&(c, name)| format!("{name} isn't U+{:04X}", c as u32))
+            .collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[test]

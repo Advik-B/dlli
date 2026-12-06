@@ -149,7 +149,7 @@ ones dlli uses, as `TUI.icons` names them, and gives each one's Nerd Fonts name.
 `for_file` picks the icon for a file name. A test checks that every icon
 has a glyph. The `nerd_font` crate has the same table as enums, but its
 proc macro builds zlib-ng through CMake against the DLL C runtime, and
-that fails to link under our `crt-static`. Dock tabs, the trees' group rows,
+that fails to link under our `crt-static`, so a test checks the names against the `nerd_fonts` crate's table instead. Dock tabs, the trees' group rows,
 the status bar, the palette and the Call window's tabs show icons. Menus
 show them only while `menu_icons` is on, a flag kept in egui's data the
 way reduced motion is.
