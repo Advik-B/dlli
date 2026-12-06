@@ -27,6 +27,17 @@ pub trait Panel: Copy + Eq + std::hash::Hash + std::fmt::Debug + Send + Sync + '
     fn closable(self) -> bool {
         true
     }
+    /// A Nerd Font icon shown before the title.
+    fn icon(self) -> Option<char> {
+        None
+    }
+    /// The icon and the title, as tabs and frames show them.
+    fn label(self) -> String {
+        match self.icon() {
+            Some(i) => format!("{i} {}", self.title()),
+            None => self.title().to_owned(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -473,7 +484,7 @@ pub fn dock<P: Panel>(
         let tools_w = 6.0 * CW;
         let mut x = r.min.x + 2.0 * CW;
         let tabs_max = r.max.x - tools_w - CW;
-        let tab_w = |p: P| width(&format!(" {} ", p.title())) as f32 * CW;
+        let tab_w = |p: P| width(&format!(" {} ", p.label())) as f32 * CW;
         let mut shown: Vec<usize> = (0..reg.panels.len()).collect();
         let total: f32 = reg.panels.iter().map(|&p| tab_w(p)).sum();
         if total > tabs_max - x {
@@ -503,7 +514,7 @@ pub fn dock<P: Panel>(
             .collect();
         for &i in &shown {
             let panel = reg.panels[i];
-            let label = format!(" {} ", panel.title());
+            let label = format!(" {} ", panel.label());
             let w = (width(&label) as f32 * CW).min((tabs_max - x).max(0.0));
             if w < 3.0 * CW {
                 break;
@@ -745,7 +756,7 @@ pub fn dock<P: Panel>(
             term.text_center(tr, &hint, Ink::new(p.highlight).bold());
         }
         if is_tab {
-            let cols = width(panel.title()).max(width(&hint)) + 6;
+            let cols = width(&panel.label()).max(width(&hint)) + 6;
             let gr = Rect::from_min_size(
                 pos + Vec2::new(CW, CH / 2.0),
                 Vec2::new(cols as f32 * CW, 3.0 * CH),
@@ -761,7 +772,7 @@ pub fn dock<P: Panel>(
             );
             term.text(
                 gr.min + Vec2::new(2.0 * CW, CH),
-                panel.title(),
+                &panel.label(),
                 Ink::new(p.fg).bold(),
             );
             term.text_right(

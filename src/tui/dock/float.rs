@@ -397,7 +397,7 @@ fn window<P: Panel>(
 
     let arrow = if f.collapsed { "▸" } else { "▾" };
     let label = truncate(
-        &format!("{arrow} {}", f.panel.title()),
+        &format!("{arrow} {}", f.panel.label()),
         ((wr.width() / CW) as usize).saturating_sub(8),
     );
     let tink = if look.front {

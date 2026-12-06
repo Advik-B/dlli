@@ -107,6 +107,24 @@ impl Panel for PanelId {
     fn closable(self) -> bool {
         self != PanelId::Overview
     }
+    /// The same icons as the Structure tree's.
+    fn icon(self) -> Option<char> {
+        use crate::tui::icons::*;
+        Some(match self {
+            PanelId::Structure => WORKFLOW,
+            PanelId::Dependencies => FILE_BINARY,
+            PanelId::Overview => INFO,
+            PanelId::Headers => HASH,
+            PanelId::Sections => DATABASE,
+            PanelId::Exports => PACKAGE,
+            PanelId::Imports => LINK,
+            PanelId::Resources => MEDIA,
+            PanelId::Hex => CODE,
+            PanelId::Details => SEARCH,
+            PanelId::Strings => TAG,
+            PanelId::Log => LOG,
+        })
+    }
 }
 
 /// What is selected anywhere; the Details panel describes it.
