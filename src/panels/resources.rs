@@ -126,7 +126,8 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
     }
     let opts = ListOpts::new(ui, id)
         .focused(cx.focused && !preview_keys && !super::row_menu_open(ui, id))
-        .appear(cx.generation);
+        .appear(cx.generation)
+        .seek(cx.seek);
     let out = tree(ui, left, &trows, &mut v.list, opts);
     if let Some(i) = out.toggle
         && let Row::Kind(k) = &rows[i]

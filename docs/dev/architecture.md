@@ -184,6 +184,13 @@ dlli deliberately differs from `TUI/README.md` in these ways:
   turns them off.
 - **The title bar is custom but native.** `win.rs` answers `WM_NCHITTEST`,
   so Snap Layouts, edge snap, resizing and the DWM shadow keep working.
+- **Scroll bars are slim and animated.** The README's ScrollArea has a
+  bulky thumb on a light track. dlli's thumb is a slim pill on the frame
+  line, which swells and lights towards `highlight` while the pointer is
+  on it or it's held (`frame::scroll_bar`, `frame::paint_thumb`). A press
+  on the track jumps there, as in VS Code, where the README pages: in a
+  list of thousands of rows one click goes where you point. Dragging
+  follows the pointer row for row.
 - **Tooltips follow the pointer.** They are a floating box near the
   pointer, not a strip under the target. A click puts one away until the
   pointer leaves its target, as in VS Code.

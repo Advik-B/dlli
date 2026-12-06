@@ -170,6 +170,22 @@ pub fn tween<T: Lerp>(ctx: &Context, id: Id, target: T, dur: f32, ease: Ease) ->
     T::lerp(s.from, s.to, ease.apply(p))
 }
 
+/// Puts the tween at `id` straight at `value`, so the next `tween` towards
+/// it doesn't glide (a dragged scroll thumb follows the pointer).
+pub fn jump<T: Lerp>(ctx: &Context, id: Id, value: T) {
+    let start = now(ctx);
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            id,
+            Tween {
+                from: value,
+                to: value,
+                start,
+            },
+        )
+    });
+}
+
 /// Like `tween` but starting from `from` the first time it is seen,
 /// so something can glide in on first show.
 pub fn tween_from<T: Lerp>(ctx: &Context, id: Id, from: T, target: T, dur: f32, ease: Ease) -> T {

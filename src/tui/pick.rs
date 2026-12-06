@@ -231,13 +231,20 @@ pub fn pick(
                 }
             }
             if n > shown {
-                frame::scroll_thumb(
+                let bar = frame::scroll_thumb(
+                    ui,
                     &term,
+                    id.with("bar"),
                     rect,
-                    st.top as f32 / n as f32,
-                    shown as f32 / n as f32,
+                    (st.top as f32 / n as f32, shown as f32 / n as f32),
                     p.accent,
+                    p.highlight,
                 );
+                if let Some(s) = bar.seek {
+                    let top = s.row(n, shown);
+                    st.hot = st.hot.clamp(top, top + shown - 1);
+                    st.top = top;
+                }
             }
         });
 

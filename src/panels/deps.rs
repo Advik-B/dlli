@@ -128,7 +128,8 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
 
     let opts = ListOpts::new(ui, id)
         .focused(cx.focused)
-        .appear(cx.generation);
+        .appear(cx.generation)
+        .seek(cx.seek);
     let out = tree(ui, rect, &trows, &mut v.list, opts);
     if let Some(i) = out.toggle {
         let key = rows[i].0.clone();

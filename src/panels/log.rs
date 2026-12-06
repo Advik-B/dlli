@@ -23,7 +23,8 @@ pub fn ui(ui: &mut Ui, rect: Rect, cx: &mut Cx) -> BodyOut {
     let opts = ListOpts::new(ui, id)
         .focused(cx.focused)
         .no_stagger()
-        .bar(p.bg_raised, egui::Color32::TRANSPARENT);
+        .bar(p.bg_raised, egui::Color32::TRANSPARENT)
+        .seek(cx.seek);
     let log = cx.log;
     let out = list(ui, rect, n, state, opts, |t, r, st| {
         let line = &log[st.index];

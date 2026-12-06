@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::pe::PeDoc;
 use crate::pe::deps::{DepCache, Resolved};
 use crate::tui::dock::{BodyOut, Panel};
+use crate::tui::frame::Seek;
 use crate::tui::grid::{CH, CW, Ink, Term};
 use crate::tui::input::input;
 use crate::tui::list::ListState;
@@ -351,6 +352,8 @@ pub struct Cx<'a> {
     pub isolate_previews: bool,
     pub deps: Option<&'a DepCache>,
     pub log: &'a [LogLine],
+    /// The scroll bar on the panel's frame was used: where to scroll to.
+    pub seek: Option<Seek>,
 }
 
 impl Cx<'_> {

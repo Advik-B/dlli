@@ -11,6 +11,7 @@ use egui::{
 };
 
 use crate::editor::card::{self, Page};
+use crate::tui::frame;
 use crate::tui::grid::{CH, CW, Term};
 use crate::tui::icons;
 use crate::tui::select::Select;
@@ -200,10 +201,34 @@ pub fn show(ctx: &Context, g: &mut Guide) {
             (wheel, step)
         });
         g.top = (g.top - wheel / CH + step).clamp(0.0, most);
+        // The scroll bar down the right edge: press to jump, drag to scroll.
+        let n = lines.len().max(1) as f32;
+        let track = Rect::from_min_max(
+            Pos2::new(body.max.x - CW, body.min.y),
+            Pos2::new(body.max.x - CW + 3.0, body.max.y),
+        );
+        let hit = Rect::from_min_max(Pos2::new(body.max.x - 1.5 * CW, body.min.y), body.max);
+        let thumb = (g.top / n, rows as f32 / n);
+        let bar = frame::scroll_bar(
+            ui,
+            Id::unique("guide-bar"),
+            track,
+            hit,
+            thumb.0,
+            thumb.1,
+            CH,
+        );
+        if let Some(s) = bar.seek {
+            g.top = (s.to * n).round().clamp(0.0, most);
+        }
         let first = g.top.round() as usize;
 
         let x0 = body.min.x + (room.saturating_sub(cols) / 2 + 2) as f32 * CW;
-        let text_clip = Rect::from_min_max(Pos2::new(x0 - CW, body.min.y), body.max);
+        // Not over the scroll bar, so dragging it doesn't select text.
+        let text_clip = Rect::from_min_max(
+            Pos2::new(x0 - CW, body.min.y),
+            Pos2::new(hit.min.x, body.max.y),
+        );
         let term = Term::new(ui.painter().with_clip_rect(text_clip));
         let sel_id = Id::unique("guide-select");
         let mut sel = Select::begin(&ui.painter().with_clip_rect(text_clip), sel_id, text_clip);
@@ -215,7 +240,10 @@ pub fn show(ctx: &Context, g: &mut Guide) {
             }
             sel.row(
                 first + k,
-                Rect::from_min_max(Pos2::new(text_clip.min.x, y), Pos2::new(body.max.x, y + CH)),
+                Rect::from_min_max(
+                    Pos2::new(text_clip.min.x, y),
+                    Pos2::new(text_clip.max.x, y + CH),
+                ),
                 x0,
             );
         }
@@ -244,18 +272,9 @@ pub fn show(ctx: &Context, g: &mut Guide) {
         sel.finish::<()>(ui, lines.len(), line, |_| Vec::new());
         // A thumb down the right edge: how much shows, and where.
         if most > 0.0 {
-            let track = Rect::from_min_max(
-                Pos2::new(body.max.x - CW, body.min.y),
-                Pos2::new(body.max.x - CW + 3.0, body.max.y),
-            );
-            let h = (track.height() * rows as f32 / lines.len() as f32).max(CH);
-            let y = track.min.y + (track.height() - h) * g.top / most;
             ui.painter().rect_filled(track, 1.5, p.bg_control);
-            ui.painter().rect_filled(
-                Rect::from_min_size(Pos2::new(track.min.x, y), Vec2::new(track.width(), h)),
-                1.5,
-                p.fg_faint,
-            );
+            let t = frame::thumb_rect(track, g.top / n, thumb.1, CH);
+            frame::paint_thumb(ui.painter(), t, bar, p.fg_faint, p.highlight);
         }
         if let Some(to) = follow
             && !g.go(&to)

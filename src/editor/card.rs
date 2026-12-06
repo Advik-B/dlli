@@ -15,6 +15,7 @@ use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use textwrap::core::Fragment;
 
 use super::highlight::{self, Lang};
+use crate::tui::frame;
 use crate::tui::grid::{CH, CW, Ink, RADIUS_ROUND, STROKE_LIGHT, Term, truncate, width};
 use crate::tui::select::Select;
 use crate::tui::theme::pal;
@@ -534,6 +535,24 @@ struct Drawn {
     rows: usize,
     /// Where the lines are (not the scroll bar).
     text_clip: Rect,
+    scroll: Option<Scroll>,
+}
+
+/// A card's scroll bar, when it has one.
+struct Scroll {
+    /// Where its scroll state is kept.
+    sid: Id,
+    track: Rect,
+    /// The thumb: the first line shown and how many, as fractions.
+    start: f32,
+    len: f32,
+}
+
+impl Scroll {
+    fn paint(&self, painter: &egui::Painter, bar: frame::ScrollBar, p: &Palette) {
+        let t = frame::thumb_rect(self.track, self.start, self.len, CH);
+        frame::paint_thumb(painter, t, bar, p.fg_faint, p.highlight);
+    }
 }
 
 const PAD: f32 = 4.0;
@@ -610,27 +629,28 @@ fn draw(ctx: &Context, id: &str, at: Pos2, flip_y: f32, lines: &[Line], screen: 
             x = body.text(Pos2::new(x, y), s, *ink);
         }
     }
-    if scrolls {
-        // A thumb in the last column: how much shows, and where.
+    // The track in the last column; the thumb goes on once the pointer is seen.
+    let scroll = scrolls.then(|| {
         let track = Rect::from_min_max(
             Pos2::new(rect.max.x - CW, rect.min.y + PAD),
             Pos2::new(rect.max.x - CW + 3.0, text_clip.max.y),
         );
-        let h = track.height() * rows as f32 / lines.len() as f32;
-        let y = track.min.y + (track.height() - h) * first as f32 / (lines.len() - rows) as f32;
         term.painter.rect_filled(track, 1.5, p.bg_control);
-        term.painter.rect_filled(
-            Rect::from_min_size(Pos2::new(track.min.x, y), Vec2::new(track.width(), h)),
-            1.5,
-            p.fg_faint,
-        );
-    }
+        let n = lines.len() as f32;
+        Scroll {
+            sid,
+            track,
+            start: first as f32 / n,
+            len: rows as f32 / n,
+        }
+    });
     Drawn {
         rect,
         layer,
         first,
         rows,
         text_clip,
+        scroll,
     }
 }
 
@@ -639,7 +659,15 @@ fn draw(ctx: &Context, id: &str, at: Pos2, flip_y: f32, lines: &[Line], screen: 
 /// than 60 % of the screen shows what fits and scrolls under the wheel.
 /// Returns where it went.
 pub fn paint(ctx: &Context, id: &str, at: Pos2, flip_y: f32, lines: &[Line], screen: Rect) -> Rect {
-    draw(ctx, id, at, flip_y, lines, screen).rect
+    let d = draw(ctx, id, at, flip_y, lines, screen);
+    if let Some(s) = &d.scroll {
+        s.paint(
+            &ctx.layer_painter(d.layer),
+            frame::ScrollBar::default(),
+            &pal(ctx),
+        );
+    }
+    d.rect
 }
 
 /// What a card that takes the pointer did this frame.
@@ -672,6 +700,28 @@ pub fn show(ctx: &Context, id: &str, at: Pos2, flip_y: f32, lines: &[Line], scre
         Id::unique(("editor-card-hit", id)),
         Sense::click_and_drag(),
     );
+    // Its scroll bar, over that: press to jump, drag to scroll.
+    if let Some(s) = &d.scroll {
+        let hit = Rect::from_min_max(
+            Pos2::new(d.rect.max.x - 1.5 * CW, s.track.min.y),
+            Pos2::new(d.rect.max.x, s.track.max.y),
+        );
+        let bar = frame::scroll_bar(
+            &ui,
+            Id::unique(("editor-card-bar", id)),
+            s.track,
+            hit,
+            s.start,
+            s.len,
+            CH,
+        );
+        if let Some(k) = bar.seek {
+            let most = lines.len().saturating_sub(d.rows) as f32;
+            let top = (k.to * lines.len() as f32).round().clamp(0.0, most);
+            ctx.data_mut(|dd| dd.insert_temp(s.sid, (lines.len(), top)));
+        }
+        s.paint(&ctx.layer_painter(d.layer), bar, &p);
+    }
     let (ptr, pressed, press, clicked, now) = ctx.input(|i| {
         (
             i.pointer.hover_pos(),

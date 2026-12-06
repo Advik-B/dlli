@@ -4,6 +4,7 @@
 
 use egui::{Color32, Id, Key, Modifiers, Pos2, Rect, Sense, Ui, Vec2};
 
+use super::frame::Seek;
 use super::grid::{CH, Term, fit_rows};
 use super::motion::{self, Ease};
 use super::theme::pal;
@@ -56,6 +57,8 @@ pub struct ListOpts {
     /// Selection bar when focused, and when not.
     pub bar: Color32,
     pub bar_unfocused: Color32,
+    /// Where the scroll bar on the frame sent the view.
+    pub seek: Option<Seek>,
 }
 
 impl ListOpts {
@@ -70,6 +73,7 @@ impl ListOpts {
             // bg-raised is the hover fill: a selection without focus
             // must still read as different from a row under the pointer.
             bar_unfocused: p.bg_control,
+            seek: None,
         }
     }
     pub fn focused(mut self, f: bool) -> Self {
@@ -82,6 +86,10 @@ impl ListOpts {
     }
     pub fn no_stagger(mut self) -> Self {
         self.stagger = false;
+        self
+    }
+    pub fn seek(mut self, seek: Option<Seek>) -> Self {
+        self.seek = seek;
         self
     }
     pub fn bar(mut self, focused: Color32, unfocused: Color32) -> Self {
@@ -174,6 +182,12 @@ pub fn list(
         state.top = 0;
     }
     state.selected = state.selected.min(n.saturating_sub(1));
+    if let Some(s) = opts.seek {
+        state.top = s.row(n, visible);
+        if s.snap {
+            motion::jump(&ctx, opts.id.with("top"), state.top as f32);
+        }
+    }
     state.top = state.top.min(n.saturating_sub(visible));
 
     let resp = ui.interact(rect, opts.id, Sense::click());

@@ -14,7 +14,9 @@ use egui::{
     ViewportBuilder, ViewportCommand, ViewportId,
 };
 
-use super::{BodyOut, DockOut, DragKind, DragState, Floating, Geo, Layout, Panel, Side, Target};
+use super::{
+    Body, DockOut, DragKind, DragState, Floating, Geo, Layout, Panel, Side, Target, draw_body,
+};
 use crate::tui::frame::{self, Border, BoxStyle};
 use crate::tui::grid::{CH, CW, Ink, RADIUS_OVERLAY, STROKE_HEAVY, Term, snap, truncate};
 use crate::tui::motion::{self, Ease};
@@ -120,7 +122,7 @@ pub(super) fn floats<P: Panel>(
     focused: Option<P>,
     ptr: Pointer,
     stay: bool,
-    body: &mut dyn FnMut(&mut Ui, P, Rect, bool) -> BodyOut,
+    body: &mut Body<'_, P>,
     out: &mut DockOut<P>,
 ) -> Reqs<P> {
     let content = ctx.content_rect();
@@ -350,7 +352,7 @@ fn window<P: Panel>(
     f: &Floating<P>,
     fi: usize,
     look: Look,
-    body: &mut dyn FnMut(&mut Ui, P, Rect, bool) -> BodyOut,
+    body: &mut Body<'_, P>,
 ) -> WinOut {
     let ctx = ui.ctx().clone();
     let p = pal(&ctx);
@@ -441,16 +443,8 @@ fn window<P: Panel>(
     let inner = frame::inner(wr);
     let mut child = ui.new_child(UiBuilder::new().max_rect(inner).id_salt(("floatbody", fi)));
     child.set_clip_rect(inner);
-    let bo = body(&mut child, f.panel, inner, look.focused);
-    if let Some((s, l)) = bo.thumb {
-        frame::scroll_thumb(
-            &term,
-            wr,
-            s,
-            l,
-            if look.front { p.accent } else { p.fg_muted },
-        );
-    }
+    let color = if look.front { p.accent } else { p.fg_muted };
+    draw_body(&mut child, &term, f.panel, wr, look.focused, color, body);
 
     // The resize grip: a heavy stroke over the bottom-right arc.
     let grip = Rect::from_min_size(wr.max - Vec2::new(2.0 * CW, CH), Vec2::new(2.0 * CW, CH));

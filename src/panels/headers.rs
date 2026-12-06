@@ -57,7 +57,8 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
     let widths = layout(&COLS, fit_cols(rect.width()));
     let opts = ListOpts::new(ui, id)
         .focused(cx.focused && !super::row_menu_open(ui, id))
-        .appear(cx.generation);
+        .appear(cx.generation)
+        .seek(cx.seek);
     let state = &mut cx.views.headers;
     let out = list(ui, rect, rows.len(), state, opts, |t, r, st| {
         let fg = if st.lit { p.selection_fg } else { p.fg };

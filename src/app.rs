@@ -1840,7 +1840,8 @@ impl eframe::App for App {
             &mut self.s.layout,
             (!modal).then_some(self.focused),
             self.s.floats_stay,
-            &mut |ui, panel, rect, focused| {
+            &mut |ui, panel, rect, bin| {
+                let focused = bin.focused;
                 bodies.push((panel, rect));
                 if Some(panel) == center_tab && doc.is_none() && !loading {
                     let (title, help) = if failed {
@@ -1869,6 +1870,7 @@ impl eframe::App for App {
                     tab: tab && focused,
                     deps,
                     log,
+                    seek: bin.seek,
                 };
                 drawn.push((panel, (rect.height() / CH) as usize));
                 panels::ui(ui, panel, rect, &mut cx)

@@ -445,6 +445,12 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
             }
         });
     }
+    if let Some(s) = cx.seek {
+        cx.views.overview_top = s.row(content_rows, visible);
+        if s.snap {
+            motion::jump(&ctx, id.with("top"), cx.views.overview_top as f32);
+        }
+    }
     cx.views.overview_top = cx.views.overview_top.min(max_top);
     let len = (visible as f32 / content_rows.max(1) as f32).min(1.0);
     BodyOut {

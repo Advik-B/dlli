@@ -133,7 +133,8 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
     );
     let opts = ListOpts::new(ui, id)
         .focused(cx.focused && !super::row_menu_open(ui, id))
-        .appear(cx.generation);
+        .appear(cx.generation)
+        .seek(cx.seek);
     let out = tree(ui, body, &tree_rows, &mut v.list, opts);
 
     if let Some(i) = out.toggle

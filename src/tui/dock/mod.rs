@@ -11,7 +11,9 @@
 //!   Ctrl+Tab cycles tabs. A floating panel moves with Alt+Shift+arrows,
 //!   resizes with Ctrl+Alt+arrows and folds with Alt+Shift+C.
 
-use egui::{CursorIcon, Id, Key, Modifiers, Order, Pos2, Rect, Sense, Stroke, Ui, UiBuilder, Vec2};
+use egui::{
+    Color32, CursorIcon, Id, Key, Modifiers, Order, Pos2, Rect, Sense, Stroke, Ui, UiBuilder, Vec2,
+};
 use serde::{Deserialize, Serialize};
 
 use super::frame::{self, Border, BoxStyle};
@@ -357,7 +359,59 @@ pub struct BodyOut {
     pub thumb: Option<(f32, f32)>,
 }
 
-/// Lays out and draws the dock. `body(ui, panel, rect, focused)` draws one panel.
+/// What the dock tells a panel body as it draws it.
+#[derive(Default, Clone, Copy)]
+pub struct BodyIn {
+    pub focused: bool,
+    /// The scroll bar on its frame was pressed or dragged last frame.
+    pub seek: Option<frame::Seek>,
+}
+
+/// A panel body: `body(ui, panel, rect, input)` draws one panel.
+pub type Body<'a, P> = dyn FnMut(&mut Ui, P, Rect, BodyIn) -> BodyOut + 'a;
+
+/// Where a panel's scroll bar leaves its seek for the next frame.
+fn seek_id<P: Panel>(panel: P) -> Id {
+    Id::unique("dock-seek").with(panel)
+}
+
+/// Draws a panel's body in `ui`, inside `frame_r`'s box, handing it the
+/// seek its scroll bar left last frame, then the scroll bar on the box's
+/// right line. Returns whether the bar was pressed.
+pub(super) fn draw_body<P: Panel>(
+    ui: &mut Ui,
+    term: &Term,
+    panel: P,
+    frame_r: Rect,
+    focused: bool,
+    color: Color32,
+    body: &mut Body<'_, P>,
+) -> bool {
+    let ctx = ui.ctx().clone();
+    let sid = seek_id(panel);
+    let seek = ctx.data_mut(|d| d.remove_temp::<frame::Seek>(sid));
+    let bo = body(ui, panel, frame::inner(frame_r), BodyIn { focused, seek });
+    let Some(thumb) = bo.thumb else {
+        return false;
+    };
+    // The body was clipped to its inside; the bar is on the frame line.
+    ui.set_clip_rect(frame_r);
+    let bar = frame::scroll_thumb(
+        ui,
+        term,
+        sid.with("bar"),
+        frame_r,
+        thumb,
+        color,
+        pal(&ctx).highlight,
+    );
+    if let Some(s) = bar.seek {
+        ctx.data_mut(|d| d.insert_temp(sid, s));
+    }
+    bar.pressed
+}
+
+/// Lays out and draws the dock. `body` draws one panel.
 pub fn dock<P: Panel>(
     ui: &mut Ui,
     rect: Rect,
@@ -365,7 +419,7 @@ pub fn dock<P: Panel>(
     focused: Option<P>,
     // Floating panels stay on screen when dlli's window is minimised.
     floats_stay: bool,
-    body: &mut dyn FnMut(&mut Ui, P, Rect, bool) -> BodyOut,
+    body: &mut Body<'_, P>,
 ) -> DockOut<P> {
     let ctx = ui.ctx().clone();
     let p = pal(&ctx);
@@ -676,15 +730,18 @@ pub fn dock<P: Panel>(
                 if reveal < 1.0 {
                     c2.multiply_opacity(reveal);
                 }
-                let bo = body(&mut c2, panel, inner, focused == Some(panel));
-                if let Some((s, l)) = bo.thumb {
-                    frame::scroll_thumb(
-                        &term,
-                        *r,
-                        s,
-                        l,
-                        if has_focus { p.accent } else { p.fg_muted },
-                    );
+                let color = if has_focus { p.accent } else { p.fg_muted };
+                let pressed = draw_body(
+                    &mut c2,
+                    &term,
+                    panel,
+                    *r,
+                    focused == Some(panel),
+                    color,
+                    body,
+                );
+                if pressed {
+                    out.focus = Some(panel);
                 }
             }
             None => {

@@ -167,7 +167,8 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
     let opts = ListOpts::new(ui, id)
         .focused(focused)
         .no_stagger()
-        .bar(p.bg_raised, p.bg_raised);
+        .bar(p.bg_raised, p.bg_raised)
+        .seek(cx.seek);
     let cursor = |ink: Ink| {
         ink.with_color(if focused { p.selection_fg } else { p.fg })
             .bg(if focused {

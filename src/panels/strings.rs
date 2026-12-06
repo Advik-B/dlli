@@ -61,7 +61,8 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
     let rows = &v.rows;
     let opts = ListOpts::new(ui, id)
         .focused(cx.focused && !super::row_menu_open(ui, id))
-        .appear(cx.generation);
+        .appear(cx.generation)
+        .seek(cx.seek);
     let cell = |r: usize, c: usize| {
         let s = &doc.strings[rows[r]];
         match c {

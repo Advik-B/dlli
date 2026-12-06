@@ -27,7 +27,8 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
     let id = cx.id(PanelId::Sections);
     let opts = ListOpts::new(ui, id)
         .focused(cx.focused && !super::row_menu_open(ui, id))
-        .appear(cx.generation);
+        .appear(cx.generation)
+        .seek(cx.seek);
     let state = &mut cx.views.sections;
     let cell = |r: usize, c: usize| {
         let s = &doc.sections[r];

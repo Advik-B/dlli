@@ -236,18 +236,211 @@ pub fn subtitle(term: &Term, rect: Rect, text: &str, ink: Ink, bg: Color32) {
     term.text(Pos2::new(x + CW, y), text, ink);
 }
 
-/// A heavy thumb on the right frame line. `start` and `len` are fractions of the content.
-pub fn scroll_thumb(term: &Term, rect: Rect, start: f32, len: f32, color: Color32) {
-    if len >= 1.0 {
-        return;
+/// Where a scroll bar asks its view to go.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Seek {
+    /// The first row shown, as a fraction of the content (as a thumb's `start`).
+    pub to: f32,
+    /// The thumb is being dragged: the view follows at once instead of gliding.
+    pub snap: bool,
+}
+
+impl Seek {
+    /// The first row to show of `n`, with `visible` showing.
+    pub fn row(self, n: usize, visible: usize) -> usize {
+        ((self.to * n as f32).round().max(0.0) as usize).min(n.saturating_sub(visible))
     }
-    let l = lines(rect);
-    let track = Rect::from_min_max(
-        Pos2::new(l.max.x, rect.min.y + CH),
-        Pos2::new(l.max.x, rect.max.y - CH),
+}
+
+/// The thumb on `track` (only its y span counts) for content shown from
+/// `start` for `len`, both fractions, at least `min_h` tall.
+pub fn thumb_rect(track: Rect, start: f32, len: f32, min_h: f32) -> Rect {
+    let h = (track.height() * len).max(min_h).min(track.height());
+    let k = if len < 1.0 {
+        (start / (1.0 - len)).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let y = track.min.y + (track.height() - h) * k;
+    Rect::from_min_max(Pos2::new(track.min.x, y), Pos2::new(track.max.x, y + h))
+}
+
+/// The `start` that puts the thumb's top at `top`: the inverse of [`thumb_rect`].
+fn start_at(track: Rect, len: f32, min_h: f32, top: f32) -> f32 {
+    let h = (track.height() * len).max(min_h).min(track.height());
+    let travel = track.height() - h;
+    if travel <= 0.0 || len >= 1.0 {
+        return 0.0;
+    }
+    ((top - track.min.y) / travel).clamp(0.0, 1.0) * (1.0 - len)
+}
+
+/// What a scroll bar did with the pointer this frame.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ScrollBar {
+    pub seek: Option<Seek>,
+    /// Pressed this frame: the panel it belongs to takes focus.
+    pub pressed: bool,
+    /// 0 at rest, 1 under the pointer or dragged, animated between.
+    pub hot: f32,
+    /// 0, or towards 1 while dragged: the thumb goes `highlight`.
+    pub held: f32,
+}
+
+/// The pointer on a scroll bar. `hit` takes it; the thumb runs along
+/// `track`. A press on the thumb grabs it where it was pressed; a press on
+/// the track jumps the view there (gliding) with the thumb centred under the
+/// pointer, and dragging from either follows the pointer.
+pub fn scroll_bar(
+    ui: &egui::Ui,
+    id: egui::Id,
+    track: Rect,
+    hit: Rect,
+    start: f32,
+    len: f32,
+    min_h: f32,
+) -> ScrollBar {
+    let ctx = ui.ctx();
+    let mut out = ScrollBar::default();
+    let live = len < 1.0 && track.height() > 0.0;
+    let grab_id = id.with("grab");
+    let resp = live.then(|| ui.interact(hit, id, egui::Sense::click_and_drag()));
+    let down = resp.as_ref().is_some_and(|r| r.is_pointer_button_down_on());
+    let pos = resp.as_ref().and_then(|r| r.interact_pointer_pos());
+    if let (true, Some(pos)) = (down, pos) {
+        let thumb = thumb_rect(track, start, len, min_h);
+        let grab: Option<f32> = ctx.data(|d| d.get_temp(grab_id));
+        let first = grab.is_none();
+        let off = grab.unwrap_or_else(|| {
+            if (thumb.min.y..=thumb.max.y).contains(&pos.y) {
+                pos.y - thumb.min.y
+            } else {
+                thumb.height() / 2.0
+            }
+        });
+        if first {
+            ctx.data_mut(|d| d.insert_temp(grab_id, off));
+            out.pressed = true;
+        }
+        let moved = ctx.input(|i| i.pointer.delta().y != 0.0);
+        if first || moved {
+            let to = start_at(track, len, min_h, pos.y - off);
+            // A press on the thumb itself goes nowhere until it moves.
+            if !first || (to - start).abs() > 1e-4 {
+                out.seek = Some(Seek { to, snap: !first });
+                ctx.request_repaint();
+            }
+        }
+    } else {
+        ctx.data_mut(|d| d.remove::<f32>(grab_id));
+    }
+    let hover = resp.as_ref().is_some_and(|r| r.hovered()) || down;
+    let dur = super::tokens::DURATION_FAST;
+    let ease = super::motion::Ease::Glide;
+    out.hot = super::motion::tween(ctx, id.with("hot"), f32::from(u8::from(hover)), dur, ease);
+    out.held = super::motion::tween(ctx, id.with("held"), f32::from(u8::from(down)), dur, ease);
+    out
+}
+
+/// Paints `thumb` (from [`thumb_rect`]) as a slim rounded pill centred on
+/// its track: as wide as a heavy line at rest, swelling under the pointer
+/// and lighting up towards `highlight` while held.
+pub fn paint_thumb(
+    painter: &egui::Painter,
+    thumb: Rect,
+    bar: ScrollBar,
+    color: Color32,
+    highlight: Color32,
+) {
+    let w = STROKE_HEAVY + (THUMB_HOT_W - STROKE_HEAVY) * bar.hot;
+    let cx = thumb.center().x;
+    let r = Rect::from_min_max(
+        Pos2::new(cx - w / 2.0, thumb.min.y),
+        Pos2::new(cx + w / 2.0, thumb.max.y),
     );
-    let h = (track.height() * len).max(CH);
-    let y = track.min.y + (track.height() - h) * (start / (1.0 - len)).clamp(0.0, 1.0);
-    term.painter
-        .vline(l.max.x, y..=y + h, Stroke::new(STROKE_HEAVY, color));
+    let c = super::theme::mix(color, highlight, (bar.hot * 0.35).max(bar.held));
+    painter.rect_filled(r, CornerRadius::same((w / 2.0).round() as u8), c);
+}
+
+/// How wide a thumb grows under the pointer.
+const THUMB_HOT_W: f32 = 6.0;
+
+/// The track of the scroll bar on a box's right line.
+pub fn scroll_track(rect: Rect) -> Rect {
+    let x = lines(rect).max.x;
+    Rect::from_min_max(Pos2::new(x, rect.min.y + CH), Pos2::new(x, rect.max.y - CH))
+}
+
+/// The scroll bar on a box's right line: takes the pointer on that column
+/// and draws the thumb. `thumb` is `(start, len)`, fractions of the content.
+pub fn scroll_thumb(
+    ui: &egui::Ui,
+    term: &Term,
+    id: egui::Id,
+    rect: Rect,
+    (start, len): (f32, f32),
+    color: Color32,
+    highlight: Color32,
+) -> ScrollBar {
+    let track = scroll_track(rect);
+    let hit = Rect::from_min_max(
+        Pos2::new(track.min.x - CW / 2.0, track.min.y),
+        Pos2::new(track.min.x + CW / 2.0, track.max.y),
+    );
+    let bar = scroll_bar(ui, id, track, hit, start, len, CH);
+    if len < 1.0 {
+        let t = thumb_rect(track, start, len, CH);
+        paint_thumb(&term.painter, t, bar, color, highlight);
+    }
+    bar
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track() -> Rect {
+        Rect::from_min_max(Pos2::new(0.0, 100.0), Pos2::new(0.0, 500.0))
+    }
+
+    #[test]
+    fn thumb_and_seek_invert() {
+        let (len, min_h) = (0.25, CH);
+        for start in [0.0, 0.1, 0.4, 0.75] {
+            let t = thumb_rect(track(), start, len, min_h);
+            assert!((start_at(track(), len, min_h, t.min.y) - start).abs() < 1e-5);
+        }
+        // Dragged past either end, it stops there.
+        assert_eq!(start_at(track(), len, min_h, 0.0), 0.0);
+        assert!((start_at(track(), len, min_h, 1e4) - (1.0 - len)).abs() < 1e-6);
+        // A tiny thumb keeps its least height and still reaches both ends.
+        let t = thumb_rect(track(), 1.0 - 0.001, 0.001, min_h);
+        assert_eq!(t.height(), min_h);
+        assert!((t.max.y - track().max.y).abs() < 1e-3);
+    }
+
+    #[test]
+    fn seek_rows() {
+        let s = Seek {
+            to: 0.5,
+            snap: true,
+        };
+        assert_eq!(s.row(100, 10), 50);
+        assert_eq!(
+            Seek {
+                to: 0.99,
+                snap: true
+            }
+            .row(100, 10),
+            90
+        );
+        assert_eq!(
+            Seek {
+                to: 0.5,
+                snap: true
+            }
+            .row(5, 10),
+            0
+        );
+    }
 }

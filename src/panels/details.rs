@@ -448,6 +448,9 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
         cx.views.details_top =
             (cx.views.details_top as i64 + step).clamp(0, max_top as i64) as usize;
     }
+    if let Some(s) = cx.seek {
+        cx.views.details_top = s.row(lines, visible);
+    }
     cx.views.details_top = cx.views.details_top.min(max_top);
     BodyOut {
         thumb: Some((
