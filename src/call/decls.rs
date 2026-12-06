@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use egui::{CursorIcon, Id, Pos2, Rect, Sense, Ui, Vec2};
 
-use super::{CallView, Hints};
+use super::{CallView, Hints, lens};
 use crate::editor::c::CService;
 use crate::editor::view::Editor;
 use crate::panels::thousands;
@@ -110,6 +110,17 @@ pub(super) fn editor<'a>(v: &'a mut CallView, doc: &PeDoc) -> Option<&'a mut Edi
     v.decl_editors.get_mut(&path)
 }
 
+/// The lenses for the file shown: none over common.h. True while they're
+/// being worked out.
+fn update_lenses(ed: &mut Editor, lenses: &mut lens::Lenses, doc: &PeDoc, runs: &[String]) -> bool {
+    if sigs::decls_dir().is_some_and(|d| ed.path() == d.join("common.h")) {
+        ed.set_lenses(Vec::new());
+        return false;
+    }
+    let runs: Vec<&str> = runs.iter().map(String::as_str).collect();
+    lenses.update(ed, doc, &runs)
+}
+
 pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>) -> Hints {
     let ctx = ui.ctx().clone();
     let p = pal(&ctx);
@@ -184,7 +195,14 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
         }
     };
     let editor_cmd = v.editor_cmd.clone();
+    let runs: Vec<String> = v
+        .history
+        .get(&doc.path)
+        .map(|h| h.iter().map(|r| r.export.clone()).collect())
+        .unwrap_or_default();
+    let mut lenses = std::mem::take(&mut v.lenses);
     let Some(ed) = editor(v, doc) else {
+        v.lenses = lenses;
         term.text(
             Pos2::new(x, y),
             "can't find dlli.exe's folder",
@@ -192,6 +210,9 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
         );
         return Vec::new();
     };
+    if update_lenses(ed, &mut lenses, doc, &runs) {
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+    }
     let mut reload = false;
     let mut keep = false;
     if ed.disk_changed {
@@ -327,6 +348,43 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
     if add {
         v.add_undeclared(doc);
     }
+    if let Some((line, k)) = out.lens {
+        match lenses.act(line, k) {
+            Some(lens::Act::Call(i)) => {
+                v.save_all();
+                v.pick_export(i);
+                v.tab = 0;
+            }
+            Some(lens::Act::Doc(line)) => {
+                let name = lenses.at_line(line).map(|f| f.name.clone());
+                let sig = name.and_then(|n| {
+                    let (_, s) = v.sources.as_ref()?;
+                    s.db.funcs.get(&n).cloned()
+                });
+                if let Some(ed) = editor(v, doc) {
+                    let indent: String = ed
+                        .text()
+                        .lines()
+                        .nth(line)
+                        .unwrap_or_default()
+                        .chars()
+                        .take_while(|c| c.is_whitespace())
+                        .collect();
+                    let (text, at) = match &sig {
+                        Some(s) => lens::skeleton(s, &indent),
+                        None => (
+                            format!("{indent}/**\n{indent} * \n{indent} */\n"),
+                            indent.chars().count() + 7,
+                        ),
+                    };
+                    ed.insert_above(line, &text, at);
+                    ed.focus(&ctx);
+                }
+            }
+            None => {}
+        }
+    }
+    v.lenses = lenses;
     if let Some(e) = problem {
         term.text(
             Pos2::new(x0, rect.max.y - CH),

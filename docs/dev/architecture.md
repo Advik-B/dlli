@@ -65,14 +65,19 @@ instead, and the 32-bit build goes the other way to `dlli-x64.exe` or
 - **`call/`: the Call window.** It is a separate OS window (an egui
   viewport) with Form, Declarations and Script tabs. It drives `runner` and
   `session`, and keeps presets and history in `calls\<file>.toml`
-  (`store.rs`).
+  (`store.rs`). Over each prototype in the Declarations tab is a lens:
+  `▷ Call` to open it in the Form, its runs, and `+ doc` to start a doc
+  comment (`call/lens.rs`, which finds the prototypes on a thread).
 - **`editor/` and `lsp/`: the editor.** The editor is dlli's own text
   widget on ropey 2, not egui's TextEdit. Its language services are
   emmylua_ls for Lua, run through `dlli --lua-ls`, and an in-house service
   on `ctype` for C (`editor/c.rs`). Both are compiled into dlli, so nothing
   needs installing. A header dlli writes can run to thousands of lines, so
   the editor lays out only the lines on screen (`editor/layout.rs`), and a
-  big file is highlighted and parsed for the C service on threads.
+  big file is highlighted and parsed for the C service on threads. Until
+  new colours come, the old ones are shifted over each edit
+  (`layout::shift`). The owner can set code lenses (`Lens`): rows of
+  links above a line, which the layout counts as rows of their own.
 - **`panels/`: one view of the `PeDoc` each.** The views are overview,
   headers, sections, imports, exports, resources and so on. `preview/`
   draws dialog wireframes, menus and string tables. `dlgrender.rs` makes

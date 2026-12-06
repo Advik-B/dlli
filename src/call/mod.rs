@@ -27,6 +27,7 @@ use crate::tui::widgets::Level;
 pub mod args;
 mod decls;
 mod form;
+mod lens;
 mod prefill;
 pub(crate) mod runs;
 mod script;
@@ -98,6 +99,8 @@ pub struct CallView {
     job: Option<prefill::Job>,
     /// The declarations being read on another thread, for this generation.
     loading: Option<(u64, std::sync::mpsc::Receiver<Sources>)>,
+    /// Code lenses over the prototypes in the Declarations tab.
+    lenses: lens::Lenses,
 }
 
 enum Pick {
