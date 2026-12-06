@@ -146,7 +146,7 @@ pub fn show(ctx: &Context, g: &mut Guide) {
             tabs_r,
             Id::unique("guide-tabs"),
             &labels,
-            &vec![(icons::LANG_MD, p.fg); labels.len()],
+            &vec![(icons::BOOK, p.info); labels.len()],
             &[],
             &mut active,
         );
