@@ -24,6 +24,7 @@ const HEADER: &str = "\
 # theme           \"dark\", \"light\" or \"phosphor\"
 # ligatures       join -> == != in names (hex, offsets and strings never do)
 # menu_icons      icons beside menu items
+# powerline       powerline arrows between the status bar's segments
 # demangle        show C++ names as they were declared
 # reduced_motion  no animation
 # help            the key help line under the status bar
@@ -94,6 +95,7 @@ pub struct Settings {
     pub theme: Theme,
     pub ligatures: bool,
     pub menu_icons: bool,
+    pub powerline: bool,
     pub demangle: bool,
     pub reduced_motion: bool,
     pub help: bool,
@@ -126,6 +128,7 @@ impl Default for Settings {
             theme: Theme::Dark,
             ligatures: true,
             menu_icons: true,
+            powerline: true,
             demangle: true,
             reduced_motion: false,
             help: true,

@@ -3,6 +3,7 @@
 use egui::{Id, Key, Modifiers, Pos2, Rect, Sense, Ui, Vec2};
 
 use super::grid::{CH, CW, Ink, Term, truncate, width};
+use super::icons;
 use super::motion::{self, Ease};
 use super::theme::pal;
 use super::tokens;
@@ -14,18 +15,43 @@ pub enum Seg {
     Accent,
 }
 
+/// A filled segment on the right of the status bar: an icon, if any, and its text.
+pub struct Item {
+    pub icon: Option<char>,
+    pub text: String,
+    pub seg: Seg,
+}
+
+impl Item {
+    pub fn new(icon: Option<char>, text: impl Into<String>, seg: Seg) -> Self {
+        Self {
+            icon,
+            text: text.into(),
+            seg,
+        }
+    }
+    fn label(&self) -> String {
+        match self.icon {
+            Some(i) => format!(" {i} {} ", self.text),
+            None => format!(" {} ", self.text),
+        }
+    }
+}
+
 /// `mode` in a `highlight` segment, `text` on `bg-bar`, up to three filled segments on the right.
 /// `reserve` columns are left free before the segments. Returns where the segments start.
+/// With [`icons::powerline`] on, powerline arrows join the segments.
 pub fn statusbar(
     ui: &mut Ui,
     rect: Rect,
     mode: &str,
     text: &str,
-    items: &[(String, Seg)],
+    items: &[Item],
     reserve: usize,
 ) -> f32 {
     let ctx = ui.ctx().clone();
     let p = pal(&ctx);
+    let pl = icons::powerline(&ctx);
     let term = Term::new(ui.painter().clone());
     term.fill(rect, p.bg_bar);
 
@@ -43,27 +69,62 @@ pub fn statusbar(
     let mut tp = term.clone();
     tp.painter.multiply_opacity(t.clamp(0.0, 1.0));
     tp.text(mr.min, &label, Ink::new(p.on_highlight).bold());
+    // Powerline: the mode's arrow points into the bar.
+    let text_x = if pl {
+        tp.text(
+            Pos2::new(mr.max.x, rect.min.y),
+            &icons::PL_RIGHT.to_string(),
+            Ink::new(p.highlight).plain(),
+        );
+        mr.max.x + CW
+    } else {
+        mr.max.x
+    };
 
     // Segments from the right; the first ones give way when the bar is
-    // short, so put what matters least first.
+    // short, so put what matters least first. Powerline puts an arrow
+    // before each: a full one between colours, a thin one within a colour.
+    let colors = |seg: &Seg| match seg {
+        Seg::Selection => (p.selection_bg, p.selection_fg),
+        Seg::Badge => (p.badge_bg, p.badge_fg),
+        Seg::Accent => (p.accent, p.on_highlight),
+    };
+    let sep = if pl { 1 } else { 0 };
+    let mut shown = Vec::new();
     let mut right = rect.max.x;
-    for (label, seg) in items.iter().rev() {
-        let (bg, fg) = match seg {
-            Seg::Selection => (p.selection_bg, p.selection_fg),
-            Seg::Badge => (p.badge_bg, p.badge_fg),
-            Seg::Accent => (p.accent, p.on_highlight),
-        };
-        let s = format!(" {label} ");
-        let w = width(&s) as f32 * CW;
-        if right - w < mr.max.x + (20 + reserve) as f32 * CW {
+    for it in items.iter().rev() {
+        let w = (width(&it.label()) + sep) as f32 * CW;
+        if right - w < text_x + (20 + reserve) as f32 * CW {
             break;
         }
         right -= w;
-        term.text(Pos2::new(right, rect.min.y), &s, Ink::new(fg).bg(bg));
+        shown.push((right, it));
     }
-    let room = ((right - mr.max.x) / CW) as usize;
+    for (k, &(x, it)) in shown.iter().enumerate() {
+        let (bg, fg) = colors(&it.seg);
+        let x = x + sep as f32 * CW;
+        let s = it.label();
+        term.text(Pos2::new(x, rect.min.y), &s, Ink::new(fg).bg(bg));
+        if pl {
+            // What lies to the left: the next segment shown, or the bar.
+            let left = shown.get(k + 1).map(|(_, l)| colors(&l.seg).0);
+            let cell = Rect::from_min_size(Pos2::new(x - CW, rect.min.y), Vec2::new(CW, CH));
+            if left == Some(bg) {
+                term.fill(cell, bg);
+                term.text(
+                    cell.min,
+                    &icons::PL_LEFT_THIN.to_string(),
+                    Ink::new(fg).plain(),
+                );
+            } else {
+                term.fill(cell, left.unwrap_or(p.bg_bar));
+                term.text(cell.min, &icons::PL_LEFT.to_string(), Ink::new(bg).plain());
+            }
+        }
+    }
+    let room = ((right - text_x) / CW) as usize;
     term.text(
-        Pos2::new(mr.max.x + CW, rect.min.y),
+        Pos2::new(text_x + CW, rect.min.y),
         &truncate(text, room.saturating_sub(2 + reserve)),
         Ink::new(p.fg_bar),
     );

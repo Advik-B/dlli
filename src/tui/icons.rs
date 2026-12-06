@@ -62,6 +62,7 @@ icons! {
     // JetBrains Mono has these, edge to edge in the cell.
     PL_RIGHT = '\u{E0B0}' "pl-left_hard_divider";
     PL_LEFT = '\u{E0B2}' "pl-right_hard_divider";
+    PL_LEFT_THIN = '\u{E0B3}' "pl-right_soft_divider";
 }
 
 /// The tones an icon takes, as `Icon`'s `tone` names them.
