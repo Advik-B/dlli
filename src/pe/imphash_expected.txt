@@ -1,0 +1,12 @@
+# imphash of system files, worked out from `dumpbin /imports` by pefile's
+# rules: path, size in bytes, hash. A file whose size differs (Windows
+# updated it) is skipped. explorer.exe, mswsock.dll and wsock32.dll import
+# from oleaut32 / ws2_32 by ordinal.
+C:\Windows\System32\kernel32.dll	862008	85cf1376bf71617f087e5f39a6f05b44
+C:\Windows\explorer.exe	3421120	f5bfc4ee08664d9ed4890d811ddf71c8
+C:\Windows\System32\notepad.exe	360448	0e6bccf88f4251909d1746dba78cba57
+C:\Windows\System32\shell32.dll	8306096	590135544bbfe7412ccd39f45f4afd7f
+C:\Windows\System32\mswsock.dll	461864	575c943acfd3b1922966528149b0f978
+C:\Windows\System32\wsock32.dll	40960	1eee9874b961db9adf8fdc44142368ec
+C:\Windows\System32\wininet.dll	2750024	2b038c1b45398b8d910aef3a2ebf3235
+C:\Windows\SysWOW64\kernel32.dll	707720	e584309cf3299805a7f8754b169b72bc
