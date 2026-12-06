@@ -25,8 +25,9 @@ use crate::win;
 /// can find the window; what's being called shows in the drawn title bar.
 const TITLE: &str = "Call · dlli";
 
-/// The icons of Simple Mode, Declarations, Common and Advanced.
-const TAB_ICONS: [char; 4] = [icons::METHOD, icons::LANG_H, icons::LANG_H, icons::LANG_LUA];
+/// The icons of Simple Mode (the gutter's run mark), Declarations,
+/// Common and Advanced.
+const TAB_ICONS: [char; 4] = ['▷', icons::LANG_H, icons::LANG_H, icons::LANG_LUA];
 
 /// What the menus do.
 #[derive(Clone, Copy)]
@@ -302,7 +303,7 @@ pub fn show(
         };
         let dot = |d: bool| if d { " ●" } else { "" };
         let labels = [
-            "▷ Simple Mode".to_owned(),
+            "Simple Mode".to_owned(),
             format!(
                 "Declarations{}",
                 dot(doc.is_some_and(|d| dirty(sigs::decl_path(d))))
@@ -355,6 +356,14 @@ pub fn show(
             tabs_r,
             Id::unique("call-tabs"),
             &labels,
+            &TAB_ICONS.map(|c| {
+                let tone = if c == '▷' {
+                    p.accent
+                } else {
+                    icons::Tone::Info.color(&p)
+                };
+                (c, tone)
+            }),
             &tips,
             &mut active,
         );

@@ -4,7 +4,7 @@
 //! while the last one's grows back (`duration-base`, `ease-glide`), and the
 //! labels cross-fade between `fg-muted` and `fg`.
 
-use egui::{Id, Pos2, Rect, Sense, Shape, Stroke, Ui};
+use egui::{Color32, Id, Pos2, Rect, Sense, Shape, Stroke, Ui};
 
 use super::grid::{CH, CW, Ink, RADIUS_ROUND, STROKE_LIGHT, Term, width};
 use super::motion::{self, Ease};
@@ -13,14 +13,15 @@ use super::tokens::DURATION_BASE;
 
 pub const ROWS: f32 = 3.0;
 
-/// Where tab `k` of `labels` sits in a row starting at `x`.
-fn spans(x: f32, labels: &[&str]) -> Vec<(f32, f32)> {
+/// Where tab `k` of `labels` sits in a row starting at `x`. An icon takes
+/// two more columns.
+fn spans(x: f32, labels: &[&str], icon: usize) -> Vec<(f32, f32)> {
     let mut at = x + 2.0 * CW;
     labels
         .iter()
         .map(|l| {
             // A column of padding each side, inside the frame.
-            let w = (width(l) + 4) as f32 * CW;
+            let w = (width(l) + 4 + icon) as f32 * CW;
             let s = (at, at + w);
             at += w;
             s
@@ -29,13 +30,15 @@ fn spans(x: f32, labels: &[&str]) -> Vec<(f32, f32)> {
 }
 
 /// Draws the row in the top three rows of `rect`; a click picks a tab.
-/// `tips` (empty for none) says more of each, under the pointer. Returns
-/// true when `active` changed.
+/// `icons` (empty for none) go before the labels, in their colour while
+/// the tab is open. `tips` (empty for none) says more of each, under the
+/// pointer. Returns true when `active` changed.
 pub fn tabs(
     ui: &mut Ui,
     rect: Rect,
     id: Id,
     labels: &[&str],
+    icons: &[(char, Color32)],
     tips: &[&str],
     active: &mut usize,
 ) -> bool {
@@ -48,7 +51,8 @@ pub fn tabs(
     let line = Stroke::new(STROKE_LIGHT, p.border);
     let mut changed = false;
     let mut gaps = Vec::new();
-    for (k, (x0, x1)) in spans(rect.min.x, labels).into_iter().enumerate() {
+    let icon_cols = if icons.is_empty() { 0 } else { 2 };
+    for (k, (x0, x1)) in spans(rect.min.x, labels, icon_cols).into_iter().enumerate() {
         let tab = Rect::from_min_max(Pos2::new(x0, rect.min.y), Pos2::new(x1, base));
         let resp = ui.interact(tab, id.with(k), Sense::click());
         if let Some(t) = tips.get(k).filter(|t| !t.is_empty()) {
@@ -81,8 +85,16 @@ pub fn tabs(
         term.painter.add(Shape::line(pts, line));
         let hover = if resp.hovered() && !on { 0.35 } else { 0.0 };
         let fg = mix(p.fg_muted, p.fg, open.max(hover));
+        let text_x = x0 + 2.0 * CW;
+        if let Some(&(icon, color)) = icons.get(k) {
+            term.text(
+                Pos2::new(text_x, rect.min.y + CH),
+                &icon.to_string(),
+                Ink::new(mix(p.fg_muted, color, open.max(hover))),
+            );
+        }
         term.text(
-            Pos2::new(x0 + 2.0 * CW, rect.min.y + CH),
+            Pos2::new(text_x + icon_cols as f32 * CW, rect.min.y + CH),
             labels[k],
             Ink::new(fg),
         );

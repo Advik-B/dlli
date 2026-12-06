@@ -12,6 +12,7 @@ use egui::{
 
 use crate::editor::card::{self, Page};
 use crate::tui::grid::{CH, CW, Term};
+use crate::tui::icons;
 use crate::tui::select::Select;
 use crate::tui::tabs::{self, tabs};
 use crate::tui::theme::pal;
@@ -145,6 +146,7 @@ pub fn show(ctx: &Context, g: &mut Guide) {
             tabs_r,
             Id::unique("guide-tabs"),
             &labels,
+            &vec![(icons::LANG_MD, p.fg); labels.len()],
             &[],
             &mut active,
         );
