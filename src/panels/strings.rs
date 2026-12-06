@@ -2,6 +2,7 @@
 
 use egui::{Rect, Ui};
 
+use super::sheet::Sheet;
 use super::{Cx, Nav, PanelId, RowAct, Sel, filter_row, thousands};
 use crate::pe::{Encoding, PeDoc};
 use crate::tui::dock::BodyOut;
@@ -61,7 +62,7 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
     let opts = ListOpts::new(ui, id)
         .focused(cx.focused && !super::row_menu_open(ui, id))
         .appear(cx.generation);
-    let out = table(ui, body, &COLS, rows.len(), &mut v.list, opts, |r, c| {
+    let cell = |r: usize, c: usize| {
         let s = &doc.strings[rows[r]];
         match c {
             0 => (
@@ -83,14 +84,15 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
             ),
             _ => (s.text.clone(), Some(Ink::new(p.success).plain())),
         }
-    });
+    };
+    let out = table(ui, body, &COLS, rows.len(), &mut v.list, opts, &cell);
     if (refiltered || revealed || out.changed || out.clicked.is_some()) && !rows.is_empty() {
         *cx.sel = Sel::Str(rows[v.list.selected]);
     }
     if let Some(i) = out.activated {
         cx.nav.push(Nav::Hex(doc.strings[rows[i]].offset));
     }
-    super::row_menu(
+    let act = super::row_menu(
         ui,
         id.with("menu"),
         out.secondary,
@@ -106,7 +108,13 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
             ]
         },
         cx.nav,
+        Some(rows.len()),
     );
+    super::table_act(ui, act, doc, "strings", cx.nav, |only| {
+        Sheet::new(&COLS, only.map_or(0..rows.len(), |i| i..i + 1), |r, c| {
+            cell(r, c).0
+        })
+    });
     if rows.is_empty() && !filtering && doc.scanning.is_none() {
         super::no_rows(ui, body, &v.filter, "strings");
     }

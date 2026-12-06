@@ -3,10 +3,12 @@
 //! Windows calls.
 
 mod dialog;
+mod file;
 mod menu;
 mod strings;
 
 pub use dialog::*;
+pub use file::file;
 pub use menu::*;
 pub use strings::*;
 

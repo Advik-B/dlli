@@ -25,6 +25,7 @@ pub mod overview;
 pub mod preview;
 pub mod resources;
 pub mod sections;
+pub mod sheet;
 pub mod strings;
 pub mod structure;
 
@@ -134,6 +135,11 @@ pub enum Nav {
     Reveal(Sel),
     /// Call this export (an index into the exports) in the Call window.
     Call(usize),
+    /// Ask where to save these bytes (a suggested file name), and save them.
+    Save {
+        name: String,
+        bytes: Vec<u8>,
+    },
 }
 
 /// A list with a filter field on top.
@@ -483,6 +489,17 @@ pub enum RowAct {
     Copy(String),
     Hex(usize),
     Nav(Nav),
+    Table(TableAct),
+}
+
+/// What a table's menu can do with the table, for the panel to carry out
+/// (it knows the cells): see `table_act`.
+#[derive(Clone, Copy, Debug)]
+pub enum TableAct {
+    /// Copy this row, its cells split by tabs.
+    Row(usize),
+    Markdown,
+    Csv,
 }
 
 /// Whether a panel's row menu is open, so its list leaves the keys alone.
@@ -490,22 +507,43 @@ pub fn row_menu_open(ui: &Ui, id: Id) -> bool {
     crate::tui::menubar::context_menu_open::<RowAct>(ui.ctx(), id.with("menu"))
 }
 
-/// A row's right-click menu: `items` says what row `i` offers.
+/// A row's right-click menu: `items` says what row `i` offers. A table (`table`:
+/// how many rows it shows) adds Copy row, Copy table as Markdown and Save table
+/// as CSV, which come back for `table_act`.
 pub fn row_menu(
     ui: &Ui,
     id: Id,
     secondary: Option<usize>,
     items: impl FnOnce(usize) -> Vec<(String, RowAct)>,
     nav: &mut Vec<Nav>,
-) {
+    table: Option<usize>,
+) -> Option<TableAct> {
     use crate::tui::menubar::{Item, context_menu};
     let open = secondary
         .zip(ui.ctx().pointer_interact_pos())
         .map(|(i, at)| {
-            let items = items(i)
+            let mut items = items(i)
                 .into_iter()
                 .map(|(label, act)| Item::new(label, act))
                 .collect::<Vec<_>>();
+            if let Some(n) = table {
+                if !items.is_empty() {
+                    items.push(Item::Separator);
+                }
+                let rows = if n == 1 {
+                    "1 row".to_owned()
+                } else {
+                    format!("{} rows", thousands(n))
+                };
+                items.extend([
+                    Item::new("Copy row", RowAct::Table(TableAct::Row(i))),
+                    Item::new(
+                        format!("Copy table as Markdown ({rows})"),
+                        RowAct::Table(TableAct::Markdown),
+                    ),
+                    Item::new("Save table as CSV…", RowAct::Table(TableAct::Csv)),
+                ]);
+            }
             (at, items)
         })
         .filter(|(_, items)| !items.is_empty());
@@ -513,6 +551,37 @@ pub fn row_menu(
         Some(RowAct::Copy(s)) => ui.ctx().copy_text(s),
         Some(RowAct::Hex(off)) => nav.push(Nav::Hex(off)),
         Some(RowAct::Nav(n)) => nav.push(n),
+        Some(RowAct::Table(t)) => return Some(t),
+        None => {}
+    }
+    None
+}
+
+/// Carries out what a table's menu asked. `sheet(only)` gives the table's
+/// text: of row `only`, or of every row it shows. `what` names the table in
+/// the suggested file name ("kernel32 exports.csv").
+pub fn table_act(
+    ui: &Ui,
+    act: Option<TableAct>,
+    doc: &PeDoc,
+    what: &str,
+    nav: &mut Vec<Nav>,
+    sheet: impl Fn(Option<usize>) -> sheet::Sheet,
+) {
+    match act {
+        Some(TableAct::Row(i)) => {
+            if let Some(row) = sheet(Some(i)).rows.first() {
+                ui.ctx().copy_text(sheet::Sheet::tsv(row));
+            }
+        }
+        Some(TableAct::Markdown) => ui.ctx().copy_text(sheet(None).markdown()),
+        Some(TableAct::Csv) => {
+            let stem = doc.path.file_stem().unwrap_or_default().to_string_lossy();
+            nav.push(Nav::Save {
+                name: format!("{stem} {what}.csv"),
+                bytes: sheet(None).csv(),
+            });
+        }
         None => {}
     }
 }

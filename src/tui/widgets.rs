@@ -316,7 +316,10 @@ impl Level {
 struct Toast {
     level: Level,
     text: String,
-    born: f64,
+    /// When it was raised, by the clock: the frame's time is when the frame
+    /// began, and a dialog that held the frame (Save as) would leave a toast
+    /// raised after it already gone.
+    born: std::time::Instant,
     serial: u64,
 }
 
@@ -333,7 +336,7 @@ impl Toasts {
         self.current = Some(Toast {
             level,
             text: text.into(),
-            born: ctx.input(|i| i.time),
+            born: std::time::Instant::now(),
             serial: self.serial,
         });
         ctx.request_repaint();
@@ -345,8 +348,7 @@ impl Toasts {
             return;
         };
         let p = pal(ctx);
-        let now = ctx.input(|i| i.time);
-        let age = (now - t.born) as f32;
+        let age = t.born.elapsed().as_secs_f32();
         let life = 4.0;
 
         let text = truncate(&t.text, 48);
@@ -363,7 +365,8 @@ impl Toasts {
         if hovered {
             // Hovering holds the timer.
             if let Some(cur) = &mut self.current {
-                cur.born = now - age.min(1.0) as f64;
+                cur.born =
+                    std::time::Instant::now() - std::time::Duration::from_secs_f32(age.min(1.0));
             }
         }
         let enter = motion::progress(ctx, age, 0.0, tokens::DURATION_BASE, Ease::Glide);

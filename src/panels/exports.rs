@@ -2,6 +2,7 @@
 
 use egui::{Rect, Ui};
 
+use super::sheet::Sheet;
 use super::{Cx, Nav, PanelId, RowAct, Sel, filter_row, hex32, shown_name, thousands};
 use crate::pe::PeDoc;
 use crate::tui::dock::BodyOut;
@@ -59,7 +60,7 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
     let opts = ListOpts::new(ui, id)
         .focused(cx.focused && !super::row_menu_open(ui, id))
         .appear(cx.generation);
-    let out = table(ui, body, &COLS, rows.len(), &mut v.list, opts, |r, c| {
+    let cell = |r: usize, c: usize| {
         let e = &doc.exports[rows[r]];
         match c {
             0 => (e.ordinal.to_string(), None),
@@ -93,7 +94,8 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
                 (s.unwrap_or_default(), Some(Ink::new(p.fg_muted)))
             }
         }
-    });
+    };
+    let out = table(ui, body, &COLS, rows.len(), &mut v.list, opts, &cell);
     if (refiltered || revealed || out.changed || out.clicked.is_some()) && !rows.is_empty() {
         *cx.sel = Sel::Export(rows[v.list.selected]);
     }
@@ -102,7 +104,7 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
     {
         cx.nav.push(Nav::Hex(off));
     }
-    super::row_menu(
+    let act = super::row_menu(
         ui,
         id.with("menu"),
         out.secondary,
@@ -124,7 +126,13 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
             items
         },
         cx.nav,
+        Some(rows.len()),
     );
+    super::table_act(ui, act, doc, "exports", cx.nav, |only| {
+        Sheet::new(&COLS, only.map_or(0..rows.len(), |i| i..i + 1), |r, c| {
+            cell(r, c).0
+        })
+    });
     // r: call it.
     let typing = ui.ctx().egui_wants_keyboard_input();
     if cx.focused

@@ -2,13 +2,24 @@
 
 use egui::{Rect, Ui};
 
+use super::sheet::Sheet;
 use super::{Cx, Nav, PanelId, RowAct, Sel, filter_row, shown_name, thousands};
 use crate::pe::PeDoc;
 use crate::tui::dock::BodyOut;
 use crate::tui::grid::Ink;
 use crate::tui::list::ListOpts;
+use crate::tui::table::Col;
 use crate::tui::theme::pal;
 use crate::tui::tree::{TreeRow, tree};
+
+/// Columns of the table Copy and Save give.
+const SHEET: [Col; 5] = [
+    Col::new("Module", 12),
+    Col::new("Function", 20),
+    Col::num("Ordinal", 7),
+    Col::num("Hint", 5),
+    Col::num("IAT RVA", 8),
+];
 
 #[derive(Clone, Copy)]
 enum Row {
@@ -146,7 +157,8 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
     {
         cx.nav.push(Nav::Hex(off));
     }
-    super::row_menu(
+    let all: usize = doc.imports.iter().map(|m| m.functions.len()).sum();
+    let act = super::row_menu(
         ui,
         id.with("menu"),
         out.list.secondary,
@@ -174,7 +186,33 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
             None => Vec::new(),
         },
         cx.nav,
+        Some(all),
     );
+    // The table: every function, each with its module.
+    super::table_act(ui, act, doc, "imports", cx.nav, |only| {
+        let funcs: Vec<(usize, Option<usize>)> = match only.and_then(|i| rows.get(i)) {
+            Some(Row::Module(m)) => vec![(*m, None)],
+            Some(Row::Func(m, f)) => vec![(*m, Some(*f))],
+            None => doc
+                .imports
+                .iter()
+                .enumerate()
+                .flat_map(|(m, x)| (0..x.functions.len()).map(move |f| (m, Some(f))))
+                .collect(),
+        };
+        Sheet::new(&SHEET, 0..funcs.len(), |r, c| {
+            let (m, f) = funcs[r];
+            let func = f.map(|f| (f, &doc.imports[m].functions[f]));
+            match (c, func) {
+                (0, _) => doc.imports[m].name.clone(),
+                (1, Some((f, _))) => fname(m, f),
+                (2, Some((_, x))) => x.ordinal.map(|o| o.to_string()).unwrap_or_default(),
+                (3, Some((_, x))) => x.hint.map(|h| h.to_string()).unwrap_or_default(),
+                (4, Some((_, x))) => super::hex32(x.iat_rva),
+                _ => String::new(),
+            }
+        })
+    });
     if tree_rows.is_empty() {
         super::no_rows(ui, body, &v.filter, "imports");
     }

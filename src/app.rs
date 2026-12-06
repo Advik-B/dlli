@@ -349,6 +349,45 @@ impl App {
         }
     }
 
+    /// Asks where to save `bytes`, suggesting `name`, and saves them there.
+    fn save_file(&mut self, ctx: &Context, name: &str, bytes: &[u8]) {
+        let ext = Path::new(name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("bin");
+        let label = match ext {
+            "csv" => "CSV",
+            "ico" => "Icon",
+            "cur" => "Cursor",
+            "bmp" => "Bitmap",
+            "manifest" => "Manifest",
+            "html" => "HTML",
+            _ => "Data",
+        };
+        let spec = format!("*.{ext}");
+        let filters = [(label, spec.as_str()), ("All files", "*.*")];
+        let done = match crate::opendlg::save("Save as", &filters, name) {
+            Ok(Some(p)) => std::fs::write(&p, bytes)
+                .map(|()| p.clone())
+                .map_err(|e| format!("can't save {}: {e}", p.display())),
+            Ok(None) => return,
+            Err(e) => Err(e),
+        };
+        match done {
+            Ok(p) => {
+                // The toast has room for the name; the Log keeps the whole path.
+                self.log(Level::Info, format!("Saved {}", p.display()));
+                let file = p.file_name().unwrap_or_default().to_string_lossy();
+                self.toasts
+                    .push(ctx, Level::Success, format!("Saved {file}"));
+            }
+            Err(e) => {
+                self.log(Level::Error, format!("error: {e}"));
+                self.toasts.push(ctx, Level::Error, format!("error: {e}"));
+            }
+        }
+    }
+
     // --- commands --------------------------------------------------------------
 
     fn menus(&self) -> Vec<Menu<Cmd>> {
@@ -649,6 +688,8 @@ impl App {
         match nav {
             Nav::Show(p) => self.show(p),
             Nav::Call(i) => self.call.open_on(i),
+            // Handled where there's a Context, before this.
+            Nav::Save { .. } => {}
             Nav::Hex(off) => {
                 let off = off.min(doc.bytes.len().saturating_sub(1));
                 let per = self.views.hex.per();
@@ -1708,6 +1749,10 @@ impl eframe::App for App {
         }
         let visible = (dock_r.height() / CH) as usize / 2;
         for n in nav {
+            if let Nav::Save { name, bytes } = n {
+                self.save_file(&ctx, &name, &bytes);
+                continue;
+            }
             self.navigate(n, visible);
         }
 

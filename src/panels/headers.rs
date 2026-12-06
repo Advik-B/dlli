@@ -2,7 +2,8 @@
 
 use egui::{Pos2, Rect, Ui};
 
-use super::{Cx, Nav, PanelId, Sel, hex_sized, hex32};
+use super::sheet::Sheet;
+use super::{Cx, Nav, PanelId, RowAct, Sel, hex_sized, hex32};
 use crate::pe::PeDoc;
 use crate::tui::dock::BodyOut;
 use crate::tui::grid::{CW, Ink, fit, fit_cols};
@@ -35,6 +36,14 @@ fn rows(doc: &PeDoc) -> Vec<Row> {
     out
 }
 
+/// Columns of the table Copy and Save give.
+const SHEET: [Col; 4] = [
+    Col::new("Structure", 16),
+    Col::new("Field", 24),
+    Col::num("Value", 16),
+    Col::grow("Meaning", 10),
+];
+
 const COLS: [Col; 3] = [
     Col::new("Field", 24),
     Col::num("Value", 16),
@@ -47,7 +56,7 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
     let rows = rows(doc);
     let widths = layout(&COLS, fit_cols(rect.width()));
     let opts = ListOpts::new(ui, id)
-        .focused(cx.focused)
+        .focused(cx.focused && !super::row_menu_open(ui, id))
         .appear(cx.generation);
     let state = &mut cx.views.headers;
     let out = list(ui, rect, rows.len(), state, opts, |t, r, st| {
@@ -138,6 +147,88 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
             cx.nav.push(Nav::Hex(off));
         }
     }
+    // A row's cells as the table Copy and Save give: titles have none.
+    let cells = |row: Row| -> Option<[String; 4]> {
+        match row {
+            Row::Field(g, f) => {
+                let grp = &doc.headers[g];
+                let fl = &grp.fields[f];
+                let value = if fl.size > 0 {
+                    hex_sized(fl.raw, fl.size)
+                } else {
+                    String::new()
+                };
+                Some([
+                    grp.title.to_owned(),
+                    fl.name.to_owned(),
+                    value,
+                    fl.note.clone(),
+                ])
+            }
+            Row::Dir(i) => {
+                let d = &doc.data_dirs[i];
+                let sec = d
+                    .section
+                    .map(|s| format!("in {}", doc.sections[s].name))
+                    .unwrap_or_else(|| "outside any section".into());
+                Some([
+                    "Data directories".to_owned(),
+                    d.name.to_owned(),
+                    format!("{} +{:X}", hex32(d.rva), d.size),
+                    sec,
+                ])
+            }
+            Row::Group(_) | Row::DirTitle => None,
+        }
+    };
+    let all: Vec<Row> = rows
+        .iter()
+        .copied()
+        .filter(|r| cells(*r).is_some())
+        .collect();
+    let act = super::row_menu(
+        ui,
+        id.with("menu"),
+        out.secondary,
+        |i| match rows.get(i) {
+            Some(Row::Field(g, f)) => {
+                let fl = &doc.headers[*g].fields[*f];
+                let mut items = Vec::new();
+                if fl.size > 0 {
+                    items.push((
+                        "Copy value".into(),
+                        RowAct::Copy(hex_sized(fl.raw, fl.size)),
+                    ));
+                }
+                if !fl.note.is_empty() {
+                    items.push(("Copy meaning".into(), RowAct::Copy(fl.note.clone())));
+                }
+                items
+            }
+            Some(Row::Dir(d)) => {
+                let d = &doc.data_dirs[*d];
+                let mut items = vec![("Copy RVA".into(), RowAct::Copy(hex32(d.rva)))];
+                if let Some(off) = doc.rva_to_offset(d.rva) {
+                    items.push(("Show in Hex".into(), RowAct::Hex(off)));
+                }
+                items
+            }
+            Some(Row::Group(g)) => {
+                vec![("Show in Hex".into(), RowAct::Hex(doc.headers[*g].offset))]
+            }
+            _ => Vec::new(),
+        },
+        cx.nav,
+        Some(all.len()),
+    );
+    super::table_act(ui, act, doc, "headers", cx.nav, |only| {
+        let pick: Vec<Row> = match only {
+            Some(i) => rows.get(i).copied().into_iter().collect(),
+            None => all.clone(),
+        };
+        let filled: Vec<[String; 4]> = pick.into_iter().filter_map(cells).collect();
+        Sheet::new(&SHEET, 0..filled.len(), |r, c| filled[r][c].clone())
+    });
     BodyOut {
         thumb: Some(out.thumb),
     }

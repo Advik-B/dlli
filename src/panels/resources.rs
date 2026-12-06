@@ -3,7 +3,7 @@
 
 use egui::{Pos2, Rect, Stroke, Ui, Vec2};
 
-use super::{Cx, Nav, PanelId, Sel, preview, size};
+use super::{Cx, Nav, PanelId, RowAct, Sel, preview, size};
 use crate::pe::PeDoc;
 use crate::tui::codeblock::{code_view, xml};
 use crate::tui::dock::BodyOut;
@@ -107,7 +107,7 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
         }
     }
     let opts = ListOpts::new(ui, id)
-        .focused(cx.focused && !preview_keys)
+        .focused(cx.focused && !preview_keys && !super::row_menu_open(ui, id))
         .appear(cx.generation);
     let out = tree(ui, left, &trows, &mut v.list, opts);
     if let Some(i) = out.toggle
@@ -129,6 +129,43 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
     {
         cx.nav.push(Nav::Hex(off));
     }
+    super::row_menu(
+        ui,
+        id.with("menu"),
+        out.list.secondary,
+        |i| {
+            let Some(Row::Item(ri)) = rows.get(i) else {
+                return Vec::new();
+            };
+            let r = &doc.resources[*ri];
+            let mut items = Vec::new();
+            // Icons and cursors as .ico and .cur, bitmaps as .bmp.
+            if let Ok(f) = crate::pe::res::file(doc, *ri) {
+                let stem = doc.path.file_stem().unwrap_or_default().to_string_lossy();
+                let name = format!(
+                    "{stem} {} {}.{}",
+                    r.kind.to_lowercase().replace('_', " "),
+                    r.name.trim_start_matches('#'),
+                    f.ext
+                )
+                .replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "_");
+                items.push((
+                    format!("Save to file ({})…", f.ext),
+                    RowAct::Nav(Nav::Save {
+                        name,
+                        bytes: f.bytes,
+                    }),
+                ));
+            }
+            if let Some(off) = r.offset {
+                items.push(("Show in Hex".into(), RowAct::Hex(off)));
+            }
+            items.push(("Copy name".into(), RowAct::Copy(r.name.clone())));
+            items
+        },
+        cx.nav,
+        None,
+    );
 
     // The divider and the preview.
     let term = Term::new(ui.painter().clone());

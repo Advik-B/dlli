@@ -2,6 +2,7 @@
 
 use egui::{Rect, Ui};
 
+use super::sheet::Sheet;
 use super::{Cx, Nav, PanelId, RowAct, Sel, hex32};
 use crate::pe::PeDoc;
 use crate::tui::dock::BodyOut;
@@ -28,7 +29,7 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
         .focused(cx.focused && !super::row_menu_open(ui, id))
         .appear(cx.generation);
     let state = &mut cx.views.sections;
-    let out = table(ui, rect, &COLS, doc.sections.len(), state, opts, |r, c| {
+    let cell = |r: usize, c: usize| {
         let s = &doc.sections[r];
         let mono = Some(Ink::new(p.fg).plain());
         match c {
@@ -68,7 +69,8 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
             _ if s.entropy > 7.2 => (format!("{:.2} !", s.entropy), Some(Ink::new(p.warning))),
             _ => (format!("{:.2}", s.entropy), None),
         }
-    });
+    };
+    let out = table(ui, rect, &COLS, doc.sections.len(), state, opts, &cell);
     if out.changed || out.clicked.is_some() {
         *cx.sel = Sel::Section(state.selected);
     }
@@ -76,7 +78,7 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
     if let Some(i) = out.activated.filter(|&i| doc.sections[i].raw_size > 0) {
         cx.nav.push(Nav::Hex(doc.sections[i].raw_offset as usize));
     }
-    super::row_menu(
+    let act = super::row_menu(
         ui,
         id.with("menu"),
         out.secondary,
@@ -93,7 +95,17 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
             items
         },
         cx.nav,
+        Some(doc.sections.len()),
     );
+    super::table_act(ui, act, doc, "sections", cx.nav, |only| {
+        Sheet::new(
+            &COLS,
+            only.map_or(0..doc.sections.len(), |i| i..i + 1),
+            |r, c| cell(r, c).0,
+        )
+        // The entropy meter is a picture; Bits has the number.
+        .without(6)
+    });
     if doc.sections.is_empty() {
         super::no_rows(ui, rect, "", "sections");
     }
