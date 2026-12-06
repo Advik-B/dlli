@@ -128,7 +128,7 @@ pub fn pick(
     }
     st.top = st.top.min(n.saturating_sub(shown));
 
-    let since = motion::since(ctx, id.with("open"), 1);
+    let since = motion::enter(ctx, id.with("open"));
     let t = motion::progress(ctx, since, 0.0, tokens::DURATION_FAST, Ease::Glide);
     let area = Area::new(id)
         .order(Order::Foreground)

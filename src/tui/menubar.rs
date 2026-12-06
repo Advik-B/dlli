@@ -372,7 +372,7 @@ fn dropdown<A: Clone>(
     st.top = st.top.min(items.len() - shown);
     let top = st.top;
 
-    let since = motion::since(ctx, id.with("open"), 1);
+    let since = motion::enter(ctx, id.with("open"));
     let t = motion::progress(ctx, since, 0.0, tokens::DURATION_FAST, Ease::Glide);
 
     Area::new(id)

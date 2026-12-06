@@ -123,6 +123,7 @@ impl App {
         ctx.set_fonts(fonts::definitions(s.ligatures));
         theme::apply(ctx, s.theme);
         motion::set_reduced(ctx, s.reduced_motion);
+        crate::tui::presence::install(ctx);
         icons::set_menu_icons(ctx, s.menu_icons);
         icons::set_powerline(ctx, s.powerline);
         if let Some(h) = crate::win::hwnd(cc) {

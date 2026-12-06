@@ -533,7 +533,7 @@ pub fn dialog(
 ) -> DialogOut {
     let p = pal(ctx);
     let screen = ctx.content_rect();
-    let since = motion::since(ctx, id.with("open"), 1);
+    let since = motion::enter(ctx, id.with("open"));
     let t = motion::progress(ctx, since, 0.0, tokens::DURATION_BASE, Ease::Snap);
     let mut close = false;
 

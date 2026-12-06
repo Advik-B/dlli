@@ -248,6 +248,94 @@ pub fn since(ctx: &Context, id: Id, key: u64) -> f32 {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Shown {
+    /// The pass it was last drawn in.
+    pass: u64,
+    /// When it was last drawn.
+    seen: f64,
+    /// When this opening's animation started; long ago when skipped.
+    at: f64,
+}
+
+/// Seconds since the surface at `id` opened. Call it every pass the surface
+/// is drawn: a pass without a call closes it, so the next call opens it
+/// again and the clock restarts. Opened again hard on the heels of a close
+/// (within `SKIM`, as a menu reopened at once), it shows finished.
+pub fn enter(ctx: &Context, id: Id) -> f32 {
+    let t = now(ctx);
+    let pass = ctx.cumulative_pass_nr();
+    let s: Option<Shown> = ctx.data(|d| d.get_temp(id));
+    let at = match s {
+        // Drawn last pass (or earlier this one): still open.
+        Some(s) if s.pass + 1 >= pass => s.at,
+        Some(s) if t - s.seen < SKIM => t - 3600.0,
+        _ => t,
+    };
+    ctx.data_mut(|d| d.insert_temp(id, Shown { pass, seen: t, at }));
+    (t - at) as f32
+}
+
+/// The height of a region that opens and closes (a tree's subtree, a side
+/// pane, a run cell): glides open over `DURATION_BASE`, shut over
+/// `DURATION_FAST`. A move longer than `cap` starts `cap` away from its end,
+/// so a 5,000-row subtree takes no longer than a five-row one. The first call
+/// jumps straight there; `jump` it to 0 when it opens to have it grow.
+pub fn reveal(ctx: &Context, id: Id, full: f32, open: bool, cap: f32) -> f32 {
+    let target = if open { full } else { 0.0 };
+    let dur = if open {
+        tokens::DURATION_BASE
+    } else {
+        tokens::DURATION_FAST
+    };
+    if let Some(s) = ctx.data(|d| d.get_temp::<Tween<f32>>(id))
+        && s.to != target
+        && !reduced(ctx)
+    {
+        let p = ((now(ctx) - s.start) as f32 / dur).clamp(0.0, 1.0);
+        let cur = f32::lerp(s.from, s.to, Ease::Glide.apply(p));
+        if (target - cur).abs() > cap {
+            jump(ctx, id, target - (target - cur).signum() * cap);
+        }
+    }
+    tween(ctx, id, target, dur, Ease::Glide)
+}
+
+/// A content swap, the README's ScreenStack on tabs: when `key` changes the
+/// new content comes in from one column the way you moved (`dir` is -1 for
+/// left, +1 for right, 0 for a fade alone) and fades up over
+/// `DURATION_BASE`. Returns the offset to draw it at and its opacity.
+pub fn shift(ctx: &Context, id: Id, key: u64, dir: f32) -> (egui::Vec2, f32) {
+    let dir_id = id.with("dir");
+    let stored: Option<(u64, f32)> = ctx.data(|d| d.get_temp(dir_id));
+    let dir = match stored {
+        Some((k, d)) if k == key => d,
+        _ => {
+            ctx.data_mut(|d| d.insert_temp(dir_id, (key, dir)));
+            dir
+        }
+    };
+    let k = progress(
+        ctx,
+        since(ctx, id, key),
+        0.0,
+        tokens::DURATION_BASE,
+        Ease::Glide,
+    );
+    (egui::Vec2::new((1.0 - k) * super::grid::CW * dir, 0.0), k)
+}
+
+/// One shake for an error, sent with its message (README: motion never
+/// carries meaning alone): an x offset that swings ±half a column and
+/// settles over `DURATION_BASE`. `elapsed` is the time since the error.
+pub fn shake(ctx: &Context, elapsed: f32) -> f32 {
+    let p = progress(ctx, elapsed, 0.0, tokens::DURATION_BASE, Ease::Linear);
+    if p >= 1.0 {
+        return 0.0;
+    }
+    (p * std::f32::consts::TAU * 2.0).sin() * (1.0 - p) * super::grid::CW / 2.0
+}
+
 /// Progress 0..=1 of something that started `delay` seconds into `elapsed`.
 /// Keeps repainting until it is done. Reduced motion is always 1.
 pub fn progress(ctx: &Context, elapsed: f32, delay: f32, dur: f32, ease: Ease) -> f32 {
@@ -311,6 +399,51 @@ mod tests {
         assert!(at(11.06, 4) > 60.0);
         // Let go, then a single press: it animates again.
         assert_eq!(at(12.0, 5), 0.0);
+    }
+
+    /// Runs `f` in one headless pass at time `t`.
+    fn at<R: Default>(ctx: &Context, t: f64, f: impl FnOnce(&Context) -> R) -> R {
+        let mut out = R::default();
+        let mut f = Some(f);
+        let input = egui::RawInput {
+            time: Some(t),
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| {
+            if let Some(f) = f.take() {
+                out = f(ui.ctx())
+            }
+        })
+        .textures_delta
+        .clear();
+        out
+    }
+
+    #[test]
+    fn enter_restarts_on_each_opening() {
+        let ctx = Context::default();
+        let id = Id::unique("popup");
+        assert_eq!(at(&ctx, 10.0, |c| enter(c, id)), 0.0);
+        assert!((at(&ctx, 10.1, |c| enter(c, id)) - 0.1).abs() < 1e-3);
+        // Shut for a pass or more, then open again after a pause: from the start.
+        at(&ctx, 10.2, |_| ());
+        at(&ctx, 11.0, |_| ());
+        assert_eq!(at(&ctx, 11.1, |c| enter(c, id)), 0.0);
+        // Shut and opened again at once: shown finished.
+        at(&ctx, 11.15, |_| ());
+        assert!(at(&ctx, 11.2, |c| enter(c, id)) > 60.0);
+    }
+
+    #[test]
+    fn reveal_caps_how_far_it_moves() {
+        let ctx = Context::default();
+        let id = Id::unique("subtree");
+        at(&ctx, 1.0, |c| reveal(c, id, 9000.0, false, 400.0));
+        // Opening a huge subtree starts 400 px short of the end.
+        let h = at(&ctx, 1.0001, |c| reveal(c, id, 9000.0, true, 400.0));
+        assert!(h >= 8599.0, "{h}");
+        let done = at(&ctx, 2.0, |c| reveal(c, id, 9000.0, true, 400.0));
+        assert_eq!(done, 9000.0);
     }
 
     #[test]
