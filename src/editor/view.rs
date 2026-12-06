@@ -37,7 +37,10 @@ use super::text::{Lines, Pos, is_ident};
 use super::widget::{Buffer, Move};
 use crate::tui::grid::{CH, CW, Ink, Term, truncate, width};
 use crate::tui::input::input;
+use crate::tui::motion::{self, Ease};
+use crate::tui::presence::{self, Exit, Look};
 use crate::tui::theme::pal;
+use crate::tui::tokens;
 use crate::tui::tokens::Palette;
 
 /// Rows of completion shown at once.
@@ -105,6 +108,11 @@ impl HoverCard {
 /// How long a hover card waits, once the pointer has left its word and
 /// it, before it goes (VS Code's `editor.hover.hidingDelay`).
 const HOVER_HIDE: f64 = 0.3;
+
+/// How long a caret takes to glide to where it goes: shorter than
+/// `DURATION_FAST`, the one place a time under the tokens is allowed, so
+/// a caret doesn't trail the text as you type.
+const CARET_GLIDE: f32 = 0.08;
 /// How long the pointer rests on a word before its card is asked for
 /// (VS Code's `editor.hover.delay`).
 const HOVER_SHOW: f32 = 0.3;
@@ -948,6 +956,11 @@ impl Editor {
         );
         // Some(false): Esc, back to the text. None inside: clicked away.
         let mut done: Option<Option<bool>> = None;
+        presence::keep(
+            ctx,
+            egui::LayerId::new(Order::Foreground, id.with("area")),
+            Look::slide(Vec2::new(0.0, -3.0), Exit::Fade).fast(),
+        );
         egui::Area::new(id.with("area"))
             .order(Order::Foreground)
             .fixed_pos(min)
@@ -1851,14 +1864,28 @@ impl Editor {
                 let origin = rect.min + Vec2::new(PAD, 0.0);
                 self.pointer(ui, &resp, &laid, origin);
                 let at = |i: usize| laid.pos(i).translate(origin.to_vec2());
+                // Scrolls glide on the tokens: a jump over BASE, following the
+                // caret over FAST. Under reduced motion they don't.
+                let glide = |t: f32| {
+                    if motion::reduced(ui.ctx()) {
+                        egui::style::ScrollAnimation::none()
+                    } else {
+                        egui::style::ScrollAnimation::duration(t * motion::slow())
+                    }
+                };
                 if let Some(j) = &jump {
-                    ui.scroll_to_rect(
+                    ui.scroll_to_rect_animation(
                         at(j.start).expand2(Vec2::new(4.0 * CW, 2.0 * CH)),
                         Some(Align::Center),
+                        glide(tokens::DURATION_BASE),
                     );
                 }
                 if let Some(i) = follow {
-                    ui.scroll_to_rect(at(i).expand2(Vec2::new(2.0 * CW, 0.0)), None);
+                    ui.scroll_to_rect_animation(
+                        at(i).expand2(Vec2::new(2.0 * CW, 0.0)),
+                        None,
+                        glide(tokens::DURATION_FAST),
+                    );
                 }
                 // Dragging past the edge scrolls along.
                 if self.drag.is_some() && resp.dragged() {
@@ -1934,6 +1961,31 @@ impl Editor {
         // The carets, blinking together, steady for a moment after a move.
         let caret_rect = |i: usize| laid.caret(i).translate(origin.to_vec2());
         let primary_rect = caret_rect(cursor);
+        // Each glides to where it goes, typing included: quicker than the
+        // tokens, so it keeps up with the text. When carets come or go they
+        // jump, since none of them has anywhere to glide from.
+        let glide = self.id.with("caret");
+        let heads: Vec<usize> = self.buf.sels().iter().map(|s| s.head).collect();
+        let count_id = glide.with("count");
+        let fresh = ctx.data(|d| d.get_temp::<usize>(count_id)) != Some(heads.len());
+        if fresh {
+            ctx.data_mut(|d| d.insert_temp(count_id, heads.len()));
+        }
+        let carets: Vec<Rect> = heads
+            .iter()
+            .enumerate()
+            .map(|(k, &h)| {
+                let r = laid.caret(h);
+                let id = glide.with(k);
+                let r = if fresh {
+                    motion::jump(&ctx, id, r);
+                    r
+                } else {
+                    motion::tween(&ctx, id, r, CARET_GLIDE, Ease::Glide)
+                };
+                r.translate(origin.to_vec2())
+            })
+            .collect();
         if focused && self.preedit.is_none() {
             let c = &visuals.text_cursor;
             let on = if c.blink {
@@ -1950,8 +2002,8 @@ impl Editor {
                 true
             };
             if on {
-                for s in self.buf.sels() {
-                    paint_cursor_end(&text_painter, &visuals, caret_rect(s.head));
+                for r in &carets {
+                    paint_cursor_end(&text_painter, &visuals, *r);
                 }
             }
         }
@@ -2377,6 +2429,12 @@ impl Editor {
             .max(screen.min.x + 1.0);
         let rect = Rect::from_min_size(min, size);
         let mut clicked = None;
+        // Unfolds from the caret line; fades as it goes.
+        presence::keep(
+            ctx,
+            egui::LayerId::new(Order::Foreground, self.id.with("popup")),
+            Look::slide(Vec2::new(0.0, -3.0), Exit::Fade).fast(),
+        );
         egui::Area::new(self.id.with("popup"))
             .order(Order::Foreground)
             .fixed_pos(rect.min)

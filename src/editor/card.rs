@@ -600,6 +600,13 @@ fn draw(ctx: &Context, id: &str, at: Pos2, flip_y: f32, lines: &[Line], screen: 
     let first = top.round() as usize;
 
     let layer = LayerId::new(Order::Tooltip, Id::unique(("editor-card", id)));
+    // Fades in, and out as it goes.
+    crate::tui::presence::keep(
+        ctx,
+        layer,
+        crate::tui::presence::Look::slide(Vec2::new(0.0, 2.0), crate::tui::presence::Exit::Fade)
+            .fast(),
+    );
     let term = Term::new(ctx.layer_painter(layer));
     let radius = CornerRadius::same(RADIUS_ROUND as u8);
     term.painter.rect_filled(
