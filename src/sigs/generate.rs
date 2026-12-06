@@ -442,6 +442,17 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+        // LuaJIT takes what scripts are given: one definition per tag.
+        let lua = crate::session::new_lua().unwrap();
+        let cdef = crate::ctype::cdef::cdef(&db);
+        let declared: mlua::Result<()> = lua
+            .load("local ffi = require('ffi'); ffi.cdef(...)")
+            .call(cdef.as_str());
+        if let Err(e) = declared {
+            let at = std::env::temp_dir().join("dlli-kernel32-cdef.h");
+            let _ = std::fs::write(&at, &cdef);
+            panic!("LuaJIT won't take it ({}): {e}", at.display());
+        }
     }
 
     #[test]

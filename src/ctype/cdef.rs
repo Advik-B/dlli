@@ -302,13 +302,28 @@ impl<'a> W<'a> {
             }
             Item::Enum(i) => {
                 let e = &self.db.enums[i];
-                let consts: Vec<String> = e
+                let four = self.db.size_of(&e.base) == 4;
+                let mut consts: Vec<String> = e
                     .consts
                     .iter()
-                    .filter(|(n, v)| ident(n) && (self.typed_enums || i32::try_from(*v).is_ok()))
-                    .map(|(n, v)| format!("{n} = {v}"))
+                    .filter(|(n, _)| ident(n))
+                    .filter_map(|&(ref n, v)| {
+                        if self.typed_enums {
+                            return Some(format!("{n} = {v}"));
+                        }
+                        // LuaJIT's enums are ints: a DWORD's 0xFFFFFFF6 goes
+                        // as the same bits, -10. lib.X reads the real value.
+                        let v = i32::try_from(v)
+                            .ok()
+                            .or_else(|| four.then(|| u32::try_from(v).ok().map(|u| u as i32))?)?;
+                        Some(format!("{n} = {v}"))
+                    })
                     .collect();
                 if self.enum_is_int(e) {
+                    if consts.is_empty() {
+                        // C has no empty enum.
+                        consts.push(format!("__dlli_e{i}_none = 0"));
+                    }
                     let base = if self.db.size_of(&e.base) == 4 {
                         String::new()
                     } else {
@@ -602,6 +617,29 @@ mod tests {
 
     /// What `c_types` writes reads back with the same layouts: packing,
     /// alignment, anonymous members and a 16-bit enum, as a PDB gives them.
+    #[test]
+    fn dword_enums_keep_their_bits() {
+        let mut db = TypeDb::with_prelude(8);
+        cparse::parse(
+            &mut db,
+            "typedef enum STD_HANDLE : unsigned int { STD_INPUT_HANDLE = 0xFFFFFFF6, STD_OK = 1 } STD_HANDLE;
+             HANDLE __stdcall GetStdHandle(STD_HANDLE h);",
+            Mode::C,
+        )
+        .unwrap();
+        let text = cdef(&db);
+        assert!(
+            text.contains("STD_INPUT_HANDLE = -10, STD_OK = 1"),
+            "{text}"
+        );
+        // As LuaJIT reads it; lib.X still gives the real value.
+        assert_eq!(consts(&db)["STD_INPUT_HANDLE"], 0xFFFF_FFF6);
+        let lua = crate::session::new_lua().unwrap();
+        lua.load("require('ffi').cdef(...)")
+            .call::<()>(text.as_str())
+            .unwrap();
+    }
+
     #[test]
     fn c_types_read_back_alike() {
         let base = TypeDb::with_prelude(8);

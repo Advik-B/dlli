@@ -416,7 +416,19 @@ impl<'i> Convert<'i, '_> {
                     Some(t) => t,
                     None => self.enumeration(def, &short)?,
                 },
-                TypeCategory::Struct => match self.known(&short).filter(|_| !nested) {
+                TypeCategory::Struct if nested => {
+                    // Named for the whole path: the metadata's names for
+                    // nested types (`_u_e__Union`) repeat from one outer
+                    // struct to the next, and C has one tag for each.
+                    let anon = short.starts_with("_Anonymous");
+                    let name = if anon {
+                        short.clone()
+                    } else {
+                        n.name.replace('/', "_")
+                    };
+                    self.record(def, &key, &name)?
+                }
+                TypeCategory::Struct => match self.known(&short) {
                     Some(t) => t,
                     None => self.record(def, &key, &short)?,
                 },
