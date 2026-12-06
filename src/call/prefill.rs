@@ -118,8 +118,19 @@ impl Job {
                 .any(|(_, l)| l.is_empty() || l.starts_with(generate::TYPES));
             let n = changes
                 .iter()
-                .filter(|(_, l)| !l.is_empty() && !l.starts_with(generate::TYPES))
+                .filter(|(_, l)| {
+                    !l.is_empty()
+                        && !l.starts_with(generate::TYPES)
+                        && !generate::is_group_heading(l)
+                })
                 .count();
+            if n == 0 && !types {
+                let msg = format!(
+                    "put a blank line under each group's heading in decls\\{file}.h, so the \
+                     heading doesn't read as the first declaration's doc"
+                );
+                return Some(Done::Write { text: out, msg });
+            }
             let what = match (n, types) {
                 (0, _) => "the types".to_owned(),
                 (1, false) => "1 declaration".to_owned(),

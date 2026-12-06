@@ -67,6 +67,35 @@ const MARK: &str = "// dlli:";
 /// The heading of the block of types.
 pub const TYPES: &str = "/* Types */";
 
+/// The groups' headings, in the order they're written: what the
+/// declarations under each came from.
+const GROUPS: [&str; 4] = [
+    "From its PDB",
+    "From Windows metadata",
+    "From the C++ (mangled) names",
+    "Guessed: nothing says what these take. Check them",
+];
+
+/// `line` is a group's heading.
+pub fn is_group_heading(line: &str) -> bool {
+    let line = line.trim_end();
+    GROUPS.iter().any(|h| {
+        line.strip_prefix("/* ")
+            .and_then(|l| l.strip_suffix(" */"))
+            .is_some_and(|l| l == *h)
+    })
+}
+
+/// The headings with a line right under them, not a blank one. A comment
+/// right above a declaration is its doc, so a blank line goes between.
+fn tight_headings(all: &[&str]) -> Vec<usize> {
+    all.windows(2)
+        .enumerate()
+        .filter(|(_, w)| is_group_heading(w[0]) && !w[1].trim().is_empty())
+        .map(|(k, _)| k)
+        .collect()
+}
+
 /// The heading for a block of `types` (its lines, without the last
 /// newline): `/* Types */ // dlli:types <lines> <check>`.
 fn types_heading(types: &str) -> String {
@@ -249,18 +278,17 @@ fn body(
             types_heading(types.trim_end_matches('\n'))
         );
     }
-    let heads = [
-        "From its PDB",
-        "From Windows metadata",
-        "From the C++ (mangled) names",
-        "Guessed: nothing says what these take. Check them",
-    ];
-    for (g, head) in groups.iter_mut().zip(heads) {
+    for (g, head) in groups.iter_mut().zip(GROUPS) {
         if g.is_empty() {
             continue;
         }
         g.sort();
         let _ = write!(out, "\n/* {head} */\n");
+        // A blank line under it (a documented line brings its own), or it
+        // would read as the first line's doc.
+        if !g[0].1.starts_with('\n') {
+            out.push('\n');
+        }
         for (_, line) in g.iter() {
             let _ = writeln!(out, "{line}");
         }
@@ -393,8 +421,9 @@ pub fn add_undeclared(
 
 /// The lines of `text` dlli wrote and nobody changed whose source now says
 /// something else (a PDB that turned up, newer metadata), with the doc
-/// comments dlli wrote above them (see [`doc_step`]) and the block of types
-/// (see [`types_step`]): (the lines to replace, in order and apart, and what
+/// comments dlli wrote above them (see [`doc_step`]), the block of types
+/// (see [`types_step`]) and a blank line under each group's heading (see
+/// [`tight_headings`]): (the lines to replace, in order and apart, and what
 /// goes in their place: several lines, or none when it's empty). While the
 /// block of types isn't dlli's, a line whose source needs a type the header
 /// hasn't got is left as it is. None when cancelled.
@@ -452,7 +481,8 @@ pub fn refresh(
                 match block {
                     Some(r) => (r.start, w, sum),
                     // A blank line before it, as a new header has.
-                    None => (k, format!("\n{w}"), sum),
+                    None if k > 0 && !all[k - 1].trim().is_empty() => (k, format!("\n{w}"), sum),
+                    None => (k, w, sum),
                 }
             }
         };
@@ -460,6 +490,17 @@ pub fn refresh(
             out.push((start..k + 1, docs + &marked_doc(&now, source, doc), grew));
         }
     }
+    // Headings from before the blank line under them get it, unless the
+    // change under one brings it.
+    for h in tight_headings(&all) {
+        if !out
+            .iter()
+            .any(|(r, s, _)| r.start == h + 1 && s.starts_with('\n'))
+        {
+            out.push((h..h + 1, format!("{}\n", all[h].trim_end()), false));
+        }
+    }
+    out.sort_by_key(|(r, _, _)| r.start);
     let plain: Vec<(Range<usize>, String)> = out
         .iter()
         .filter(|c| !c.2)
@@ -747,6 +788,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn headings_stand_apart() {
+        assert!(is_group_heading("/* From Windows metadata */"));
+        assert!(!is_group_heading("/* Types */"));
+        assert!(!is_group_heading("/* From Windows metadata */ int x;"));
+        let all = [
+            "/* From its PDB */",
+            "int A(void);",
+            "",
+            "/* From Windows metadata */",
+            "",
+            "int B(void);",
+            "/* Guessed: nothing says what these take. Check them */",
+        ];
+        assert_eq!(tight_headings(&all), [0]);
+    }
+
+    #[test]
     fn marks_know_their_line() {
         let line = marked("BOOL CloseHandle(HANDLE hObject);", Source::Winmd);
         assert!(line.starts_with("BOOL CloseHandle(HANDLE hObject); // dlli:winmd "));
@@ -793,7 +851,7 @@ mod tests {
         let marks = unedited(&text);
         assert!(marks.len() > 1000, "only {} declared", marks.len());
         assert_eq!(marks.get("CloseHandle"), Some(&Source::Winmd));
-        assert!(text.contains("/* From Windows metadata */"));
+        assert!(text.contains("/* From Windows metadata */\n\n"));
         // Microsoft's docs come along, when the build had them.
         if crate::sigs::apidocs::version().is_some() {
             let d = db.docs.get("CreateFileW").expect("CreateFileW's docs");
@@ -841,6 +899,16 @@ mod tests {
                 .is_empty()
         );
         eprintln!("refresh took {} ms", start.elapsed().as_millis());
+        // Headings from before the blank line under them get it.
+        let tight = GROUPS.iter().fold(text.clone(), |t, h| {
+            t.replace(&format!("/* {h} */\n\n"), &format!("/* {h} */\n"))
+        });
+        assert_ne!(tight, text);
+        let changes = refresh(&tight, &doc, &sources, &Progress::default()).unwrap();
+        assert!(
+            applied(&tight, &changes) == text,
+            "the headings weren't spaced"
+        );
         refresh_keeps_to_the_types_mark(&text, &doc, &sources);
         if crate::sigs::apidocs::version().is_some() {
             refresh_keeps_to_the_doc_marks(&text, &doc, &sources);
@@ -866,14 +934,16 @@ mod tests {
             let changes = refresh(t, doc, sources, &Progress::default()).unwrap();
             (applied(t, &changes), changes.len())
         };
-        // Without the doc comments, and the blank line before each.
+        // Without the doc comments, and the blank line before each but one
+        // under a heading.
         let strip = |t: &str| {
             let mut out: Vec<&str> = Vec::new();
             let mut in_doc = false;
             for l in t.lines() {
                 if l == "/**" {
                     in_doc = true;
-                    if out.last() == Some(&"") {
+                    let n = out.len();
+                    if out.last() == Some(&"") && !(n > 1 && is_group_heading(out[n - 2])) {
                         out.pop();
                     }
                 } else if in_doc {
