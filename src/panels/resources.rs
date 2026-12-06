@@ -8,9 +8,27 @@ use crate::pe::PeDoc;
 use crate::tui::codeblock::{code_view, xml};
 use crate::tui::dock::BodyOut;
 use crate::tui::grid::{CH, CW, Ink, STROKE_LIGHT, Term, fit_cols};
+use crate::tui::icons;
 use crate::tui::list::ListOpts;
 use crate::tui::theme::pal;
 use crate::tui::tree::{TreeRow, tree};
+
+/// The icon for a resource type, in a tone of its own.
+fn kind_icon(kind: &str, p: &crate::tui::tokens::Palette) -> (char, egui::Color32) {
+    match kind {
+        "ICON" | "GROUP_ICON" | "CURSOR" | "GROUP_CURSOR" | "BITMAP" | "ANICURSOR" | "ANIICON" => {
+            (icons::IMAGE, p.chart_3)
+        }
+        "DIALOG" | "DLGINIT" => (icons::WINDOW, p.accent),
+        "MENU" | "TOOLBAR" => (icons::THREE_BARS, p.accent),
+        "STRING" | "MESSAGETABLE" => (icons::TAG, p.success),
+        "VERSION" => (icons::INFO, p.info),
+        "MANIFEST" | "HTML" => (icons::FILE_CODE, p.warning),
+        "ACCELERATOR" => (icons::KEYBOARD, p.info),
+        "MUI" => (icons::CONFIG, p.fg_muted),
+        _ => (icons::FILE, p.fg_muted),
+    }
+}
 
 #[derive(Clone)]
 enum Row {
@@ -86,7 +104,7 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
         trows.push(TreeRow {
             depth: 0,
             open: Some(open),
-            icon: None,
+            icon: Some(kind_icon(k, &p)),
             label: k.to_owned(),
             ink: Ink::new(p.fg).bold(),
             suffix: Some((items.len().to_string(), Ink::new(p.fg_muted))),

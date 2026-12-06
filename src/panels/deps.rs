@@ -10,6 +10,7 @@ use crate::pe::PeDoc;
 use crate::pe::deps::{Children, Dep, DepCache, Resolved, is_cycle};
 use crate::tui::dock::BodyOut;
 use crate::tui::grid::Ink;
+use crate::tui::icons::{ALERT, FILE_BINARY, LINK};
 use crate::tui::list::ListOpts;
 use crate::tui::theme::pal;
 use crate::tui::tokens::Palette;
@@ -47,7 +48,7 @@ fn walk(c: &mut Ctx, path: &Path, key: &str, depth: usize, ancestors: &mut Vec<P
             c.trows.push(TreeRow {
                 depth,
                 open: None,
-                icon: None,
+                icon: Some((ALERT, c.p.error)),
                 label: format!("error: {e}"),
                 ink: Ink::new(c.p.error),
                 suffix: None,
@@ -56,6 +57,13 @@ fn walk(c: &mut Ctx, path: &Path, key: &str, depth: usize, ancestors: &mut Vec<P
         Children::Ready(deps) => {
             for d in deps {
                 let k = format!("{key}/{}", d.name.to_ascii_lowercase());
+                let icon = match &d.resolved {
+                    Resolved::File(p) if is_cycle(ancestors, p) => (FILE_BINARY, c.p.fg_muted),
+                    Resolved::File(_) if d.delay => (FILE_BINARY, c.p.fg_muted),
+                    Resolved::File(_) => (FILE_BINARY, c.p.highlight),
+                    Resolved::ApiSet => (LINK, c.p.info),
+                    Resolved::Missing => (ALERT, c.p.error),
+                };
                 let (open, ink, suffix) = match &d.resolved {
                     Resolved::File(p) if is_cycle(ancestors, p) => (
                         None,
@@ -83,7 +91,7 @@ fn walk(c: &mut Ctx, path: &Path, key: &str, depth: usize, ancestors: &mut Vec<P
                 c.trows.push(TreeRow {
                     depth,
                     open,
-                    icon: None,
+                    icon: Some(icon),
                     label: d.name.clone(),
                     ink,
                     suffix,

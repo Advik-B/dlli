@@ -7,6 +7,7 @@ use super::{Cx, Nav, PanelId, RowAct, Sel, filter_row, shown_name, thousands};
 use crate::pe::PeDoc;
 use crate::tui::dock::BodyOut;
 use crate::tui::grid::Ink;
+use crate::tui::icons::FILE_BINARY;
 use crate::tui::list::ListOpts;
 use crate::tui::table::Col;
 use crate::tui::theme::pal;
@@ -68,7 +69,7 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
         tree_rows.push(TreeRow {
             depth: 0,
             open: Some(open),
-            icon: None,
+            icon: Some((FILE_BINARY, if m.delay { p.fg_muted } else { p.highlight })),
             label: m.name.clone(),
             ink: Ink::new(p.fg).bold(),
             suffix: Some((suffix, Ink::new(p.fg_muted))),
