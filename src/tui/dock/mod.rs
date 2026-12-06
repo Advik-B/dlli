@@ -187,6 +187,37 @@ fn clamp_size(size: usize, total: usize, min: usize) -> usize {
     size.clamp(min, (total / 2).max(min))
 }
 
+/// Columns the side regions may share: the centre keeps at least half.
+fn side_room(cols: usize, handles: usize) -> usize {
+    (cols / 2).saturating_sub(handles)
+}
+
+/// The left and right regions' widths, 0 for an empty one. When the two
+/// want more than `side_room` (a small window), both give way in
+/// proportion, to no less than 8 columns each.
+fn side_widths<P: Panel>(l: &Layout<P>, cols: usize) -> (usize, usize) {
+    let want = |r: &Region<P>| {
+        if r.panels.is_empty() {
+            0
+        } else {
+            clamp_size(r.size, cols, 8)
+        }
+    };
+    let (lw, rw) = (want(&l.left), want(&l.right));
+    let room = side_room(cols, usize::from(lw > 0) + usize::from(rw > 0));
+    if lw + rw <= room {
+        return (lw, rw);
+    }
+    let fit = |w: usize| {
+        if w == 0 {
+            0
+        } else {
+            (w * room / (lw + rw)).max(8)
+        }
+    };
+    (fit(lw), fit(rw))
+}
+
 fn geometry<P: Panel>(rect: Rect, l: &Layout<P>) -> Geo {
     let cols = fit_cols(rect.width());
     let rows = fit_rows(rect.height());
@@ -197,10 +228,11 @@ fn geometry<P: Panel>(rect: Rect, l: &Layout<P>) -> Geo {
     let xmax = x0 + cols as f32 * CW;
     let ymax = y0 + rows as f32 * CH;
 
+    let (lw, rw) = side_widths(l, cols);
     let mut mid_l = x0;
     let mut mid_r = xmax;
-    if !l.left.panels.is_empty() {
-        let w = clamp_size(l.left.size, cols, 8) as f32 * CW;
+    if lw > 0 {
+        let w = lw as f32 * CW;
         regions.push((
             Side::Left,
             Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x0 + w, ymax)),
@@ -211,8 +243,8 @@ fn geometry<P: Panel>(rect: Rect, l: &Layout<P>) -> Geo {
         ));
         mid_l = x0 + w + CW;
     }
-    if !l.right.panels.is_empty() {
-        let w = clamp_size(l.right.size, cols, 8) as f32 * CW;
+    if rw > 0 {
+        let w = rw as f32 * CW;
         regions.push((
             Side::Right,
             Rect::from_min_max(Pos2::new(xmax - w, y0), Pos2::new(xmax, ymax)),
@@ -358,13 +390,32 @@ pub fn dock<P: Panel>(
             });
         }
         if let Some(pos) = resp.interact_pointer_pos().filter(|_| resp.dragged()) {
-            let r = layout.region_mut(*side);
-            r.size = match side {
-                Side::Left => ((pos.x - rect.min.x) / CW).round().max(8.0) as usize,
-                Side::Right => ((rect.max.x - pos.x) / CW).round().max(8.0) as usize,
-                Side::Bottom => ((rect.max.y - pos.y) / CH).round().max(4.0) as usize,
-                Side::Center => r.size,
-            };
+            // The other side keeps the width it shows, and this one takes
+            // at most what's left of the room, so the handle stays under
+            // the pointer in a small window too.
+            let cols = fit_cols(rect.width());
+            let (lw, rw) = side_widths(layout, cols);
+            let room = side_room(cols, usize::from(lw > 0) + usize::from(rw > 0));
+            match side {
+                Side::Left => {
+                    let c = ((pos.x - rect.min.x) / CW).round().max(0.0) as usize;
+                    if rw > 0 {
+                        layout.right.size = rw;
+                    }
+                    layout.left.size = c.min(room.saturating_sub(rw)).max(8);
+                }
+                Side::Right => {
+                    let c = ((rect.max.x - pos.x) / CW).round().max(0.0) as usize;
+                    if lw > 0 {
+                        layout.left.size = lw;
+                    }
+                    layout.right.size = c.min(room.saturating_sub(lw)).max(8);
+                }
+                Side::Bottom => {
+                    layout.bottom.size = ((rect.max.y - pos.y) / CH).round().max(4.0) as usize;
+                }
+                Side::Center => {}
+            }
         }
         let on = resp.hovered() || resp.dragged();
         let t = motion::tween(
@@ -858,6 +909,28 @@ mod tests {
         assert!(l.is_open(T::A) && l.is_shown(T::A));
         l.remove(T::A);
         assert!(!l.is_open(T::A));
+    }
+
+    /// At 80 columns, sides that asked for 35 and 30 leave the centre half.
+    #[test]
+    fn a_small_window_keeps_half_for_the_centre() {
+        let mut l = layout();
+        l.left.size = 35;
+        l.right = Region::new(vec![T::C], 30);
+        l.bottom.panels.clear();
+        let width = |cols: f32| {
+            let g = geometry(
+                Rect::from_min_size(Pos2::ZERO, Vec2::new(cols * CW, 24.0 * CH)),
+                &l,
+            );
+            let w = |s| g.regions.iter().find(|(x, _)| *x == s).unwrap().1.width() / CW;
+            (w(Side::Left), w(Side::Right), w(Side::Center))
+        };
+        let (lw, rw, cw) = width(80.0);
+        assert!(cw >= 40.0, "{lw} {rw} {cw}");
+        assert!(lw > rw && rw >= 8.0, "{lw} {rw}");
+        // With room to spare, each side is as wide as it asked.
+        assert_eq!(width(200.0), (35.0, 30.0, 133.0));
     }
 
     #[test]
