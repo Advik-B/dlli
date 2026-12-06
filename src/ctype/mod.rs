@@ -15,6 +15,7 @@ pub mod format;
 pub mod layout;
 pub mod luameta;
 mod merge;
+pub mod sal;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Conv {
@@ -164,6 +165,18 @@ pub struct Enum {
 pub struct Param {
     pub name: Option<String>,
     pub ty: Type,
+    /// Which way a pointer's data goes, from SAL or the metadata.
+    pub sal: sal::Sal,
+}
+
+impl Param {
+    pub fn new(name: Option<String>, ty: Type) -> Param {
+        Param {
+            name,
+            ty,
+            sal: sal::Sal::default(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -347,11 +360,15 @@ impl TypeDb {
     }
 
     /// The whole prototype: `BOOL __stdcall GetFoo(LPCWSTR name, DWORD* size)`.
+    /// `s` as C, with SAL on the parameters that have it.
     pub fn prototype(&self, s: &Sig) -> String {
         let params: Vec<String> = s
             .params
             .iter()
-            .map(|p| self.spell(&p.ty, p.name.as_deref().unwrap_or("")))
+            .map(|p| {
+                let sal = p.sal.spell(&s.params);
+                sal + &self.spell(&p.ty, p.name.as_deref().unwrap_or(""))
+            })
             .collect();
         let mut params = params.join(", ");
         if s.variadic {

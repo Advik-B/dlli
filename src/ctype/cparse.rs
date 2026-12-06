@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 use super::layout::{Member, lay_out};
-use super::{Conv, Enum, Param, Record, RecordKind, Sig, Type, TypeDb};
+use super::{Conv, Enum, Param, Record, RecordKind, Sig, Type, TypeDb, sal};
 
 pub const PRELUDE: &str = include_str!("prelude.h");
 
@@ -535,6 +535,8 @@ struct P<'a> {
     pack_stack: Vec<u32>,
     extern_depth: u32,
     docs: Docs,
+    /// What the SAL annotations skipped since `params` last took them said.
+    sal: Vec<sal::Part>,
 }
 
 fn conv_keyword(s: &str) -> Option<Conv> {
@@ -660,6 +662,32 @@ fn sal(s: &str) -> bool {
             .any(|p| s.starts_with(p) && !s.starts_with("__int") && s != "__inline")
 }
 
+/// A parameter's SAL from its annotations, with a size's name found among
+/// `params`. Only a pointer keeps it.
+fn sal_of(params: &[Param], parts: Vec<sal::Part>) -> sal::Sal {
+    let Some(first) = parts.first() else {
+        return sal::Sal::default();
+    };
+    let size = parts.iter().find_map(|p| {
+        let (arg, bytes) = p.size.as_ref()?;
+        let count = match arg {
+            sal::Arg::Const(n) => sal::Count::Const(*n),
+            sal::Arg::Name(n) => {
+                sal::Count::Param(params.iter().position(|q| q.name.as_deref() == Some(n))?)
+            }
+        };
+        Some(sal::Size {
+            count,
+            bytes: *bytes,
+        })
+    });
+    sal::Sal {
+        dir: Some(first.dir),
+        opt: parts.iter().any(|p| p.opt),
+        size,
+    }
+}
+
 fn decay(t: Type) -> Type {
     match t.bare() {
         Type::Array(e, _) => Type::ptr((**e).clone()),
@@ -712,6 +740,7 @@ impl<'a> P<'a> {
             pack_stack: Vec::new(),
             extern_depth: 0,
             docs: Docs::default(),
+            sal: Vec::new(),
         }
     }
 
@@ -1035,9 +1064,33 @@ impl<'a> P<'a> {
     }
 
     fn skip_annotation(&mut self) {
+        let word = self.ident().map(str::to_owned);
         self.i += 1;
+        let arg = self.first_arg();
         if self.is("(") {
             self.skip_balanced("(", ")");
+        }
+        if let Some(part) = word.and_then(|w| sal::read(&w, arg)) {
+            self.sal.push(part);
+        }
+    }
+
+    /// The first argument in the `(...)` ahead, when it's a name, `*name`
+    /// or a number (a SAL size).
+    fn first_arg(&self) -> Option<sal::Arg> {
+        if !self.is("(") {
+            return None;
+        }
+        let toks: Vec<&Tok> = self.toks[self.i + 1..]
+            .iter()
+            .map(|(t, _)| t)
+            .take_while(|t| !matches!(t, Tok::Punct(",") | Tok::Punct(")")))
+            .take(3)
+            .collect();
+        match toks.as_slice() {
+            [Tok::Ident(n)] | [Tok::Punct("*"), Tok::Ident(n)] => Some(sal::Arg::Name(n.clone())),
+            [Tok::Num(n)] => u32::try_from(*n).ok().map(sal::Arg::Const),
+            _ => None,
         }
     }
 
@@ -1476,20 +1529,27 @@ impl<'a> P<'a> {
             return Ok((params, false));
         }
         let mut variadic = false;
+        // Each parameter's SAL, its size still a name.
+        let mut sals: Vec<Vec<sal::Part>> = Vec::new();
         loop {
             if self.eat("...") {
                 variadic = true;
                 self.expect(")")?;
                 break;
             }
+            self.sal.clear();
             let spec = self.specifiers()?;
+            // Before the declarator, which may hold parameters of its own.
+            let mut parts = std::mem::take(&mut self.sal);
             let mut d = self.declarator()?;
+            parts.append(&mut self.sal);
             set_conv(&mut d.ops, d.conv);
             let ty = decay(apply(spec.ty, d.ops));
             if matches!(ty, Type::Void) {
                 return Err(self.err("a parameter can't be `void`"));
             }
-            params.push(Param { name: d.name, ty });
+            params.push(Param::new(d.name, ty));
+            sals.push(parts);
             if self.eat("=") {
                 self.skip_initializer();
             }
@@ -1498,6 +1558,11 @@ impl<'a> P<'a> {
             }
             self.expect(")")?;
             break;
+        }
+        for (k, parts) in sals.into_iter().enumerate() {
+            if params[k].ty.pointee().is_some() {
+                params[k].sal = sal_of(&params, parts);
+            }
         }
         Ok((params, variadic))
     }
@@ -1695,7 +1760,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             proto(&d, "GetComputerNameW"),
-            "BOOL __stdcall GetComputerNameW(LPWSTR lpBuffer, LPDWORD nSize)"
+            "BOOL __stdcall GetComputerNameW(_Out_writes_opt_(*nSize) LPWSTR lpBuffer, _Inout_ LPDWORD nSize)"
         );
         let p = &d.funcs["printf"];
         assert!(p.variadic);
@@ -1717,6 +1782,7 @@ mod tests {
         parse(
             &mut d,
             "
+            void Each(_In_opt_ void (*cb)(_Out_ int *x), _Inout_ int *n, __in DWORD k);
             typedef BOOL (CALLBACK *ENUMPROC)(HWND, LPARAM);
             BOOL WINAPI EnumThings(ENUMPROC cb, LPARAM lp);
             int (*table)[3];
@@ -1731,6 +1797,16 @@ mod tests {
         assert_eq!(sig.conv, Conv::Stdcall);
         assert_eq!(sig.params.len(), 2);
         assert!(d.funcs["EnumThings"].params[0].ty.is_alias("ENUMPROC"));
+        // A callback's parameters keep their own SAL; a DWORD keeps none.
+        assert_eq!(
+            proto(&d, "Each"),
+            "void __cdecl Each(_In_opt_ void __cdecl (*cb)(int* x), _Inout_ int* n, DWORD k)"
+        );
+        let Type::Ptr(f) = d.funcs["Each"].params[0].ty.clone() else {
+            panic!()
+        };
+        let Type::Fn(cb) = *f else { panic!() };
+        assert_eq!(cb.params[0].sal.dir, Some(sal::Dir::Out));
     }
 
     #[test]

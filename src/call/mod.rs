@@ -439,12 +439,7 @@ impl CallView {
         let winmd = sigs::winmd::status(ptr);
         sigs::winmd::check_for_update();
         let pdb_pending = sources.pdb_pending() || winmd == sigs::winmd::Status::Loading;
-        let fresh: Args = res
-            .sig
-            .params
-            .iter()
-            .map(|p| (p.ty.clone(), default_value(&res.db, &p.ty)))
-            .collect();
+        let fresh: Args = args::starting(&res.db, &res.sig.params);
         let key = (doc.path.clone(), res.sig.name.clone());
         let args = match self.saved.get(&key) {
             // Extra `...` arguments stay while the declared ones still fit.

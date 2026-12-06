@@ -546,6 +546,14 @@ pub(super) fn ui(
         .as_ref()
         .and_then(|e| rows.iter().position(|r| r.path == e.path));
     let is_extra = |r: &Row| r.depth == 0 && r.path[0] >= declared;
+    // `in`, `out` or `in out`, from the argument's SAL.
+    let tags: Vec<Option<&str>> = rows
+        .iter()
+        .map(|r| {
+            let p = t.res.sig.params.get(r.path[0]).filter(|_| r.depth == 0)?;
+            p.sal.tag()
+        })
+        .collect();
     // Where the value and its ▾ go in a row.
     let cells = |r: &Row, row: Rect| {
         let right = row.max.x - if is_extra(r) { 4.0 * CW } else { CW };
@@ -607,7 +615,14 @@ pub(super) fn ui(
                     } else {
                         Ink::new(muted).plain()
                     };
-                    term.text(Pos2::new(x + CW, r.min.y), &truncate(&row.ty, room), ink);
+                    let (mut tx, mut room) = (x + CW, room);
+                    if let Some(tag) = tags[st.index]
+                        && room > tag.len() + 4
+                    {
+                        tx = term.text(Pos2::new(tx, r.min.y), tag, Ink::new(accent).plain()) + CW;
+                        room -= tag.len() + 1;
+                    }
+                    term.text(Pos2::new(tx, r.min.y), &truncate(&row.ty, room), ink);
                 }
                 if is_extra(row) {
                     term.text(Pos2::new(r.max.x - 3.0 * CW, r.min.y), "×", Ink::new(muted));

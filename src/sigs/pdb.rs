@@ -645,10 +645,7 @@ impl<'t> Convert<'_, 't> {
     ) -> Result<Sig, String> {
         let mut params = Vec::new();
         if let Some(t) = this {
-            params.push(Param {
-                name: Some("this".into()),
-                ty: self.ty(t)?,
-            });
+            params.push(Param::new(Some("this".into()), self.ty(t)?));
         }
         let mut variadic = false;
         if let TypeData::ArgumentList(a) = self.data(args)? {
@@ -658,10 +655,7 @@ impl<'t> Convert<'_, 't> {
                     variadic = true;
                     continue;
                 }
-                params.push(Param {
-                    name: None,
-                    ty: self.ty(t)?,
-                });
+                params.push(Param::new(None, self.ty(t)?));
             }
         }
         let ret = match ret {

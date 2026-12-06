@@ -360,14 +360,8 @@ int First(void);
             conv: Conv::Cdecl,
             ret: Type::Void,
             params: vec![
-                Param {
-                    name: Some("a".into()),
-                    ty: Type::Void,
-                },
-                Param {
-                    name: None,
-                    ty: Type::Void,
-                },
+                Param::new(Some("a".into()), Type::Void),
+                Param::new(None, Type::Void),
             ],
             variadic: false,
         };

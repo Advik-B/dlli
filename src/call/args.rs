@@ -10,7 +10,8 @@ use crate::ctype::encode::{Pointer, Value, default_ptr, default_value};
 use crate::ctype::format::{
     escape, float_text, int_text, parse_float, parse_int, ptr_text, unescape,
 };
-use crate::ctype::{RecordKind, Type, TypeDb};
+use crate::ctype::sal::{Count, Dir};
+use crate::ctype::{Param, RecordKind, Type, TypeDb};
 
 /// Elements of an array shown as rows.
 const ROWS_MAX: usize = 256;
@@ -430,6 +431,69 @@ pub fn cycle(db: &TypeDb, args: &mut Args, path: &[usize], dir: i32) -> bool {
     choose(db, args, path, k)
 }
 
+/// What a call's arguments start as: zero, and what each pointer's SAL
+/// asks for. An optional input starts NULL; an output with a size starts
+/// as a buffer, and the argument that gives the size holds its size.
+pub fn starting(db: &TypeDb, params: &[Param]) -> Args {
+    let mut args: Args = params
+        .iter()
+        .map(|p| (p.ty.clone(), start(db, p)))
+        .collect();
+    for (k, p) in params.iter().enumerate() {
+        let (Some(size), Some(to)) = (p.sal.size, p.ty.pointee()) else {
+            continue;
+        };
+        let (Count::Param(j), Value::Ptr(Pointer::Buf(n))) = (size.count, &args[k].1) else {
+            continue;
+        };
+        let n = i64::from(*n) * if size.bytes { elem_size(db, to) } else { 1 };
+        let Some((ty, v)) = args.get_mut(j) else {
+            continue;
+        };
+        // The size itself, or what it points at (`_Inout_ LPDWORD nSize`).
+        let (ty, x) = match (v, ty.pointee()) {
+            (Value::Int(x), _) => (ty.clone(), x),
+            (Value::Ptr(Pointer::To(b)), Some(t)) => match &mut **b {
+                Value::Int(x) => (t.clone(), x),
+                _ => continue,
+            },
+            _ => continue,
+        };
+        if in_range(db, &ty, n).is_ok() {
+            *x = n;
+        }
+    }
+    args
+}
+
+fn elem_size(db: &TypeDb, t: &Type) -> i64 {
+    i64::from(db.size_of(t).max(1))
+}
+
+fn start(db: &TypeDb, p: &Param) -> Value {
+    let Some(to) = p.ty.pointee() else {
+        return default_value(db, &p.ty);
+    };
+    let text = matches!(to.bare(), Type::Char8 | Type::Char16);
+    match (p.sal.dir, p.sal.size) {
+        (Some(Dir::Out | Dir::InOut), Some(size))
+            if text || matches!(to.bare(), Type::Void) || db.complete(to) =>
+        {
+            let n = match size.count {
+                Count::Const(c) if size.bytes => c / elem_size(db, to) as u32,
+                Count::Const(c) => c,
+                Count::Param(_) if text => 260,
+                // Bytes: `void*`, `BYTE*`.
+                Count::Param(_) if db.size_of(to) <= 1 => 256,
+                Count::Param(_) => 16,
+            };
+            Value::Ptr(Pointer::Buf(n.clamp(1, 1 << 16)))
+        }
+        (Some(Dir::In | Dir::InOut), _) if p.sal.opt && !text => Value::Ptr(Pointer::Null),
+        _ => default_value(db, &p.ty),
+    }
+}
+
 /// Whether `v` has the shape of a `ty`: values kept from before your
 /// declarations changed are used again only if they still fit.
 pub fn fits(db: &TypeDb, ty: &Type, v: &Value) -> bool {
@@ -484,6 +548,57 @@ mod tests {
             .collect();
         let names = sig.params.iter().map(|p| p.name.clone().unwrap()).collect();
         (db, args, names)
+    }
+
+    #[test]
+    fn sal_sets_where_arguments_start() {
+        let mut db = TypeDb::with_prelude(8);
+        parse(
+            &mut db,
+            "BOOL WINAPI Read(_In_ HANDLE h, _Out_writes_bytes_opt_(n) LPVOID buf, _In_ DWORD n,
+                 _Out_opt_ LPDWORD got, _Inout_opt_ LPSYSTEMTIME st, _In_opt_ LPCWSTR name);
+             BOOL WINAPI Name(_Out_writes_to_opt_(*size, *size + 1) LPWSTR buf, _Inout_ LPDWORD size);
+             void Fill(_Out_writes_(n) DWORD *out, BYTE n, _Out_writes_(8) DWORD *eight,
+                       _Out_writes_(m) BYTE *bytes, int m);",
+            Mode::C,
+        )
+        .unwrap();
+        let text = |f: &str| -> Vec<String> {
+            let sig = &db.funcs[f];
+            starting(&db, &sig.params)
+                .iter()
+                .map(|(t, v)| super::text(&db, t, v))
+                .collect()
+        };
+        // A buffer whose size the next argument gives; an optional input is NULL.
+        let read = text("Read");
+        assert_eq!(read[1], text_of(&db, Pointer::Buf(256)));
+        assert_eq!(read[2], "256");
+        assert_eq!(read[4], "NULL");
+        // An optional out stays a new DWORD; a string stays a string.
+        assert_eq!(read[3], "→ 0");
+        assert_eq!(read[5], "\"\"");
+        // The size behind a pointer.
+        let name = text("Name");
+        assert_eq!(name[0], text_of(&db, Pointer::Buf(260)));
+        let sig = &db.funcs["Name"];
+        let a = starting(&db, &sig.params);
+        let Value::Ptr(Pointer::To(b)) = &a[1].1 else {
+            panic!()
+        };
+        assert_eq!(**b, Value::Int(260));
+        // Elements, not bytes; and a constant size.
+        let a = starting(&db, &db.funcs["Fill"].params);
+        assert_eq!(a[0].1, Value::Ptr(Pointer::Buf(16)));
+        assert_eq!(a[1].1, Value::Int(16));
+        assert_eq!(a[2].1, Value::Ptr(Pointer::Buf(8)));
+        assert_eq!(a[3].1, Value::Ptr(Pointer::Buf(256)));
+        assert_eq!(a[4].1, Value::Int(256));
+    }
+
+    fn text_of(db: &TypeDb, p: Pointer) -> String {
+        let ty = Type::ptr(Type::Void);
+        super::text(db, &ty, &Value::Ptr(p))
     }
 
     #[test]

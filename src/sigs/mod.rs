@@ -441,10 +441,7 @@ fn from_code(raw: &str, s: &infer::Shape, ptr: u32) -> Sig {
             .params
             .iter()
             .enumerate()
-            .map(|(i, &k)| Param {
-                name: Some(format!("arg{}", i + 1)),
-                ty: ty(k),
-            })
+            .map(|(i, &k)| Param::new(Some(format!("arg{}", i + 1)), ty(k)))
             .collect(),
         variadic: s.variadic,
     }
@@ -465,9 +462,11 @@ pub fn guess(raw: &str, ptr: u32) -> Sig {
                 Conv::Stdcall
             },
             (0..bytes / 4)
-                .map(|i| Param {
-                    name: Some(format!("arg{}", i + 1)),
-                    ty: Type::alias("DWORD", Type::int(4, false)),
+                .map(|i| {
+                    Param::new(
+                        Some(format!("arg{}", i + 1)),
+                        Type::alias("DWORD", Type::int(4, false)),
+                    )
                 })
                 .collect(),
         ),

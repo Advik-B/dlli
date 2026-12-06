@@ -63,10 +63,7 @@ fn msvc(db: &mut TypeDb, name: &str) -> Option<Sig> {
     let mut ps = Vec::new();
     if member {
         // The object the method runs on.
-        ps.push(Param {
-            name: Some("this".into()),
-            ty: Type::ptr(Type::Void),
-        });
+        ps.push(Param::new(Some("this".into()), Type::ptr(Type::Void)));
     }
     let mut variadic = false;
     for t in &args(params) {
@@ -74,10 +71,7 @@ fn msvc(db: &mut TypeDb, name: &str) -> Option<Sig> {
             variadic = true;
             continue;
         }
-        ps.push(Param {
-            name: None,
-            ty: ty(db, t)?,
-        });
+        ps.push(Param::new(None, ty(db, t)?));
     }
     let ret = match ret.as_ref() {
         M::None => Type::Void,

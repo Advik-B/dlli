@@ -38,6 +38,13 @@ Its arguments are under that, as a tree:
 | F5 or ctrl+enter | run it |
 | esc | stop a run |
 
+A pointer whose declaration has a SAL annotation (`_In_`, `_Out_`,
+`_Inout_`) is tagged `in`, `out` or `in out`, and starts as it says. An
+optional input (`_In_opt_`) starts NULL. An output with a size
+(`_Out_writes_(n)`, `_Out_writes_bytes_(n)`) starts as a buffer to fill,
+and its size argument starts at that buffer's size: ReadFile opens with a
+256-byte buffer and 256 in `nNumberOfBytesToRead`.
+
 The run's result shows under the Run button, and in RESULTS and the
 history. Presets ▾ saves the arguments under a name, and puts them back.
 Presets and history are kept in `calls\<file>.toml` beside dlli.exe.
@@ -55,6 +62,10 @@ the return, but not which pointer or struct. They're grouped under "Read
 from its machine code". Lines marked `// dlli:guess` are guesses. Check
 both (see [scripts](scripts.md#declarations)). In the Call window's list,
 ◎ marks one read from the code and ○ a guess.
+
+Prototypes from Windows metadata carry its SAL on their pointers, such
+as `_Out_writes_bytes_opt_(nNumberOfBytesToRead)`, so the Call sheet
+reads them back from the header. Write your own the same way.
 
 Functions from Windows metadata get Microsoft's docs in a comment above
 them, and the line's mark ends in `doc:` and a check of that comment.

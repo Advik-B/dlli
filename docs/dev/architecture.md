@@ -76,7 +76,13 @@ instead, and the 32-bit build goes the other way to `dlli-x64.exe` or
   the code (`Sources::script`): LuaJIT would trust it and call with junk
   arguments. Calling one says so and names the file to fix.
 - **`ctype/`: C types as plain data.** It holds the parser (`cparse`), MSVC
-  layout, and the encoding and decoding of values to and from raw memory. It
+  layout, and the encoding and decoding of values to and from raw memory.
+  A pointer parameter keeps its SAL (`sal.rs`): its direction, whether
+  it's optional and which argument gives its buffer's size. winmd fills
+  it from the metadata's `[In]`/`[Out]`/`[Optional]`, `NativeArrayInfo`
+  and `MemorySize`; `prototype` writes it into headers and `cparse` reads
+  it back. The Call sheet starts arguments from it (`call::args::starting`).
+  `cdef` leaves it out, as LuaJIT can't read it. It
   also generates Lua `ffi.cdef` text and type stubs (`cdef`, `luameta`).
   Neither the runner nor the session parse C themselves.
 - **`runner/`, `session/` and `dlglive/`: the child sides.** Each has a

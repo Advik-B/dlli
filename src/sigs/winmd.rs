@@ -14,13 +14,16 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use windows_metadata::reader::{Index, MethodDef, ParamDirection, TypeCategory, TypeDef};
+use windows_metadata::reader::{
+    Index, MethodDef, MethodParam, ParamDirection, TypeCategory, TypeDef,
+};
 use windows_metadata::{
     FieldAttributes, HasAttributes, MethodCallAttributes, PInvokeAttributes, TypeAttributes,
     TypeName, Value,
 };
 
 use crate::ctype::layout::{Member, lay_out};
+use crate::ctype::sal::{Count, Dir, Sal, Size};
 use crate::ctype::{Conv, Enum, Param, Record, RecordKind, Sig, Type, TypeDb};
 
 const FILE: &str = "Windows.Win32.winmd";
@@ -255,6 +258,30 @@ struct Convert<'i, 'a> {
     memo: HashMap<String, Type>,
 }
 
+/// A parameter's buffer size, from `NativeArrayInfo` (elements) or
+/// `MemorySize` (bytes), when it's a constant or another of the `n` parameters.
+fn buffer_size(p: &MethodParam, n: usize) -> Option<Size> {
+    p.attributes().find_map(|a| {
+        let bytes = match a.name() {
+            "NativeArrayInfoAttribute" => false,
+            "MemorySizeAttribute" => true,
+            _ => return None,
+        };
+        let count = a.value().iter().find_map(|(name, v)| {
+            let x = int(v)?;
+            match name.as_str() {
+                "CountParamIndex" | "BytesParamIndex" => {
+                    let k = usize::try_from(x).ok()?;
+                    (k < n).then_some(Count::Param(k))
+                }
+                "CountConst" => u32::try_from(x).ok().filter(|&c| c > 0).map(Count::Const),
+                _ => None,
+            }
+        })?;
+        Some(Size { count, bytes })
+    })
+}
+
 fn int(v: &Value) -> Option<i64> {
     Some(match v {
         Value::Bool(b) => *b as i64,
@@ -276,15 +303,25 @@ fn int(v: &Value) -> Option<i64> {
 impl<'i> Convert<'i, '_> {
     fn sig(&mut self, m: &MethodDef<'i>) -> Option<Sig> {
         let s = m.signature(&[]);
-        // (sequence, name, input only): the metadata keeps `const` in the
-        // parameter's attributes, not its type (AddAtomW takes a PWSTR).
-        let rows: Vec<(u16, String, bool)> = m
+        // (sequence, name, input only, SAL): the metadata keeps `const` in
+        // the parameter's attributes, not its type (AddAtomW takes a PWSTR).
+        let rows: Vec<(u16, String, bool, Sal)> = m
             .params()
             .filter(|p| p.sequence() > 0)
             .map(|p| {
                 let input =
                     p.direction() == ParamDirection::Input || p.has_attribute("ConstAttribute");
-                (p.sequence(), p.name().to_owned(), input)
+                let sal = Sal {
+                    dir: match p.direction() {
+                        ParamDirection::Input => Some(Dir::In),
+                        ParamDirection::Output => Some(Dir::Out),
+                        ParamDirection::InputOutput => Some(Dir::InOut),
+                        ParamDirection::Unspecified => None,
+                    },
+                    opt: p.is_optional(),
+                    size: buffer_size(&p, s.types.len()),
+                };
+                (p.sequence(), p.name().to_owned(), input, sal)
             })
             .collect();
         let mut params = Vec::new();
@@ -294,10 +331,12 @@ impl<'i> Convert<'i, '_> {
             if row.is_some_and(|r| r.2) {
                 ty = self.constant(ty);
             }
-            params.push(Param {
-                name: row.map(|r| r.1.clone()),
-                ty,
-            });
+            let mut p = Param::new(row.map(|r| r.1.clone()), ty);
+            // Only a pointer's data has a direction worth saying.
+            if p.ty.pointee().is_some() {
+                p.sal = row.map(|r| r.3).unwrap_or_default();
+            }
+            params.push(p);
         }
         let cdecl = m
             .impl_map()
@@ -687,6 +726,29 @@ mod tests {
         // PWSTR is the prelude's, so it reads as a string buffer.
         assert!(s.params[0].ty.is_alias("PWSTR"));
         assert_eq!(s.params[1].ty, Type::ptr(Type::int(4, false)));
+        // Directions, and the size the buffer's length is in.
+        let s = Sig {
+            name: "GetComputerNameW".into(),
+            ..s
+        };
+        assert_eq!(
+            db.prototype(&s),
+            "BOOL __stdcall GetComputerNameW(_Out_writes_opt_(*nSize) PWSTR lpBuffer, _Inout_ unsigned int* nSize)"
+        );
+        let (s, _) = w
+            .function(&mut db, "kernel32.dll", true, "ReadFile")
+            .unwrap();
+        let sal: Vec<String> = s.params.iter().map(|p| p.sal.spell(&s.params)).collect();
+        assert_eq!(
+            sal,
+            [
+                "_In_ ",
+                "_Out_writes_bytes_opt_(nNumberOfBytesToRead) ",
+                "",
+                "_Out_opt_ ",
+                "_Inout_opt_ "
+            ]
+        );
 
         // A struct the prelude already has is used as is.
         let (s, _) = w
