@@ -197,6 +197,8 @@ pub struct PeDoc {
     pub rich: Option<Rich>,
     /// None when there's no TLS directory.
     pub tls: Option<Tls>,
+    /// Checked in the background after loading.
+    pub signature: super::sign::Signature,
 }
 
 /// Bytes appended past the image: an installer's payload, a game's data.

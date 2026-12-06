@@ -10,6 +10,7 @@ pub mod model;
 pub mod parse;
 pub mod res;
 pub mod scan;
+pub mod sign;
 
 #[allow(unused_imports)]
 pub use model::*;

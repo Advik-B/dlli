@@ -1242,6 +1242,7 @@ dependencies = [
  "toml",
  "toml_edit 0.22.27",
  "ureq",
+ "verifysign",
  "which",
  "windows 0.101.0",
  "windows-core 0.101.0",
@@ -5565,6 +5566,16 @@ dependencies = [
  "hashbrown 0.17.2",
  "png",
  "vello_common",
+]
+
+[[package]]
+name = "verifysign"
+version = "1.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a6efd25aadc22c756a9012267fae0b130278d335d6ceb512ec02ce82029b5ca9"
+dependencies = [
+ "core-foundation 0.10.1",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

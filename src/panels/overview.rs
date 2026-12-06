@@ -11,7 +11,7 @@ use crate::tui::grid::{CH, CW, Ink, Term, fit_rows, truncate, width};
 use crate::tui::motion::{self, Ease};
 use crate::tui::theme::pal;
 use crate::tui::tokens;
-use crate::tui::widgets::{Tone, badge, heat, tooltip};
+use crate::tui::widgets::{Tone, badge, heat, spinner, tooltip};
 
 /// Something on the page that does something when clicked: `cols` cells
 /// of text at `pos`. The caller draws it, underlined while hovered.
@@ -420,6 +420,68 @@ fn identity(ui: &Ui, pg: &mut Page, doc: &PeDoc, cx: &mut Cx, id: Id) {
     let vx = pg.x + 17.0 * CW;
     let room = pg.cols().saturating_sub(17);
     let label = |y: f32, k: &str| t.text(Pos2::new(pg.x, y), k, Ink::new(p.fg_muted));
+
+    // Signature: Windows' verdict, which comes in after loading.
+    label(pg.y, "Signature");
+    {
+        use crate::pe::sign::Signature;
+        let (text, color, tip) = match &doc.signature {
+            Signature::Checking => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                (
+                    format!("{} checking", spinner(ctx)),
+                    p.fg_muted,
+                    "Windows is checking the signature.".to_owned(),
+                )
+            }
+            Signature::Signed {
+                by,
+                issuer,
+                thumbprint,
+                catalog,
+            } => (
+                format!(
+                    "✓ signed by {by} ({})",
+                    if *catalog { "catalog" } else { "embedded" }
+                ),
+                p.success,
+                format!(
+                    "{}{}Certificate thumbprint (SHA-1) {thumbprint}. Revocation isn't checked.",
+                    if *catalog {
+                        "Listed in a Windows catalog, as System32's files are. "
+                    } else {
+                        "Signed in the file. "
+                    },
+                    issuer
+                        .as_ref()
+                        .map(|i| format!("Issued by {i}. "))
+                        .unwrap_or_default(),
+                ),
+            ),
+            Signature::Unsigned => (
+                "• unsigned".to_owned(),
+                p.fg_muted,
+                "No signature in the file, and no Windows catalog lists it.".to_owned(),
+            ),
+            Signature::Invalid(why) => (
+                format!("* error: {why}"),
+                p.error,
+                "Windows refuses this signature.".to_owned(),
+            ),
+        };
+        let shown = truncate(&text, room);
+        let resp = ui.interact(
+            Rect::from_min_size(
+                Pos2::new(vx, pg.y),
+                Vec2::new(width(&shown) as f32 * CW, CH),
+            ),
+            id.with("signature"),
+            Sense::hover(),
+        );
+        tooltip(ctx, &resp, &tip);
+        t.text(Pos2::new(vx, pg.y), &shown, Ink::new(color));
+    }
+    pg.y += CH;
 
     // imphash: click copies it.
     label(pg.y, "imphash");

@@ -646,6 +646,7 @@ macro_rules! bitness {
                     warnings,
                     imphash: None,
                     overlay: None,
+                    signature: crate::pe::sign::Signature::Checking,
                     rich: file.rich_structure().ok().map(|r| Rich {
                         tools: r
                             .records()

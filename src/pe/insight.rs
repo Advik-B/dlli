@@ -42,6 +42,11 @@ pub fn imphash(doc: &PeDoc) -> Option<String> {
     Some(digest.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// Whether the certificate table holds anything: a signature in the file.
+pub fn has_signature(doc: &PeDoc) -> bool {
+    doc.data_dirs.iter().any(|d| d.index == 4 && d.size != 0)
+}
+
 /// Data past the end of the last section's bytes, leaving out a signature
 /// that ends the file (a signed installer's payload sits before it): where
 /// it starts and how long it is.

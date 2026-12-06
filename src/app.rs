@@ -79,6 +79,8 @@ pub struct App {
     loading: Option<(PathBuf, Receiver<Loaded>)>,
     /// The open file's strings and block entropy, still being found.
     scan: Option<crate::pe::scan::Scan>,
+    /// The open file's signature check, until it answers.
+    sign: Option<crate::pe::sign::Check>,
     failed: bool,
     generation: u64,
     focused: PanelId,
@@ -126,6 +128,7 @@ impl App {
             deps: None,
             loading: None,
             scan: None,
+            sign: None,
             failed: false,
             panel_rows: Default::default(),
             generation: 0,
@@ -253,6 +256,17 @@ impl App {
         self.failed = false;
     }
 
+    /// Takes in the signature check's answer, once there is one.
+    fn poll_sign(&mut self) {
+        let (Some(check), Some(doc)) = (&self.sign, &mut self.doc) else {
+            return;
+        };
+        if let Some(s) = check.poll() {
+            doc.signature = s;
+            self.sign = None;
+        }
+    }
+
     /// Takes in what the background scan found since last frame.
     fn poll_scan(&mut self) {
         let (Some(job), Some(doc)) = (&mut self.scan, &mut self.doc) else {
@@ -307,6 +321,12 @@ impl App {
                     doc.bytes.clone(),
                     crate::pe::parse::raw_ranges(&doc),
                     doc.overlay.as_ref().map(|o| (o.at, o.len)),
+                    move || wake.request_repaint(),
+                ));
+                let wake = ctx.clone();
+                self.sign = Some(crate::pe::sign::Check::start(
+                    doc.path.clone(),
+                    crate::pe::insight::has_signature(&doc),
                     move || wake.request_repaint(),
                 ));
                 self.doc = Some(*doc);
@@ -589,6 +609,7 @@ impl App {
                     self.log(Level::Info, format!("closed {}", d.file_name));
                 }
                 self.scan = None;
+                self.sign = None;
                 self.deps = None;
                 self.sel = Sel::None;
                 self.reset_views();
@@ -1569,6 +1590,7 @@ impl eframe::App for App {
         let p = pal(&ctx);
         self.poll_loading(&ctx);
         self.poll_scan();
+        self.poll_sign();
         self.call.timeout = std::time::Duration::from_secs(self.s.call_timeout);
         self.call.script_timeout = std::time::Duration::from_secs(self.s.script_timeout);
         self.call.editor_cmd.clone_from(&self.s.editor);
