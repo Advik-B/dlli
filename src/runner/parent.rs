@@ -35,6 +35,9 @@ use super::{CHILD_FLAG, End, Event, Outcome};
 const OUTPUT_MAX: usize = 1 << 20;
 /// How long a child that has answered may take to exit.
 const GRACE: Duration = Duration::from_secs(2);
+/// How long the helper may take to start: the call's time-out counts from
+/// when it has, as Windows may hold a new download's helper to scan it first.
+const START_LIMIT: Duration = Duration::from_secs(60);
 
 /// A handle closed on drop.
 struct Owned(HANDLE);
@@ -148,6 +151,8 @@ pub fn run(
     // Replies, a line at a time, from the pipe. Listening starts before the
     // child does, so one that answers and quits at once isn't missed.
     let (ptx, prx) = channel::<Message>();
+    // When the child has connected: it's running and about to load the module.
+    let (ctx, crx) = channel::<Instant>();
     let reader = std::thread::spawn(move || {
         let server = server;
         // SAFETY: our pipe; blocks until the child connects (or we do, to unblock it).
@@ -161,6 +166,7 @@ pub fn run(
         {
             return;
         }
+        let _ = ctx.send(Instant::now());
         let mut pending = Vec::new();
         let mut buf = [0u8; 1 << 16];
         loop {
@@ -222,7 +228,7 @@ pub fn run(
         let _ = stdin.write_all(json.as_bytes());
     }
 
-    let deadline = t0 + timeout;
+    let mut begun: Option<Instant> = None;
     let mut last: Option<Reply> = None;
     let mut answered_at: Option<Instant> = None;
     let mut forced: Option<End> = None;
@@ -243,6 +249,9 @@ pub fn run(
             break;
         }
         let now = Instant::now();
+        if let Ok(t) = crx.try_recv() {
+            begun.get_or_insert(t);
+        }
         if stop.load(Ordering::SeqCst) {
             forced = Some(End::Stopped);
             break;
@@ -250,11 +259,22 @@ pub fn run(
         match answered_at {
             // It answered but won't exit: DllMain or the CRT hanging on the way out.
             Some(t) if now > t + GRACE => break,
-            None if !timeout.is_zero() && now > deadline => {
-                forced = Some(End::TimedOut(timeout));
-                break;
-            }
-            _ => {}
+            Some(_) => {}
+            None => match begun {
+                Some(b) if !timeout.is_zero() && now > b + timeout => {
+                    forced = Some(End::TimedOut(timeout));
+                    break;
+                }
+                None if now > t0 + START_LIMIT => {
+                    forced = Some(End::NoStart(format!(
+                        "{} didn't start within {} s",
+                        helper.display(),
+                        START_LIMIT.as_secs()
+                    )));
+                    break;
+                }
+                _ => {}
+            },
         }
         std::thread::sleep(Duration::from_millis(10));
     }

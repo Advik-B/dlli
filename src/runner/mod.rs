@@ -147,14 +147,34 @@ pub fn helper(machine: u16) -> Result<PathBuf, String> {
         }
     };
     let sibling = exe.with_file_name(name);
+    // In the download, dlli-x86.exe sits beside the x64 dlli.exe and calls
+    // back into it.
+    let main = exe.with_file_name("dlli.exe");
     if sibling.is_file() {
         Ok(sibling)
+    } else if exe_machine(&main) == Some(machine) {
+        Ok(main)
     } else {
         Err(format!(
             "calling {} code needs {name} next to dlli.exe: it comes with dlli's download, or build it with .\\build-helpers.ps1",
             crate::pe::model::machine_name(machine)
         ))
     }
+}
+
+/// The machine a program is built for, from its PE header.
+fn exe_machine(path: &std::path::Path) -> Option<u16> {
+    use std::io::Read;
+    let mut head = [0u8; 1024];
+    let n = std::fs::File::open(path).ok()?.read(&mut head).ok()?;
+    let head = &head[..n];
+    let pe = u32::from_le_bytes(head.get(0x3c..0x40)?.try_into().ok()?) as usize;
+    if head.get(pe..pe.checked_add(4)?)? != b"PE\0\0" {
+        return None;
+    }
+    Some(u16::from_le_bytes(
+        head.get(pe + 4..pe + 6)?.try_into().ok()?,
+    ))
 }
 
 /// Windows' text for an error code: `The system cannot find the file specified.`
@@ -214,6 +234,18 @@ static TEST_CHILD: extern "C" fn() = {
 mod tests {
     use super::wire::*;
     use super::*;
+
+    #[test]
+    fn a_programs_machine_from_its_header() {
+        let win = std::path::Path::new(r"C:\Windows");
+        assert_eq!(
+            exe_machine(&win.join(r"System32\notepad.exe")),
+            Some(0x8664)
+        );
+        assert_eq!(exe_machine(&win.join(r"SysWOW64\cmd.exe")), Some(0x014c));
+        assert_eq!(exe_machine(&win.join("win.ini")), None);
+        assert_eq!(exe_machine(&win.join("no such file.exe")), None);
+    }
 
     fn sys(dll: &str) -> PathBuf {
         PathBuf::from(r"C:\Windows\System32").join(dll)

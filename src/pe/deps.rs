@@ -61,10 +61,12 @@ fn wow64() -> bool {
 /// The path this process should read `p` by. A 32-bit process asking for
 /// anything in System32 is handed SysWOW64's copy instead; Sysnative reaches
 /// the real one. `p` itself stays what the user opened: a 64-bit helper
-/// needs it as it is. Unchanged in a 64-bit build and outside System32.
+/// needs it as it is. Outside System32 it's unchanged. A 64-bit build has
+/// no Sysnative: a path through it (from a 32-bit dlli handing its call
+/// over) means System32.
 pub fn native(p: &Path) -> PathBuf {
     if cfg!(target_pointer_width = "64") {
-        return p.to_owned();
+        return shown(p);
     }
     let windows = windows_dir();
     let mut rest = p.components();
@@ -239,6 +241,11 @@ mod tests {
         let n = native(&k32);
         if cfg!(target_pointer_width = "64") {
             assert_eq!(n, k32);
+            // A 32-bit dlli's path, handed over to this one.
+            assert_eq!(
+                native(&windows_dir().join("Sysnative").join("kernel32.dll")),
+                windows_dir().join("System32").join("kernel32.dll")
+            );
         } else {
             assert_eq!(n, windows_dir().join("Sysnative").join("kernel32.dll"));
         }

@@ -43,6 +43,15 @@ fn main() -> eframe::Result {
     if flag.as_ref().is_some_and(|a| a == lsp::LUA_FLAG) {
         std::process::exit(lsp::lua_main());
     }
+    // `dlli --default-settings <file>`: what a fresh copy starts with, for
+    // the download (build-helpers.ps1 -Dist).
+    if flag.as_ref().is_some_and(|a| a == "--default-settings") {
+        let text = config::to_text(&config::Settings::default());
+        let ok = std::env::args_os()
+            .nth(2)
+            .is_some_and(|out| std::fs::write(out, text).is_ok());
+        std::process::exit(if ok { 0 } else { 1 });
+    }
     let path = std::env::args_os().nth(1).map(std::path::PathBuf::from);
     // Portable: every setting lives in dlli.toml beside dlli.exe.
     let (config, settings, problem) = config::Config::load();

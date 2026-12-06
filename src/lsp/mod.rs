@@ -10,17 +10,25 @@ pub const LUA_FLAG: &str = "--lua-ls";
 pub fn lua_main() -> i32 {
     use emmylua_ls::{CmdArgs, CmdBool, Communication, LogLevel, NoneableString};
     let log = std::env::var("DLLI_LUA_LS_LOG").ok();
+    // Told nowhere, emmylua_ls logs into %LOCALAPPDATA%, and dlli writes only
+    // beside itself. A folder inside dlli.exe can't be made, so it logs to
+    // stderr instead (which an outside editor shows).
+    let log_path = log.clone().or_else(|| {
+        std::env::current_exe()
+            .ok()
+            .map(|e| e.join("logs").to_string_lossy().into_owned())
+    });
     let args = CmdArgs {
         communication: Communication::Stdio,
         ip: "127.0.0.1".into(),
         port: 0,
-        // DLLI_LUA_LS_LOG=<file> writes the server's log there, for debugging.
+        // DLLI_LUA_LS_LOG=<folder> writes the server's log there, for debugging.
         log_level: if log.is_some() {
             LogLevel::Debug
         } else {
             LogLevel::Error
         },
-        log_path: NoneableString(log),
+        log_path: NoneableString(log_path),
         // Keep the standard library's stubs in memory, not on disk.
         resources_path: NoneableString(None),
         load_stdlib: CmdBool(true),
