@@ -197,6 +197,10 @@ pub struct PeDoc {
     pub rich: Option<Rich>,
     /// None when there's no TLS directory.
     pub tls: Option<Tls>,
+    /// Entries in the exception directory, when its format is known.
+    pub unwind: Option<usize>,
+    /// ARM64X and ARM64EC files' CHPE metadata.
+    pub hybrid: Option<Hybrid>,
     /// Checked in the background after loading.
     pub signature: super::sign::Signature,
 }
@@ -224,6 +228,37 @@ pub struct RichTool {
     pub product: u16,
     pub build: u16,
     pub count: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HybridKind {
+    /// ARM64 in the header, with ARM64EC code for x64 processes as well.
+    Arm64X,
+    /// x64 in the header, ARM64 code inside.
+    Arm64EC,
+}
+
+impl HybridKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            HybridKind::Arm64X => "ARM64X",
+            HybridKind::Arm64EC => "ARM64EC",
+        }
+    }
+}
+
+/// What the CHPE metadata of an ARM64X or ARM64EC file says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hybrid {
+    pub kind: HybridKind,
+    pub version: u32,
+    /// Bytes of ARM64, ARM64EC and x64 code, by the code map.
+    pub code: [u64; 3],
+    /// Where x64 callers come into ARM64EC code.
+    pub entry_points: u32,
+    /// Entries in the other exception table: x64's in an ARM64X file,
+    /// ARM64's in an ARM64EC one.
+    pub extra_unwind: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -255,8 +290,12 @@ impl PdbId {
 }
 
 impl PeDoc {
+    /// The header's machine, or the hybrid it stands for.
     pub fn machine_name(&self) -> &'static str {
-        machine_name(self.machine)
+        match &self.hybrid {
+            Some(h) => h.kind.name(),
+            None => machine_name(self.machine),
+        }
     }
 
     pub fn format_name(&self) -> &'static str {

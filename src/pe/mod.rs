@@ -4,6 +4,7 @@ pub mod demangle;
 pub mod deps;
 #[cfg(test)]
 mod fuzz;
+pub mod hybrid;
 pub mod imphash_ords;
 pub mod insight;
 pub mod model;

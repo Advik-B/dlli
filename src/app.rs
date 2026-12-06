@@ -1064,25 +1064,9 @@ impl App {
         let s = self.s.clone();
         let path = self.config.path.clone();
         let error = self.config.error.clone();
-        // The build of dlli that calls into modules of the other bitness.
-        let other: u16 = if crate::runner::own_machine() == 0x8664 {
-            0x014c
-        } else {
-            0x8664
-        };
-        let (other_helper, other_about) = match crate::runner::helper(other) {
-            Ok(p) => (
-                p.file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-                if other == 0x014c {
-                    "calls 32-bit modules"
-                } else {
-                    "calls 64-bit modules"
-                },
-            ),
-            Err(_) => ("missing".to_owned(), "see build-helpers.ps1"),
-        };
+        // The builds of dlli that call into modules this one can't: the other
+        // bitness, or on ARM64 both.
+        let (other_helper, other_about) = helpers_row();
         // Windows API metadata: the one in use, and a newer one on NuGet.
         crate::sigs::winmd::check_for_update();
         let (winmd_value, winmd_about, winmd_update) = winmd_row();
@@ -1194,7 +1178,7 @@ impl App {
                             },
                             "enter to edit",
                         ),
-                        10 => ("Other-bit helper", other_helper.clone(), other_about),
+                        10 => ("Helpers", other_helper.clone(), other_about),
                         11 => (
                             "Windows metadata",
                             winmd_value.clone(),
@@ -1473,6 +1457,37 @@ impl App {
             _ => "dlli".to_owned(),
         }
     }
+}
+
+/// The Settings row for the helper builds: which are there, and what for.
+fn helpers_row() -> (String, &'static str) {
+    let needed: &[u16] = match crate::runner::own_machine() {
+        0x8664 => &[0x014c],
+        0x014c => &[0x8664],
+        _ => &[0x8664, 0x014c],
+    };
+    let found: Vec<&str> = needed
+        .iter()
+        .filter(|m| crate::runner::helper(**m).is_ok())
+        .map(|m| crate::pe::model::machine_name(*m))
+        .collect();
+    let value = if found.is_empty() {
+        "missing".to_owned()
+    } else if found.len() < needed.len() {
+        format!("{} only", found.join(", "))
+    } else {
+        found.join(", ")
+    };
+    let about = if found.len() < needed.len() {
+        "see build-helpers.ps1"
+    } else if needed.len() > 1 {
+        "call x64 and x86 modules"
+    } else if needed[0] == 0x014c {
+        "calls 32-bit modules"
+    } else {
+        "calls 64-bit modules"
+    };
+    (value, about)
 }
 
 /// The Settings row for Windows API metadata: (value, about, a newer version
