@@ -53,7 +53,11 @@ fn main() -> eframe::Result {
             .is_some_and(|out| std::fs::write(out, text).is_ok());
         std::process::exit(if ok { 0 } else { 1 });
     }
-    let path = std::env::args_os().nth(1).map(std::path::PathBuf::from);
+    // Absolute, because calls and scripts load it from processes that
+    // don't start in this one's working directory.
+    let path = std::env::args_os()
+        .nth(1)
+        .map(|p| std::path::absolute(&p).unwrap_or_else(|_| p.into()));
     // Portable: every setting lives in dlli.toml beside dlli.exe.
     let (config, settings, problem) = config::Config::load();
 
