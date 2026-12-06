@@ -1013,36 +1013,67 @@ pub(super) fn ui(
             &truncate(&format!("error: {err}"), cols),
             Ink::new(p.error),
         );
-        y += CH;
     }
 
-    // --- results -------------------------------------------------------------
-    section(ui, rect, y, "results");
+    // --- what the buttons and keys asked for -------------------------------------
+    if declare {
+        v.declare(doc);
+    }
+    if to_script && let Some(line) = v.script_line(doc) {
+        v.to_script = Some(line);
+        v.tab = 2;
+    }
+    if stop && let Some(r) = &v.running {
+        r.running.stop();
+    }
+    if start && v.edit.is_none() && v.naming.is_none() {
+        v.start(doc);
+    }
+
+    let mut hints: Hints = Vec::new();
+    if v.pick.is_some() {
+        if matches!(v.pick, Some(Pick::Export(_))) {
+            hints.push(("type", "filter"));
+        }
+        hints.extend([("↑↓", "move"), ("enter", "choose"), ("esc", "cancel")]);
+        return hints;
+    }
+    if v.naming.is_some() {
+        hints.extend([("enter", "save preset"), ("esc", "cancel")]);
+        return hints;
+    }
+    if v.edit.is_some() {
+        hints.extend([("enter", "keep"), ("tab", "next field"), ("esc", "undo")]);
+    } else if v.confirm {
+        hints.extend([("enter", "run it"), ("esc", "don't")]);
+    } else {
+        hints.extend([
+            ("↑↓", "move"),
+            ("enter", "edit"),
+            ("[ ]", "choose"),
+            ("←/→", "fold"),
+            ("tab", "next field"),
+        ]);
+    }
+    hints.push(("f5/ctrl+enter", "run"));
+    if v.running.is_some() {
+        hints.push(("esc", "stop"));
+    }
+    hints
+}
+
+/// The file's runs, newest first, in `rect`: the panel's RESULTS. A run's
+/// first line opens it; Reuse and Copy show at its end under the pointer.
+pub(super) fn results(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: &PeDoc, generation: u64) {
+    let ctx = ui.ctx().clone();
+    let p = pal(&ctx);
+    let id = Id::unique("call-form");
+    let term = Term::new(ui.painter_at(rect));
+    let x0 = rect.min.x + CW;
     // Earlier sessions' runs, from calls\<file>.toml.
     v.store(&doc.path);
-    let mut clear = false;
     let mut reuse = None;
     let runs = v.history.entry(doc.path.clone()).or_default();
-    let clear_r = Rect::from_min_size(Pos2::new(rect.max.x - 8.0 * CW, y), Vec2::new(7.0 * CW, CH));
-    if !runs.is_empty() {
-        let cr = ui.interact(clear_r, id.with("clear"), Sense::click());
-        term.fill(clear_r, p.bg);
-        let c = if cr.hovered() { p.error } else { p.fg_muted };
-        term.text(clear_r.min + Vec2::new(CW, 0.0), "Clear", Ink::new(c));
-        if cr.hovered() {
-            ctx.set_cursor_icon(CursorIcon::PointingHand);
-        }
-        tooltip(
-            &ctx,
-            &cr,
-            "forget the runs of this file, here and in calls\\<file>.toml (presets stay)",
-        );
-        if cr.clicked() {
-            clear = true;
-            Select::clear(ui, id.with("results-sel"));
-        }
-    }
-    y += CH;
     // (run, header?) for each line shown.
     let mut lines: Vec<(usize, bool, &Line)> = Vec::new();
     for (k, r) in runs.iter().enumerate() {
@@ -1056,14 +1087,14 @@ pub(super) fn ui(
             }
         }
     }
-    let res_r = Rect::from_min_max(Pos2::new(rect.min.x, y), rect.max);
+    let res_r = rect;
     if lines.is_empty() {
         let hint = if v.running.is_some() {
             ""
         } else {
             "Runs show here, newest first."
         };
-        term.text(Pos2::new(x0, y), hint, Ink::new(p.fg_faint));
+        term.text(Pos2::new(x0, rect.min.y), hint, Ink::new(p.fg_faint));
     } else {
         let ink = |r: Role| match r {
             Role::Fg => Ink::new(p.fg),
@@ -1172,57 +1203,15 @@ pub(super) fn ui(
         }
     }
 
-    // --- what the buttons and keys asked for -------------------------------------
-    if clear {
-        v.clear_history(&doc.path);
-    }
     if let Some(k) = reuse {
         v.reuse(doc, generation, k);
     }
-    if declare {
-        v.declare(doc);
-    }
-    if to_script && let Some(line) = v.script_line(doc) {
-        v.to_script = Some(line);
-        v.tab = 2;
-    }
-    if stop && let Some(r) = &v.running {
-        r.running.stop();
-    }
-    if start && v.edit.is_none() && v.naming.is_none() {
-        v.start(doc);
-    }
+}
 
-    let mut hints: Hints = Vec::new();
-    if v.pick.is_some() {
-        if matches!(v.pick, Some(Pick::Export(_))) {
-            hints.push(("type", "filter"));
-        }
-        hints.extend([("↑↓", "move"), ("enter", "choose"), ("esc", "cancel")]);
-        return hints;
-    }
-    if v.naming.is_some() {
-        hints.extend([("enter", "save preset"), ("esc", "cancel")]);
-        return hints;
-    }
-    if v.edit.is_some() {
-        hints.extend([("enter", "keep"), ("tab", "next field"), ("esc", "undo")]);
-    } else if v.confirm {
-        hints.extend([("enter", "run it"), ("esc", "don't")]);
-    } else {
-        hints.extend([
-            ("↑↓", "move"),
-            ("enter", "edit"),
-            ("[ ]", "choose"),
-            ("←/→", "fold"),
-            ("tab", "next field"),
-        ]);
-    }
-    hints.push(("f5/ctrl+enter", "run"));
-    if v.running.is_some() {
-        hints.push(("esc", "stop"));
-    }
-    hints
+/// Forgets the file's runs (RESULTS' Clear).
+pub(super) fn clear_results(ui: &Ui, v: &mut CallView, doc: &PeDoc) {
+    v.clear_history(&doc.path);
+    Select::clear(ui, Id::unique("call-form").with("results-sel"));
 }
 
 static BLANK: Line = Vec::new();

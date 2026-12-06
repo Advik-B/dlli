@@ -65,8 +65,9 @@ instead, and the 32-bit build goes the other way to `dlli-x64.exe` or
 - **`call/`: the Call window.** It is a separate OS window (an egui
   viewport), laid out as VS Code's workbench (`window.rs`): a side bar
   listing the exports (`sidebar.rs`, filled on a thread), the Form,
-  Declarations and Script tabs, and the key hints with the status on
-  their right. The side bar's width and the panel's height are kept in
+  Declarations and Script tabs, the panel under them with the runs,
+  the script's output and the editors' problems (`panel.rs`), and the
+  key hints with the status on their right. The side bar's width and the panel's height are kept in
   `dlli.toml` (`[call_layout]`). It drives `runner` and
   `session`, and keeps presets and history in `calls\<file>.toml`
   (`store.rs`). Over each prototype in the Declarations tab is a lens:

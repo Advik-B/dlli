@@ -515,6 +515,11 @@ impl Editor {
         self.jump = Some(start..start + added);
     }
 
+    /// What the language service says is wrong, for a problems list.
+    pub fn diagnostics(&self) -> &[Diag] {
+        &self.diags
+    }
+
     /// Goes up by one with every change to the text.
     pub fn version(&self) -> u64 {
         self.version
@@ -2783,7 +2788,7 @@ impl Editor {
 }
 
 /// The mark for a severity, so it isn't told by colour alone.
-fn severity_glyph(s: Severity) -> &'static str {
+pub fn severity_glyph(s: Severity) -> &'static str {
     match s {
         Severity::Error => "*",
         Severity::Warning => "!",
@@ -2792,7 +2797,7 @@ fn severity_glyph(s: Severity) -> &'static str {
     }
 }
 
-fn severity_color(s: Severity, p: &Palette) -> Color32 {
+pub fn severity_color(s: Severity, p: &Palette) -> Color32 {
     match s {
         Severity::Error => p.error,
         Severity::Warning => p.warning,

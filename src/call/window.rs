@@ -9,7 +9,7 @@ use egui::{
     ViewportCommand, ViewportId,
 };
 
-use super::{CallView, decls, form, script, sidebar};
+use super::{CallView, decls, form, panel, script, sidebar};
 use crate::config;
 use crate::pe::PeDoc;
 use crate::tui::grid::{CH, CW, Ink, Term};
@@ -95,16 +95,20 @@ pub fn show(
         };
         let _ = titlebar::<()>(ui, title_r, hwnd, "Call", &[], &title, false);
 
-        // ctrl+b shows or hides the side bar; ctrl+p finds an export in it.
-        // Taken before the editors see them.
-        let (toggle_side, find) = ctx.input_mut(|i| {
+        // ctrl+b shows or hides the side bar, ctrl+j the panel; ctrl+p
+        // finds an export in the side bar. Taken before the editors see them.
+        let (toggle_side, toggle_panel, find) = ctx.input_mut(|i| {
             (
                 i.consume_key(Modifiers::COMMAND, Key::B),
+                i.consume_key(Modifiers::COMMAND, Key::J),
                 i.consume_key(Modifiers::COMMAND, Key::P),
             )
         });
         if toggle_side {
             layout.side_shown = !layout.side_shown;
+        }
+        if toggle_panel {
+            layout.panel_shown = !layout.panel_shown;
         }
         if find {
             layout.side_shown = true;
@@ -178,10 +182,18 @@ pub fn show(
         if v.tab != was {
             v.save_all();
         }
-        let body = Rect::from_min_max(
+        let mut body = Rect::from_min_max(
             Pos2::new(main_x, tabs_r.max.y + CH),
             Pos2::new(screen.max.x, hint_r.min.y),
         );
+        // The panel takes the bottom of it.
+        let room = body.height();
+        let panel_r = layout.panel_shown.then(|| {
+            let rows = panel::rows(layout.panel, room) as f32;
+            let r = Rect::from_min_max(Pos2::new(main_x, body.max.y - rows * CH), body.max);
+            body.max.y = r.min.y - CH * 0.5;
+            r
+        });
         if v.tab > 0
             && let Some(d) = doc
         {
@@ -192,8 +204,18 @@ pub fn show(
             2 => script::ui(ui, body, v, doc),
             _ => form::ui(ui, body, v, doc, generation, demangle),
         };
+        if let Some(r) = panel_r {
+            match panel::ui(ui, r, v, doc, generation, room) {
+                Some(0) => layout.panel_shown = false,
+                Some(n) => layout.panel = n,
+                None => {}
+            }
+        }
         hints.push(("ctrl+1 2 3", "tabs"));
         hints.push(("ctrl+p", "find export"));
+        if !layout.panel_shown {
+            hints.push(("ctrl+j", "results and output"));
+        }
 
         // The status, on the right as VS Code has it: a run going, where
         // the export's declaration is from, the bitness, and the cursor.

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use egui::{Context, Key, Modifiers, Pos2, Rect, Sense, Ui, Vec2};
+use egui::{Context, Id, Key, Modifiers, Pos2, Rect, Sense, Ui, Vec2};
 
 use super::{CallView, Hints};
 use crate::ctype::encode::{Pointer, Value};
@@ -76,7 +76,7 @@ fn starter(doc: &PeDoc) -> String {
     format!(
         "-- A script on {f}. ctrl+enter runs it from the top in a new process,\n\
          -- as luajit would, and the process ends with the script. What it\n\
-         -- prints and returns shows below.\n\
+         -- prints and returns shows in OUTPUT, below.\n\
          --\n\
          -- dlli.load() gives the library with decls\\{f}.h declared; ffi is\n\
          -- LuaJIT's. dlli.string, dlli.wstr, dlli.out, dlli.flags and the\n\
@@ -366,7 +366,6 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
     let p = pal(&ctx);
     let term = Term::new(ui.painter().clone());
     let x0 = rect.min.x + CW;
-    let cols = ((rect.width() / CW) as usize).saturating_sub(2);
     let Some(doc) = doc else {
         term.text_center(
             rect,
@@ -566,13 +565,8 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
         s.editor.keep_mine();
     }
 
-    // The editor above, the output below.
-    let out_rows = ((rect.height() / CH) * 0.32).clamp(5.0, 16.0).floor();
-    let split = rect.max.y - out_rows * CH;
-    let body = Rect::from_min_max(
-        Pos2::new(rect.min.x, y + 2.0 * CH),
-        Pos2::new(rect.max.x, split - CH),
-    );
+    // The editor; what it prints goes to the panel's OUTPUT.
+    let body = Rect::from_min_max(Pos2::new(rect.min.x, y + 2.0 * CH), rect.max);
     let eo = s.editor.show(ui, body);
     if let Some(t) = eo.open {
         // Into the stubs: those are dlli's, shown in the outside editor.
@@ -580,106 +574,6 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
             crate::config::open_in_editor(&editor_cmd, &t.path, t.pos.line + 1, t.pos.col + 1)
         {
             s.say(Out::Error, &e);
-        }
-    }
-
-    // --- output -----------------------------------------------------------------
-    let sep = split - CH;
-    term.hline(
-        rect.min.x,
-        rect.max.x,
-        sep,
-        egui::Stroke::new(1.0, p.border),
-    );
-    let label_r = Rect::from_min_size(Pos2::new(x0, sep), Vec2::new(8.0 * CW, CH));
-    term.fill(label_r, p.bg);
-    term.text(Pos2::new(x0 + CW, sep), "output", Ink::new(p.fg_muted));
-    let sel_id = ui.scope_id().with("script-out-sel");
-    if !s.out.is_empty() {
-        let cr = Rect::from_min_size(
-            Pos2::new(rect.max.x - 8.0 * CW, sep),
-            Vec2::new(7.0 * CW, CH),
-        );
-        let resp = ui.interact(cr, ui.scope_id().with("script-clear"), Sense::click());
-        term.fill(cr, p.bg);
-        term.text(
-            cr.min + Vec2::new(CW, 0.0),
-            "Clear",
-            Ink::new(if resp.hovered() { p.error } else { p.fg_muted }),
-        );
-        tooltip(&ctx, &resp, "forget the output");
-        if resp.clicked() {
-            s.out.clear();
-            Select::clear(ui, sel_id);
-        }
-        // Copies the whole output; drag over it to copy a part.
-        let now = ctx.input(|i| i.time);
-        let copied: Option<f64> = ctx.data(|d| d.get_temp(sel_id.with("copied")));
-        let just = copied.is_some_and(|t| now - t < 1.5);
-        let label = if just { "✓ Copied" } else { "Copy" };
-        let w = label.chars().count() as f32 + 2.0;
-        let cp = Rect::from_min_size(Pos2::new(cr.min.x - w * CW, sep), Vec2::new(w * CW, CH));
-        let resp = ui.interact(cp, ui.scope_id().with("script-copy"), Sense::click());
-        term.fill(cp, p.bg);
-        let c = if just {
-            p.success
-        } else if resp.hovered() {
-            p.accent
-        } else {
-            p.fg_muted
-        };
-        term.text(cp.min + Vec2::new(CW, 0.0), label, Ink::new(c));
-        tooltip(
-            &ctx,
-            &resp,
-            "copy all of the output; drag over lines to copy some",
-        );
-        if resp.clicked() {
-            let all: Vec<&str> = s.out.iter().map(|(_, t)| t.as_str()).collect();
-            ctx.copy_text(all.join(
-                "
-",
-            ));
-            ctx.data_mut(|d| d.insert_temp(sel_id.with("copied"), now));
-        }
-    }
-    let out_r = Rect::from_min_max(Pos2::new(rect.min.x, split), rect.max);
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(out_r).id_salt("script-out"));
-    if s.out.is_empty() {
-        term.text(
-            Pos2::new(x0, split),
-            "What the script prints and returns shows here.",
-            Ink::new(p.fg_muted),
-        );
-    } else {
-        let n = s.out.len();
-        let mut sel = None;
-        egui::ScrollArea::vertical()
-            .id_salt("script-out-scroll")
-            .auto_shrink([false, false])
-            .stick_to_bottom(true)
-            .show_rows(&mut child, CH, n, |ui, range| {
-                let t = Term::new(ui.painter().clone());
-                let sel = sel.get_or_insert_with(|| Select::begin(ui.painter(), sel_id, out_r));
-                for i in range {
-                    let (r, _) =
-                        ui.allocate_exact_size(Vec2::new(out_r.width(), CH), Sense::hover());
-                    sel.row(i, r, r.min.x + CW);
-                    let (kind, text) = &s.out[i];
-                    let ink = match kind {
-                        Out::Info => Ink::new(p.fg_muted),
-                        Out::Print => Ink::new(p.fg),
-                        Out::Stdout => Ink::new(p.fg_muted),
-                        Out::Stderr => Ink::new(p.warning),
-                        Out::Result => Ink::new(p.success),
-                        Out::Error => Ink::new(p.error).bold(),
-                        Out::Trace => Ink::new(p.fg_muted),
-                    };
-                    t.text(Pos2::new(r.min.x + CW, r.min.y), &truncate(text, cols), ink);
-                }
-            });
-        if let Some(sel) = sel {
-            sel.finish::<()>(ui, n, |i| s.out[i].1.clone(), |_| Vec::new());
         }
     }
 
@@ -702,6 +596,86 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
         ("ctrl+s", "save"),
     ]);
     hints
+}
+
+/// What the script printed and returned, in `rect`: the panel's OUTPUT.
+/// It keeps to the end as lines come; drag over lines to copy them.
+pub(super) fn output(ui: &mut Ui, rect: Rect, v: &mut CallView) {
+    let ctx = ui.ctx().clone();
+    let p = pal(&ctx);
+    let term = Term::new(ui.painter_at(rect));
+    let x0 = rect.min.x + CW;
+    let cols = ((rect.width() / CW) as usize).saturating_sub(2);
+    let sel_id = Id::unique("script-out-sel");
+    let empty = Vec::new();
+    let out = v.script.as_ref().map_or(&empty, |s| &s.out);
+    let _ = &ctx;
+    let out_r = rect;
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(out_r).id_salt("script-out"));
+    if out.is_empty() {
+        term.text(
+            Pos2::new(x0, rect.min.y),
+            "What a script prints and returns shows here.",
+            Ink::new(p.fg_muted),
+        );
+    } else {
+        let n = out.len();
+        let mut sel = None;
+        egui::ScrollArea::vertical()
+            .id_salt("script-out-scroll")
+            .auto_shrink([false, false])
+            .stick_to_bottom(true)
+            .show_rows(&mut child, CH, n, |ui, range| {
+                let t = Term::new(ui.painter().clone());
+                let sel = sel.get_or_insert_with(|| Select::begin(ui.painter(), sel_id, out_r));
+                for i in range {
+                    let (r, _) =
+                        ui.allocate_exact_size(Vec2::new(out_r.width(), CH), Sense::hover());
+                    sel.row(i, r, r.min.x + CW);
+                    let (kind, text) = &out[i];
+                    let ink = match kind {
+                        Out::Info => Ink::new(p.fg_muted),
+                        Out::Print => Ink::new(p.fg),
+                        Out::Stdout => Ink::new(p.fg_muted),
+                        Out::Stderr => Ink::new(p.warning),
+                        Out::Result => Ink::new(p.success),
+                        Out::Error => Ink::new(p.error).bold(),
+                        Out::Trace => Ink::new(p.fg_muted),
+                    };
+                    t.text(Pos2::new(r.min.x + CW, r.min.y), &truncate(text, cols), ink);
+                }
+            });
+        if let Some(sel) = sel {
+            sel.finish::<()>(ui, n, |i| out[i].1.clone(), |_| Vec::new());
+        }
+    }
+}
+
+/// Whether there's output to clear or copy.
+pub(super) fn has_output(v: &CallView) -> bool {
+    v.script.as_ref().is_some_and(|s| !s.out.is_empty())
+}
+
+/// Forgets the output (OUTPUT's Clear).
+pub(super) fn clear_output(ui: &Ui, v: &mut CallView) {
+    if let Some(s) = &mut v.script {
+        s.out.clear();
+    }
+    Select::clear(ui, Id::unique("script-out-sel"));
+}
+
+/// All of the output, a line each (OUTPUT's Copy).
+pub(super) fn output_text(v: &CallView) -> String {
+    v.script.as_ref().map_or_else(String::new, |s| {
+        s.out
+            .iter()
+            .map(|(_, t)| t.as_str())
+            .collect::<Vec<_>>()
+            .join(
+                "
+",
+            )
+    })
 }
 
 /// A Lua string literal: LuaJIT reads `\ddd` bytes, not `\u{…}`.

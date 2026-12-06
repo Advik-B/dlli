@@ -2,7 +2,8 @@
 
 The Call window's Script tab runs LuaJIT against the open DLL. Each run
 (ctrl+enter) starts a new process, loads the DLL, runs the script from the
-top and ends. Whatever the script prints or returns shows under it.
+top and ends. Whatever the script prints or returns shows in OUTPUT, in
+the panel at the bottom (ctrl+j shows or hides it).
 Scripts are saved as `scripts\<file>.lua` beside dlli.exe.
 
 ```lua

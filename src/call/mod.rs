@@ -28,6 +28,7 @@ pub mod args;
 mod decls;
 mod form;
 mod lens;
+mod panel;
 mod prefill;
 pub(crate) mod runs;
 mod script;
@@ -104,6 +105,8 @@ pub struct CallView {
     lenses: lens::Lenses,
     /// The side bar's state.
     side: sidebar::Sidebar,
+    /// The bottom panel's state.
+    panel: panel::Panel,
 }
 
 enum Pick {
