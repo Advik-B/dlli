@@ -173,6 +173,23 @@ the status bar, the palette and the Call window's tabs show icons. Menus
 show them only while `menu_icons` is on, a flag kept in egui's data the
 way reduced motion is.
 
+Motion goes through `tui/motion.rs`, which times everything with the
+tokens and ends it at once under reduced motion. `motion::enter` restarts
+a popup's entrance each time it opens. egui forgets a popup the pass its
+owner stops drawing it, so `tui/presence.rs` gives popups their exits: a
+surface calls `presence::keep` with its layer each pass. When a kept layer
+goes missing, its last shapes are painted again on a ghost layer, fading
+and sliding out over `DURATION_FAST`. The ghost has no `Area`, so clicks
+go straight through it. Set `DLLI_SLOW_MOTION=10` to run every tween,
+entrance and ghost ten times slower, so you can watch motion closely or
+catch it mid-way in a screenshot.
+
+Modals are `widgets::Dialog`, a builder after the README's Dialog:
+padding, an icon and title in the top border, a `×`, buttons at the
+bottom with key hints after them, and the panel rising in with Snap and
+sinking out as a ghost. Everything in one can be clicked. Keys are
+shortcuts, never the only way to do something.
+
 dlli deliberately differs from `TUI/README.md` in these ways:
 
 - **Ligatures are on.** Hex dumps, offsets and extracted strings use a

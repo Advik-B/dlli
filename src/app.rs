@@ -3,7 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 
-use egui::{Context, Key, KeyboardShortcut, Modifiers, Pos2, Rect, Ui, Vec2, ViewportCommand};
+use egui::{
+    Context, Key, KeyboardShortcut, Modifiers, Pos2, Rect, Sense, Ui, Vec2, ViewportCommand,
+};
 
 use crate::call::{self, CallView};
 use crate::config::{self, Config, Event, RECENT_MAX, Settings, default_layout};
@@ -11,7 +13,7 @@ use crate::panels::{self, Cx, LogLine, Nav, PanelId, Sel, Views};
 use crate::pe::PeDoc;
 use crate::pe::deps::{Dep, DepCache, SearchPath};
 use crate::tui::dock::{self, BodyOut, Panel};
-use crate::tui::grid::{CH, CW, Ink, Term, truncate};
+use crate::tui::grid::{CH, CW, Ink, Term, truncate, width};
 use crate::tui::icons;
 use crate::tui::input::input;
 use crate::tui::list::{ListOpts, ListState, list};
@@ -20,7 +22,7 @@ use crate::tui::palette::{Command, PaletteState, palette};
 use crate::tui::statusbar::{self, Seg, help, statusbar};
 use crate::tui::theme::{self, Theme, pal};
 use crate::tui::titlebar::{self, titlebar};
-use crate::tui::widgets::{Level, Toasts, dialog, empty_state};
+use crate::tui::widgets::{self, Dialog, Level, Toasts, empty_state};
 use crate::tui::{fonts, gridlint, motion};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -74,6 +76,8 @@ struct Goto {
     text: String,
     error: Option<String>,
     focus: bool,
+    /// When the error came, for its shake.
+    error_at: f64,
 }
 
 pub struct App {
@@ -692,6 +696,7 @@ impl App {
                     self.goto = Some(Goto {
                         text: String::new(),
                         error: None,
+                        error_at: 0.0,
                         focus: true,
                     });
                 }
@@ -1016,49 +1021,71 @@ impl App {
         let g = self.goto.as_mut()?;
         let mut nav = None;
         let mut done = false;
-        let out = dialog(ctx, egui::Id::unique("goto"), "Go to", 46, 7, |ui, r| {
-            let p = pal(ui.ctx());
-            let term = Term::new(ui.painter().clone());
-            term.text(
-                r.min + Vec2::new(CW, 0.0),
-                "A file offset, or an RVA with r or rva.",
-                Ink::new(p.fg_muted),
-            );
-            let field = Rect::from_min_size(
-                r.min + Vec2::new(CW, 2.0 * CH),
-                Vec2::new(r.width() - 2.0 * CW, CH),
-            );
-            let res = input(
-                ui,
-                field,
-                egui::Id::unique("goto-input"),
-                &mut g.text,
-                "1a2b0 or r 1000",
-                "> ",
-                std::mem::take(&mut g.focus),
-            );
-            if res.changed {
-                g.error = None;
-            }
-            if res.submitted {
-                match parse_goto(&g.text, doc) {
-                    Ok(off) => {
-                        nav = Some(Nav::Hex(off));
-                        done = true;
-                    }
-                    Err(e) => {
-                        g.error = Some(e);
-                        g.focus = true;
-                    }
+        let now = ctx.input(|i| i.time);
+        let mut submit = false;
+        let out = Dialog::new(egui::Id::unique("goto"), "Go to")
+            .icon(icons::SEARCH, pal(ctx).accent)
+            .body(44, 5)
+            .actions(&["Go", "Cancel"])
+            .show(ctx, |ui, r| {
+                let p = pal(ui.ctx());
+                let term = Term::new(ui.painter().clone());
+                term.text(
+                    r.min,
+                    "A file offset, or an RVA with r or rva.",
+                    Ink::new(p.fg_muted),
+                );
+                // An error shakes the field once, beside its message.
+                let dx = g
+                    .error
+                    .as_ref()
+                    .map_or(0.0, |_| motion::shake(ui.ctx(), (now - g.error_at) as f32));
+                let field =
+                    Rect::from_min_size(r.min + Vec2::new(dx, 2.0 * CH), Vec2::new(r.width(), CH));
+                let res = input(
+                    ui,
+                    field,
+                    egui::Id::unique("goto-input"),
+                    &mut g.text,
+                    "1a2b0 or r 1000",
+                    "> ",
+                    // Until it has the keys: the click that opened it would
+                    // otherwise take them away again as it's let go.
+                    std::mem::take(&mut g.focus) || !ui.ctx().egui_wants_keyboard_input(),
+                );
+                if res.changed {
+                    g.error = None;
+                }
+                submit = res.submitted;
+                // Where it would go, as you type.
+                let (msg, c) = match (&g.error, g.text.trim().is_empty()) {
+                    (Some(e), _) => (format!("error: {e}"), p.error),
+                    (None, true) => (format!("file is {:X} bytes", doc.bytes.len()), p.fg_muted),
+                    (None, false) => match parse_goto(&g.text, doc) {
+                        Ok(off) => (goto_preview(doc, off), p.fg_muted),
+                        Err(_) => (String::new(), p.fg_muted),
+                    },
+                };
+                term.text(
+                    r.min + Vec2::new(0.0, 4.0 * CH),
+                    &truncate(&msg, (r.width() / CW) as usize),
+                    Ink::new(c),
+                );
+            });
+        if submit || out.action == Some(0) {
+            match parse_goto(&g.text, doc) {
+                Ok(off) => {
+                    nav = Some(Nav::Hex(off));
+                    done = true;
+                }
+                Err(e) => {
+                    g.error = Some(e);
+                    g.error_at = now;
+                    g.focus = true;
                 }
             }
-            let (msg, c) = match &g.error {
-                Some(e) => (format!("error: {e}"), p.error),
-                None => (format!("file is {:X} bytes", doc.bytes.len()), p.fg_muted),
-            };
-            term.text(r.min + Vec2::new(CW, 4.0 * CH), &msg, Ink::new(c));
-        });
-        if out.close || done {
+        }
+        if out.close || out.action == Some(1) || done {
             self.goto = None;
         }
         nav
@@ -1098,19 +1125,23 @@ impl App {
         }
     }
 
-    /// File › Settings: every setting in one list. Enter, space or a click changes
-    /// the row; ←/→ step the theme. Changes apply and save straight away.
+    /// File › Settings: every setting, in sections, each with a control of
+    /// its own to click: switches, the theme's segments, steppers and
+    /// buttons. The keys are shortcuts: ↑/↓ choose a row, Enter or Space
+    /// works it, ←/→ step it. Changes apply and save straight away.
     fn settings_dialog(&mut self, ctx: &Context) {
-        const ROWS: usize = 18;
-        // Rows that step through values with ←/→ (and Enter).
-        const STEPPED: [usize; 3] = [0, 9, 10];
-        const EDITOR_ROW: usize = 11;
+        use SettingsRow as R;
         let Some(mut state) = self.settings.take() else {
             return;
         };
+        let rows = SETTINGS_ROWS;
+        let n = rows.len();
         // The editor command being typed, while it is.
         let edit_id = egui::Id::unique("settings-editor-command");
         let mut editing: Option<String> = ctx.data(|d| d.get_temp(edit_id));
+        // The selection bar shows once a key has moved it: mouse first.
+        let kb_id = egui::Id::unique("settings-keyboard");
+        let mut kb_used: bool = ctx.data(|d| d.get_temp(kb_id)).unwrap_or(false);
         let mut run: Vec<Cmd> = Vec::new();
         let s = self.s.clone();
         let path = self.config.path.clone();
@@ -1132,266 +1163,331 @@ impl App {
         }
         let theme_step = |t: Theme, d: i32| {
             let i = Theme::ALL.iter().position(|&x| x == t).unwrap_or(0) as i32;
-            Theme::ALL[(i + d).rem_euclid(Theme::ALL.len() as i32) as usize]
+            Theme::ALL[(i + d).clamp(0, Theme::ALL.len() as i32 - 1) as usize]
         };
-
-        // Clearing recent files or the layout wants a second Enter.
-        let armed_id = egui::Id::unique("settings-armed");
-        let mut armed: Option<usize> = ctx.data(|d| d.get_temp(armed_id));
         let step_timeout = |now: u64, d: i32| {
             let i = TIMEOUTS.iter().position(|&t| t == now).unwrap_or(1) as i32;
-            TIMEOUTS[(i + d).rem_euclid(TIMEOUTS.len() as i32) as usize]
+            TIMEOUTS[(i + d).clamp(0, TIMEOUTS.len() as i32 - 1) as usize]
         };
+        let toggle = |t: Toggle| -> (&'static str, &'static str, bool, Cmd) {
+            match t {
+                Toggle::Ligatures => (
+                    "Ligatures",
+                    "Join -> == and the like in names.",
+                    s.ligatures,
+                    Cmd::Ligatures,
+                ),
+                Toggle::MenuIcons => (
+                    "Menu icons",
+                    "Icons beside menu items.",
+                    s.menu_icons,
+                    Cmd::MenuIcons,
+                ),
+                Toggle::Powerline => (
+                    "Powerline status bar",
+                    "Arrows between the status bar's segments.",
+                    s.powerline,
+                    Cmd::Powerline,
+                ),
+                Toggle::HelpLine => (
+                    "Help line",
+                    "Keys under the status bar.",
+                    s.help,
+                    Cmd::HelpLine,
+                ),
+                Toggle::ReducedMotion => (
+                    "Reduced motion",
+                    "No animation: everything changes at once.",
+                    s.reduced_motion,
+                    Cmd::ReducedMotion,
+                ),
+                Toggle::Demangle => (
+                    "Demangle names",
+                    "Show C++ names as declared.",
+                    s.demangle,
+                    Cmd::Demangle,
+                ),
+                Toggle::Isolate => (
+                    "Isolate live previews",
+                    "Each live dialog or menu in a process of its own.",
+                    s.isolate_previews,
+                    Cmd::IsolatePreviews,
+                ),
+                Toggle::FloatsStay => (
+                    "Floats stay when minimised",
+                    "Floating panels stay on screen when dlli is minimised.",
+                    s.floats_stay,
+                    Cmd::FloatsStay,
+                ),
+            }
+        };
+        // Label and tooltip of a row.
+        let label = |r: SettingsRow| -> (&'static str, String) {
+            match r {
+                R::Gap => ("", String::new()),
+                R::Head(h) => (h, String::new()),
+                R::Theme => ("Theme", "Dark, light or green phosphor.".into()),
+                R::Switch(t) => (toggle(t).0, toggle(t).1.into()),
+                R::Editor => ("Editor command", "Opens a script or header in your editor; {file}, {line} and {col} are filled in. Empty: dlli's own.".into()),
+                R::CallTimeout => ("Call time-out", "A called function is stopped after this long.".into()),
+                R::ScriptTimeout => ("Script time-out", "A running script is stopped after this long.".into()),
+                R::Helpers => ("Helpers", format!("The other builds of dlli, for calls: {other_about}.")),
+                R::Winmd => ("Windows metadata", format!("Windows API declarations: {winmd_about}.")),
+                R::Docs => ("Windows docs", format!("Microsoft's docs for the API: {docs_about}.")),
+                R::Recent => ("Recent files", "The files File › Recent lists.".into()),
+                R::Layout => ("Layout", "Where the panels are.".into()),
+            }
+        };
+        let selectable = |i: usize| !matches!(rows[i], R::Gap | R::Head(_));
+        let x_ctl = 28.0 * CW;
 
-        let out = dialog(
-            ctx,
-            egui::Id::unique("settings"),
-            "Settings",
-            78,
-            25,
-            |ui, r| {
+        let footer = 3;
+        let out = Dialog::new(egui::Id::unique("settings"), "Settings")
+            .icon(icons::GEAR, pal(ctx).accent)
+            .body(72, n + footer)
+            .actions(&["Done"])
+            .hints(&[("esc", "close")])
+            .no_enter()
+            .show(ctx, |ui, r| {
                 let p = pal(ui.ctx());
-                let list_r = Rect::from_min_size(r.min, Vec2::new(r.width(), ROWS as f32 * CH));
+                let list_r = Rect::from_min_size(
+                    r.min,
+                    Vec2::new(r.width(), r.height() - footer as f32 * CH),
+                );
                 // While the editor command is typed, the field has the keys:
                 // enter keeps it, esc drops it (and not the dialog).
                 let typing = editing.is_some();
                 let esc = typing && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
-                // ←/→ on stepped rows; space toggles like Enter.
-                let (left, right, space) = if typing {
-                    (false, false, false)
+                let before = state.selected;
+                let (left, right, space, nav) = if typing {
+                    (false, false, false, false)
                 } else {
                     ui.input_mut(|i| {
+                        let nav = [Key::ArrowUp, Key::ArrowDown, Key::PageUp, Key::PageDown, Key::Home, Key::End, Key::Enter]
+                            .iter()
+                            .any(|k| i.key_pressed(*k));
                         (
                             i.consume_key(Modifiers::NONE, Key::ArrowLeft),
                             i.consume_key(Modifiers::NONE, Key::ArrowRight),
                             i.consume_key(Modifiers::NONE, Key::Space),
+                            nav,
                         )
                     })
                 };
-                let opts = ListOpts::new(ui, egui::Id::unique("settings-list"))
-                    .focused(!typing)
-                    .no_stagger();
-                let check = |on: bool| if on { "[✓]" } else { "[ ]" };
-                let x1_cols = 28.0;
-                let lo = list(ui, list_r, ROWS, &mut state, opts, |t, row, st| {
-                    let fg = if st.lit { p.selection_fg } else { p.fg };
-                    let muted = if st.lit { p.selection_fg } else { p.fg_muted };
+                kb_used |= nav || left || right || space;
+                let opts = ListOpts {
+                    bar: if kb_used { p.selection_bg } else { p.bg_raised },
+                    ..ListOpts::new(ui, egui::Id::unique("settings-list"))
+                        .focused(!typing)
+                        .no_stagger()
+                };
+                let lo = list(ui, list_r, n, &mut state, opts, |t, row, st| {
+                    let lit = st.lit && kb_used;
+                    let fg = if lit { p.selection_fg } else { p.fg };
                     let y = row.min.y;
-                    let x0 = row.min.x + CW;
-                    let x1 = row.min.x + x1_cols * CW;
-                    let x2 = row.min.x + 46.0 * CW;
-                    let armed_here = armed == Some(st.index);
-                    let (label, value, about): (&str, String, &str) = match st.index {
-                        0 => ("Theme", format!("‹ {} ›", s.theme.name()), "←/→ to change"),
-                        1 => (
-                            "Ligatures",
-                            check(s.ligatures).into(),
-                            "join -> == in names",
-                        ),
-                        2 => (
-                            "Menu icons",
-                            check(s.menu_icons).into(),
-                            "beside menu items",
-                        ),
-                        3 => (
-                            "Powerline status bar",
-                            check(s.powerline).into(),
-                            "arrows between segments",
-                        ),
-                        4 => (
-                            "Demangle names",
-                            check(s.demangle).into(),
-                            "C++ names as declared",
-                        ),
-                        5 => (
-                            "Reduced motion",
-                            check(s.reduced_motion).into(),
-                            "no animation",
-                        ),
-                        6 => (
-                            "Help line",
-                            check(s.help).into(),
-                            "keys under the status bar",
-                        ),
-                        7 => (
-                            "Isolate live previews",
-                            check(s.isolate_previews).into(),
-                            "each in a process of its own",
-                        ),
-                        8 => (
-                            "Floats stay when minimised",
-                            check(s.floats_stay).into(),
-                            "they stay on screen",
-                        ),
-                        9 => (
-                            "Call time-out",
-                            format!("‹ {} ›", seconds(s.call_timeout)),
-                            "a called function is stopped",
-                        ),
-                        10 => (
-                            "Script time-out",
-                            format!("‹ {} ›", seconds(s.script_timeout)),
-                            "a running script is stopped",
-                        ),
-                        EDITOR_ROW => (
-                            "Editor command",
-                            if s.editor.is_empty() {
-                                "default".into()
-                            } else {
-                                truncate(&s.editor, 16)
-                            },
-                            "enter to edit",
-                        ),
-                        12 => ("Helpers", other_helper.clone(), other_about),
-                        13 => (
-                            "Windows metadata",
-                            winmd_value.clone(),
-                            winmd_about.as_str(),
-                        ),
-                        14 => ("Windows docs", docs_value.clone(), docs_about.as_str()),
-                        15 => (
-                            "Recent files",
-                            format!("{} kept", s.recent.len()),
-                            if armed_here {
-                                "enter again to clear them"
-                            } else {
-                                "enter clears them"
-                            },
-                        ),
-                        16 => (
-                            "Layout",
-                            "reset".into(),
-                            if armed_here {
-                                "enter again to reset it"
-                            } else {
-                                "enter puts panels back"
-                            },
-                        ),
-                        _ => ("Settings file", config::FILE_NAME.into(), "enter shows it"),
-                    };
-                    t.text(Pos2::new(x0, y), label, Ink::new(fg));
-                    let about_c = if armed_here { p.warning } else { muted };
-                    if !(st.index == EDITOR_ROW && editing.is_some()) {
-                        t.text(Pos2::new(x1, y), &value, Ink::new(fg).bold());
-                        t.text(Pos2::new(x2, y), about, Ink::new(about_c));
+                    match rows[st.index] {
+                        R::Gap => {}
+                        R::Head(h) => {
+                            let end = t.text(Pos2::new(row.min.x, y), h, Ink::new(p.fg_muted).bold());
+                            t.hline(
+                                end + CW,
+                                row.max.x,
+                                y,
+                                egui::Stroke::new(crate::tui::grid::STROKE_LIGHT, p.border),
+                            );
+                        }
+                        r => {
+                            t.text(Pos2::new(row.min.x + CW, y), label(r).0, Ink::new(fg));
+                        }
                     }
                 });
-
-                // The editor command field sits over its row.
-                if let Some(text) = editing.as_mut() {
-                    let y = list_r.min.y + (EDITOR_ROW - state.top) as f32 * CH;
-                    let field = Rect::from_min_max(
-                        Pos2::new(list_r.min.x + x1_cols * CW, y),
-                        Pos2::new(list_r.max.x - CW, y + CH),
-                    );
-                    let res = input(
-                        ui,
-                        field,
-                        egui::Id::unique("settings-editor-input"),
-                        text,
-                        "code -g {file}:{line}:{col}",
-                        "",
-                        true,
-                    );
-                    if res.submitted {
-                        run.push(Cmd::EditorCommand(text.trim().to_owned()));
-                        editing = None;
-                    } else if esc || res.cancelled {
-                        editing = None;
-                    }
+                // Off headings and gaps, the way the keys were going.
+                if !selectable(state.selected) {
+                    let down = state.selected >= before;
+                    let next = if down {
+                        (state.selected..n).find(|&i| selectable(i))
+                    } else {
+                        (0..=state.selected).rev().find(|&i| selectable(i))
+                    };
+                    let i = next.or_else(|| (0..n).find(|&i| selectable(i))).unwrap_or(0);
+                    state.select(i, n, lo.visible);
                 }
 
-                let row = state.selected;
-                let activated = lo.activated.or(lo.clicked).is_some();
-                let changed = activated || (space && !STEPPED.contains(&row));
-                let step = if right || (STEPPED.contains(&row) && (space || activated)) {
-                    1
-                } else if left {
-                    -1
-                } else {
-                    0
-                };
-                if lo.changed {
-                    armed = None;
-                }
-                match row {
-                    0 if step != 0 => run.push(Cmd::Theme(theme_step(s.theme, step))),
-                    1 if changed => run.push(Cmd::Ligatures),
-                    2 if changed => run.push(Cmd::MenuIcons),
-                    3 if changed => run.push(Cmd::Powerline),
-                    4 if changed => run.push(Cmd::Demangle),
-                    5 if changed => run.push(Cmd::ReducedMotion),
-                    6 if changed => run.push(Cmd::HelpLine),
-                    7 if changed => run.push(Cmd::IsolatePreviews),
-                    8 if changed => run.push(Cmd::FloatsStay),
-                    9 if step != 0 => {
-                        run.push(Cmd::CallTimeout(step_timeout(s.call_timeout, step)))
+                // The controls, over their rows.
+                let row_y = |i: usize| list_r.min.y + (i as f32 - state.top as f32) * CH;
+                let shown = |i: usize| i >= state.top && i < state.top + lo.visible;
+                let sel = state.selected;
+                let activated = (lo.activated.is_some() && kb_used) || space;
+                let step = if right { 1 } else if left { -1 } else { 0 };
+                for (i, &row) in rows.iter().enumerate() {
+                    if !shown(i) || !selectable(i) {
+                        continue;
                     }
-                    10 if step != 0 => {
-                        run.push(Cmd::ScriptTimeout(step_timeout(s.script_timeout, step)));
-                    }
-                    EDITOR_ROW if changed && editing.is_none() && !typing => {
-                        editing = Some(s.editor.clone());
-                    }
-                    13 if changed => {
-                        if let Some(v) = winmd_update.clone() {
-                            crate::sigs::winmd::download(v);
+                    let y = row_y(i);
+                    let at = Pos2::new(list_r.min.x + x_ctl, y);
+                    let id = egui::Id::unique(("settings-row", i));
+                    // The about text is the label's tooltip.
+                    let tip_r = Rect::from_min_size(
+                        Pos2::new(list_r.min.x, y),
+                        Vec2::new(x_ctl - CW, CH),
+                    );
+                    let tip = ui.interact(tip_r, id.with("tip"), Sense::hover());
+                    widgets::tooltip(ui.ctx(), &tip, &label(row).1);
+                    let keys = i == sel;
+                    match row {
+                        R::Theme => {
+                            let names = ["Dark", "Light", "Phosphor"];
+                            let cur = Theme::ALL.iter().position(|&t| t == s.theme).unwrap_or(0);
+                            if let Some(j) = widgets::segmented(ui, at, &names, cur, id) {
+                                run.push(Cmd::Theme(Theme::ALL[j]));
+                            } else if keys && step != 0 {
+                                run.push(Cmd::Theme(theme_step(s.theme, step)));
+                            }
                         }
-                    }
-                    14 if changed => {
-                        if let Some(v) = docs_update.clone() {
-                            crate::sigs::apidocs::download(v);
+                        R::Switch(t) => {
+                            let (_, _, on, cmd) = toggle(t);
+                            let flip = widgets::switch(ui, at, on).clicked()
+                                // A click on the label flips it, as on a checkbox's.
+                                || lo.clicked == Some(i)
+                                || (keys && (activated || (step == 1 && !on) || (step == -1 && on)));
+                            if flip {
+                                run.push(cmd);
+                            }
+                            let state_word = if on { "on" } else { "off" };
+                            Term::new(ui.painter().clone()).text(
+                                at + Vec2::new(5.0 * CW, 0.0),
+                                state_word,
+                                Ink::new(if on { p.success } else { p.fg_muted }),
+                            );
                         }
-                    }
-                    15 | 16 if changed => {
-                        if armed == Some(row) {
-                            let c = if row == 15 {
-                                Cmd::ClearRecent
+                        R::CallTimeout | R::ScriptTimeout => {
+                            let call = row == R::CallTimeout;
+                            let now = if call { s.call_timeout } else { s.script_timeout };
+                            let mut d = widgets::stepper(ui, at, &seconds(now), 12, id);
+                            if d == 0 && keys {
+                                d = if activated { 1 } else { step };
+                            }
+                            if d != 0 {
+                                let v = step_timeout(now, d);
+                                run.push(if call { Cmd::CallTimeout(v) } else { Cmd::ScriptTimeout(v) });
+                            }
+                        }
+                        R::Editor => {
+                            if let Some(text) = editing.as_mut() {
+                                let field = Rect::from_min_max(at, Pos2::new(list_r.max.x - CW, y + CH));
+                                let res = input(
+                                    ui,
+                                    field,
+                                    egui::Id::unique("settings-editor-input"),
+                                    text,
+                                    "code -g {file}:{line}:{col}",
+                                    "",
+                                    true,
+                                );
+                                if res.submitted {
+                                    run.push(Cmd::EditorCommand(text.trim().to_owned()));
+                                    editing = None;
+                                } else if esc || res.cancelled {
+                                    editing = None;
+                                }
                             } else {
-                                Cmd::ResetLayout
-                            };
-                            run.push(Cmd::Confirmed(Box::new(c)));
-                            armed = None;
-                        } else {
-                            armed = Some(row);
+                                let shown = if s.editor.is_empty() {
+                                    "dlli's own".to_owned()
+                                } else {
+                                    truncate(&s.editor, 22)
+                                };
+                                let t = Term::new(ui.painter().clone());
+                                t.text(at, &shown, Ink::new(p.fg).bold());
+                                let b = Pos2::new(list_r.max.x - 9.0 * CW, y);
+                                if widgets::row_button(ui, b, "Edit…").clicked()
+                                    || (keys && activated)
+                                {
+                                    editing = Some(s.editor.clone());
+                                }
+                            }
                         }
+                        R::Helpers => {
+                            Term::new(ui.painter().clone()).text(at, &other_helper, Ink::new(p.fg).bold());
+                        }
+                        R::Winmd | R::Docs => {
+                            let (value, update) = if row == R::Winmd {
+                                (&winmd_value, &winmd_update)
+                            } else {
+                                (&docs_value, &docs_update)
+                            };
+                            Term::new(ui.painter().clone()).text(at, &truncate(value, 26), Ink::new(p.fg).bold());
+                            if let Some(v) = update {
+                                let b = Pos2::new(list_r.max.x - 10.0 * CW, y);
+                                if widgets::row_button(ui, b, "Update").clicked()
+                                    || (keys && activated)
+                                {
+                                    if row == R::Winmd {
+                                        crate::sigs::winmd::download(v.clone());
+                                    } else {
+                                        crate::sigs::apidocs::download(v.clone());
+                                    }
+                                }
+                            }
+                        }
+                        R::Recent | R::Layout => {
+                            let recent = row == R::Recent;
+                            let value = if recent {
+                                format!("{} kept", s.recent.len())
+                            } else {
+                                "as you left it".to_owned()
+                            };
+                            Term::new(ui.painter().clone()).text(at, &value, Ink::new(p.fg).bold());
+                            let (label, w) = if recent { ("Clear…", 10.0) } else { ("Reset…", 10.0) };
+                            let b = Pos2::new(list_r.max.x - w * CW, y);
+                            if widgets::row_button(ui, b, label).clicked()
+                                || (keys && activated)
+                            {
+                                run.push(if recent { Cmd::ClearRecent } else { Cmd::ResetLayout });
+                            }
+                        }
+                        R::Gap | R::Head(_) => {}
                     }
-                    17 if changed => run.push(Cmd::ShowConfig),
-                    _ => {}
                 }
 
                 // Where it all lives, and whether saving works.
                 let term = Term::new(ui.painter().clone());
-                let mut y = list_r.max.y + CH;
+                let y = list_r.max.y;
                 term.hline(
                     r.min.x,
                     r.max.x,
-                    y - CH,
+                    y,
                     egui::Stroke::new(crate::tui::grid::STROKE_LIGHT, p.border),
                 );
-                let cols = (r.width() / CW) as usize - 2;
+                let cols = (r.width() / CW) as usize;
                 let shown = path
                     .as_ref()
                     .map(|p| p.display().to_string())
                     .unwrap_or_else(|| "nowhere: dlli.exe's folder is unknown".into());
                 // Keep the end of a long path: the file name matters most.
-                let shown = if shown.chars().count() > cols {
-                    format!(
-                        "…{}",
-                        shown
-                            .chars()
-                            .rev()
-                            .take(cols - 1)
-                            .collect::<Vec<_>>()
-                            .into_iter()
-                            .rev()
-                            .collect::<String>()
-                    )
+                let shown = if shown.chars().count() > cols - 12 {
+                    let tail: String = shown.chars().rev().take(cols - 13).collect::<Vec<_>>().into_iter().rev().collect();
+                    format!("…{tail}")
                 } else {
                     shown
                 };
-                term.text(Pos2::new(r.min.x + CW, y), &shown, Ink::new(p.fg).plain());
-                y += CH;
+                let path_r = Rect::from_min_size(
+                    Pos2::new(r.min.x, y + CH),
+                    Vec2::new(width(&shown) as f32 * CW, CH),
+                );
+                let pr = ui.interact(path_r, egui::Id::unique("settings-path"), Sense::click());
+                let ink = if pr.hovered() {
+                    Ink::new(p.info).plain().underline()
+                } else {
+                    Ink::new(p.fg).plain()
+                };
+                term.text(path_r.min, &shown, ink);
+                if pr.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                widgets::tooltip(ui.ctx(), &pr, "Show the file in Explorer");
+                if pr.clicked() && path.is_some() {
+                    run.push(Cmd::ShowConfig);
+                }
                 let (msg, c) = match &error {
                     Some(e) => (format!("error: {e}"), p.error),
                     None => (
@@ -1400,22 +1496,15 @@ impl App {
                     ),
                 };
                 term.text(
-                    Pos2::new(r.min.x + CW, y),
+                    Pos2::new(r.min.x, y + 2.0 * CH),
                     &truncate(&msg, cols),
                     Ink::new(c),
                 );
-                y += 2.0 * CH;
-                term.text(
-                    Pos2::new(r.min.x + CW, y),
-                    "↑↓ choose • enter/space change • ←/→ change value • esc close",
-                    Ink::new(p.fg_muted),
-                );
-            },
-        );
+            });
         for c in run {
             self.run(ctx, c);
         }
-        let open = !out.close;
+        let open = !out.close && out.action.is_none();
         ctx.data_mut(|d| {
             match editing.filter(|_| open) {
                 Some(e) => {
@@ -1423,11 +1512,10 @@ impl App {
                 }
                 None => d.remove::<String>(edit_id),
             }
-            match armed.filter(|_| open) {
-                Some(a) => {
-                    d.insert_temp(armed_id, a);
-                }
-                None => d.remove::<usize>(armed_id),
+            if open {
+                d.insert_temp(kb_id, kb_used);
+            } else {
+                d.remove::<bool>(kb_id);
             }
         });
         if open {
@@ -1440,79 +1528,131 @@ impl App {
         let Some(cmd) = self.confirm.take() else {
             return;
         };
-        let question = match &cmd {
-            Cmd::ClearRecent => format!("Forget the {} recent files?", self.s.recent.len()),
-            Cmd::ResetLayout => "Put every panel back where it started?".to_owned(),
-            _ => "Go ahead?".to_owned(),
+        let n = self.s.recent.len();
+        let files = format!("{n} recent file{}", if n == 1 { "" } else { "s" });
+        // The title names the act; the question puts its object in
+        // highlight; the note says what it does and doesn't touch.
+        let (title, yes, question, note): (&str, &str, Vec<&str>, &str) = match &cmd {
+            Cmd::ClearRecent => (
+                "Forget recent files?",
+                "Forget",
+                vec!["Forget the ", files.as_str(), "?"],
+                "The files stay on disk; only the list is cleared.",
+            ),
+            Cmd::ResetLayout => (
+                "Reset layout?",
+                "Reset",
+                vec!["Put ", "every panel", " back where it started?"],
+                "Floating panels dock again; sizes reset.",
+            ),
+            _ => ("Are you sure?", "Go ahead", vec!["Go ahead?"], ""),
         };
-        let mut yes = false;
-        let out = dialog(
-            ctx,
-            egui::Id::unique("confirm"),
-            "Are you sure?",
-            48,
-            6,
-            |ui, r| {
-                let p = pal(ui.ctx());
+        let cols = question
+            .iter()
+            .map(|s| width(s))
+            .sum::<usize>()
+            .max(width(note));
+        let p = pal(ctx);
+        let out = Dialog::new(egui::Id::unique("confirm"), title)
+            .icon(icons::ALERT, p.warning)
+            .body(cols, 2)
+            .actions(&[yes, "Cancel"])
+            .show(ctx, |ui, r| {
                 let t = Term::new(ui.painter().clone());
-                t.text(r.min + Vec2::new(CW, 0.0), &question, Ink::new(p.fg));
-                t.text(
-                    r.min + Vec2::new(CW, 2.0 * CH),
-                    "enter yes • esc no",
-                    Ink::new(p.fg_muted),
-                );
-                yes = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
-            },
-        );
-        if yes {
-            self.run(ctx, Cmd::Confirmed(Box::new(cmd)));
-        } else if !out.close {
-            self.confirm = Some(cmd);
+                widgets::say(&t, ui.ctx(), r.min, &question);
+                t.text(r.min + Vec2::new(0.0, CH), note, Ink::new(p.fg_muted));
+            });
+        match out.action {
+            Some(0) => self.run(ctx, Cmd::Confirmed(Box::new(cmd))),
+            Some(_) => {}
+            None if out.close => {}
+            None => self.confirm = Some(cmd),
         }
     }
 
     fn about_dialog(&mut self, ctx: &Context) {
-        let out = dialog(ctx, egui::Id::unique("about"), "About", 50, 12, |ui, r| {
-            let p = pal(ui.ctx());
-            let t = Term::new(ui.painter().clone());
-            let x = r.min.x + CW;
-            let mut y = r.min.y;
-            for (s, ink) in [
-                (
-                    format!("dlli {}", env!("CARGO_PKG_VERSION")),
-                    Ink::new(p.accent).bold(),
-                ),
-                (String::new(), Ink::new(p.fg)),
-                ("A PE / DLL inspector.".to_owned(), Ink::new(p.fg)),
-                (
-                    "Headers, sections, exports, imports,".to_owned(),
-                    Ink::new(p.fg_muted),
-                ),
-                (
-                    "resources, strings, hex and dependencies.".to_owned(),
-                    Ink::new(p.fg_muted),
-                ),
-                (String::new(), Ink::new(p.fg)),
-                (
-                    "The Call window calls exports, from a form".to_owned(),
-                    Ink::new(p.fg_muted),
-                ),
-                (
-                    "or a Lua script, with your C declarations.".to_owned(),
-                    Ink::new(p.fg_muted),
-                ),
-                (
-                    "Dialogs and menus open live, safely apart.".to_owned(),
-                    Ink::new(p.fg_muted),
-                ),
-                (String::new(), Ink::new(p.fg)),
-                ("esc to close".to_owned(), Ink::new(p.fg_muted)),
-            ] {
-                t.text(Pos2::new(x, y), &s, ink);
+        let p = pal(ctx);
+        let bits = if cfg!(target_pointer_width = "64") {
+            "x64"
+        } else {
+            "x86"
+        };
+        let folder = self
+            .config
+            .path
+            .as_ref()
+            .and_then(|f| f.parent())
+            .map(|d| d.display().to_string())
+            .unwrap_or_default();
+        let out = Dialog::new(egui::Id::unique("about"), "About")
+            .icon(icons::INFO, p.accent)
+            .body(46, 9)
+            .actions(&["Close", "User guide"])
+            .hints(&[("esc", "close")])
+            .show(ctx, |ui, r| {
+                let c = ui.ctx();
+                let t = Term::new(ui.painter().clone());
+                let x = r.min.x;
+                let mut y = r.min.y;
+                let end = t.text(Pos2::new(x, y), "dlli", Ink::new(p.accent).bold());
+                let end = widgets::badge(
+                    &t,
+                    c,
+                    Pos2::new(end + CW, y),
+                    env!("CARGO_PKG_VERSION"),
+                    widgets::Tone::Badge,
+                );
+                widgets::badge(&t, c, Pos2::new(end + CW, y), bits, widgets::Tone::Muted);
+                y += 2.0 * CH;
+                widgets::say(
+                    &t,
+                    c,
+                    Pos2::new(x, y),
+                    &["A ", "PE / DLL", " inspector: headers,"],
+                );
                 y += CH;
-            }
-        });
-        if out.close {
+                t.text(
+                    Pos2::new(x, y),
+                    "sections, exports, imports, resources, strings.",
+                    Ink::new(p.fg_muted),
+                );
+                y += CH;
+                widgets::say(
+                    &t,
+                    c,
+                    Pos2::new(x, y),
+                    &["The ", "Call window", " calls exports, from a"],
+                );
+                y += CH;
+                t.text(
+                    Pos2::new(x, y),
+                    "form or a Lua script, with your declarations.",
+                    Ink::new(p.fg_muted),
+                );
+                y += CH;
+                t.text(
+                    Pos2::new(x, y),
+                    "Dialogs and menus open live, safely apart.",
+                    Ink::new(p.fg_muted),
+                );
+                if !folder.is_empty() {
+                    y += 2.0 * CH;
+                    // The end of a long folder: the part that says where.
+                    let room = (r.width() / CW) as usize - 12;
+                    let n = folder.chars().count();
+                    let tail: String = folder.chars().skip(n.saturating_sub(room)).collect();
+                    let shown = if n > room {
+                        format!("settings in …{tail}")
+                    } else {
+                        format!("settings in {folder}")
+                    };
+                    t.text(Pos2::new(x, y), &shown, Ink::new(p.fg_faint));
+                }
+            });
+        if out.action == Some(1) {
+            self.run(ctx, Cmd::Guide);
+        }
+        if out.close || out.action.is_some() {
             self.about = false;
         }
     }
@@ -2090,3 +2230,78 @@ mod tests {
         assert!(parse_goto("ffffffff", &doc).is_err());
     }
 }
+
+/// Where a go-to lands, said as you type: its section and RVA.
+fn goto_preview(doc: &PeDoc, off: usize) -> String {
+    match (doc.section_of_offset(off), doc.offset_to_rva(off)) {
+        (Some(i), Some(rva)) => {
+            let s = &doc.sections[i];
+            format!(
+                "→ {} + {:X} · RVA {rva:X}",
+                s.name,
+                off - s.raw_offset as usize
+            )
+        }
+        _ => format!("→ {off:X}, outside the sections"),
+    }
+}
+
+/// The rows of File › Settings, in sections.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum SettingsRow {
+    Gap,
+    Head(&'static str),
+    Theme,
+    Switch(Toggle),
+    Editor,
+    CallTimeout,
+    ScriptTimeout,
+    Helpers,
+    Winmd,
+    Docs,
+    Recent,
+    Layout,
+}
+
+/// The settings that are on or off.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Toggle {
+    Ligatures,
+    MenuIcons,
+    Powerline,
+    HelpLine,
+    ReducedMotion,
+    Demangle,
+    Isolate,
+    FloatsStay,
+}
+
+const SETTINGS_ROWS: [SettingsRow; 24] = {
+    use SettingsRow::*;
+    [
+        Head("Appearance"),
+        Theme,
+        Switch(Toggle::Ligatures),
+        Switch(Toggle::MenuIcons),
+        Switch(Toggle::Powerline),
+        Switch(Toggle::HelpLine),
+        Switch(Toggle::ReducedMotion),
+        Gap,
+        Head("Behaviour"),
+        Switch(Toggle::Demangle),
+        Switch(Toggle::Isolate),
+        Switch(Toggle::FloatsStay),
+        Editor,
+        Gap,
+        Head("Calls"),
+        CallTimeout,
+        ScriptTimeout,
+        Helpers,
+        Gap,
+        Head("Data"),
+        Winmd,
+        Docs,
+        Recent,
+        Layout,
+    ]
+};

@@ -154,9 +154,15 @@ pub fn draw(term: &Term, rect: Rect, style: &BoxStyle) {
     let l = lines(rect);
     if let Some(shadow) = style.elevated {
         let r = CornerRadius::same(RADIUS_OVERLAY as u8);
+        // Half a column round the frame line, but the whole top row: a title
+        // in the top border sits on the fill, not on what's under the box.
+        let body = Rect::from_min_max(
+            Pos2::new(l.min.x - CW / 2.0, rect.min.y),
+            l.max + Vec2::splat(CW / 2.0),
+        );
         term.painter
-            .rect_filled(l.translate(Vec2::new(CW, CH)).expand(CW / 2.0), r, shadow);
-        term.painter.rect_filled(l.expand(CW / 2.0), r, style.fill);
+            .rect_filled(body.translate(Vec2::new(CW, CH)), r, shadow);
+        term.painter.rect_filled(body, r, style.fill);
     } else if style.fill != Color32::TRANSPARENT {
         term.painter.rect_filled(l, CornerRadius::ZERO, style.fill);
     }

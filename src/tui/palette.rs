@@ -4,10 +4,11 @@
 use egui::{Context, Id, Key, Modifiers, Pos2, Rect, Stroke, Vec2};
 
 use super::grid::{CH, CW, Ink, STROKE_LIGHT, Span, Term, truncate, width};
+use super::icons;
 use super::input::input;
 use super::list::{ListOpts, ListState, list};
 use super::theme::pal;
-use super::widgets::dialog;
+use super::widgets::Dialog;
 
 #[derive(Clone)]
 pub struct Command<A> {
@@ -104,107 +105,115 @@ pub fn palette<A: Clone>(ctx: &Context, st: &mut PaletteState, cmds: &[Command<A
     let cols = 64;
     let mut chosen = None;
     let id = Id::unique("palette");
-    let out = dialog(ctx, id, "Commands", cols, rows, |ui, inner| {
-        let row0 = Rect::from_min_size(inner.min, Vec2::new(inner.width() - 8.0 * CW, CH));
-        let focus = std::mem::take(&mut st.just_opened) || !ui.ctx().egui_wants_keyboard_input();
-        let inp = input(
-            ui,
-            row0,
-            id.with("q"),
-            &mut st.query,
-            "Type a command",
-            "> ",
-            focus,
-        );
-        if inp.changed {
-            st.list = ListState::default();
-        }
-        let term = Term::new(ui.painter().clone());
-        let count = format!("{}/{}", matches.len(), cmds.len());
-        term.text_right(
-            Pos2::new(inner.max.x, inner.min.y),
-            &count,
-            Ink::new(p.fg_muted),
-        );
-        term.hline(
-            inner.min.x - CW,
-            inner.max.x + CW,
-            inner.min.y + CH,
-            Stroke::new(STROKE_LIGHT, p.border),
-        );
-
-        let body = Rect::from_min_max(
-            inner.min + Vec2::new(-CW, 2.0 * CH),
-            inner.max + Vec2::new(CW, 0.0),
-        );
-        if matches.is_empty() {
-            term.text(
-                body.min + Vec2::new(CW, 0.0),
-                "No command matches.",
+    let out = Dialog::new(id, "Commands")
+        .icon(icons::COMMAND, p.accent)
+        .tight()
+        .body(cols - 4, rows - 2)
+        .hints(&[("enter", "run"), ("esc", "close")])
+        .show(ctx, |ui, inner| {
+            let row0 = Rect::from_min_size(inner.min, Vec2::new(inner.width() - 8.0 * CW, CH));
+            let focus =
+                std::mem::take(&mut st.just_opened) || !ui.ctx().egui_wants_keyboard_input();
+            let inp = input(
+                ui,
+                row0,
+                id.with("q"),
+                &mut st.query,
+                "Type a command",
+                "> ",
+                focus,
+            );
+            if inp.changed {
+                st.list = ListState::default();
+            }
+            let term = Term::new(ui.painter().clone());
+            let count = format!("{}/{}", matches.len(), cmds.len());
+            term.text_right(
+                Pos2::new(inner.max.x, inner.min.y),
+                &count,
                 Ink::new(p.fg_muted),
             );
-            return;
-        }
-        // ctrl+n / ctrl+p and ctrl+j / ctrl+k move too.
-        let n = matches.len();
-        let visible = (body.height() / CH) as usize;
-        ui.input_mut(|i| {
-            if i.consume_key(Modifiers::CTRL, Key::N) || i.consume_key(Modifiers::CTRL, Key::J) {
-                st.list.select(st.list.selected + 1, n, visible);
-            }
-            if i.consume_key(Modifiers::CTRL, Key::P) || i.consume_key(Modifiers::CTRL, Key::K) {
-                st.list
-                    .select(st.list.selected.saturating_sub(1), n, visible);
-            }
-        });
-        let opts = ListOpts::new(ui, id.with("list"))
-            .focused(true)
-            .no_stagger();
-        let lo = list(ui, body, n, &mut st.list, opts, |t, r, rs| {
-            let (_, ci, pos) = &matches[rs.index];
-            let c = &cmds[*ci];
-            let text = format!("{}: {}", c.group, c.label);
-            let base = if rs.lit { p.selection_fg } else { p.fg };
-            let muted = if rs.lit { p.selection_fg } else { p.fg_muted };
-            let room = (r.width() / CW) as usize - width(&c.shortcut) - 6;
-            let shown = truncate(&text, room);
-            if let Some(icon) = c.icon {
-                let ic = if rs.lit { p.selection_fg } else { p.fg_muted };
-                t.text(
-                    Pos2::new(r.min.x + CW, r.min.y),
-                    &icon.to_string(),
-                    Ink::new(ic),
-                );
-            }
-            let mut x = r.min.x + 3.0 * CW;
-            let group_len = width(c.group) + 2;
-            for (i, ch) in shown.chars().enumerate() {
-                let s = ch.to_string();
-                let ink = if pos.contains(&i) {
-                    Ink::new(if rs.lit { p.selection_fg } else { p.highlight }).bold()
-                } else if i < group_len {
-                    Ink::new(muted)
-                } else {
-                    Ink::new(base)
-                };
-                let span: [Span; 1] = [(&s, ink)];
-                x = t.spans(Pos2::new(x, r.min.y), &span);
-            }
-            t.text_right(
-                Pos2::new(r.max.x - CW, r.min.y),
-                &c.shortcut,
-                Ink::new(muted),
+            term.hline(
+                inner.min.x - CW,
+                inner.max.x + CW,
+                inner.min.y + CH,
+                Stroke::new(STROKE_LIGHT, p.border),
             );
+
+            let body = Rect::from_min_max(
+                inner.min + Vec2::new(-CW, 2.0 * CH),
+                inner.max + Vec2::new(CW, 0.0),
+            );
+            if matches.is_empty() {
+                term.text(
+                    body.min + Vec2::new(CW, 0.0),
+                    "No command matches.",
+                    Ink::new(p.fg_muted),
+                );
+                return;
+            }
+            // ctrl+n / ctrl+p and ctrl+j / ctrl+k move too.
+            let n = matches.len();
+            let visible = (body.height() / CH) as usize;
+            ui.input_mut(|i| {
+                if i.consume_key(Modifiers::CTRL, Key::N) || i.consume_key(Modifiers::CTRL, Key::J)
+                {
+                    st.list.select(st.list.selected + 1, n, visible);
+                }
+                if i.consume_key(Modifiers::CTRL, Key::P) || i.consume_key(Modifiers::CTRL, Key::K)
+                {
+                    st.list
+                        .select(st.list.selected.saturating_sub(1), n, visible);
+                }
+            });
+            let opts = ListOpts::new(ui, id.with("list"))
+                .focused(true)
+                .no_stagger();
+            let lo = list(ui, body, n, &mut st.list, opts, |t, r, rs| {
+                let (_, ci, pos) = &matches[rs.index];
+                let c = &cmds[*ci];
+                let text = format!("{}: {}", c.group, c.label);
+                let base = if rs.lit { p.selection_fg } else { p.fg };
+                let muted = if rs.lit { p.selection_fg } else { p.fg_muted };
+                let room = (r.width() / CW) as usize - width(&c.shortcut) - 6;
+                let shown = truncate(&text, room);
+                if let Some(icon) = c.icon {
+                    let ic = if rs.lit { p.selection_fg } else { p.fg_muted };
+                    t.text(
+                        Pos2::new(r.min.x + CW, r.min.y),
+                        &icon.to_string(),
+                        Ink::new(ic),
+                    );
+                }
+                let mut x = r.min.x + 3.0 * CW;
+                let group_len = width(c.group) + 2;
+                for (i, ch) in shown.chars().enumerate() {
+                    let s = ch.to_string();
+                    let ink = if pos.contains(&i) {
+                        Ink::new(if rs.lit { p.selection_fg } else { p.highlight }).bold()
+                    } else if i < group_len {
+                        Ink::new(muted)
+                    } else {
+                        Ink::new(base)
+                    };
+                    let span: [Span; 1] = [(&s, ink)];
+                    x = t.spans(Pos2::new(x, r.min.y), &span);
+                }
+                t.text_right(
+                    Pos2::new(r.max.x - CW, r.min.y),
+                    &c.shortcut,
+                    Ink::new(muted),
+                );
+            });
+            let pick = if inp.submitted {
+                Some(st.list.selected)
+            } else {
+                lo.activated.or(lo.clicked)
+            };
+            if let Some(i) = pick.filter(|&i| i < n) {
+                chosen = Some(cmds[matches[i].1].action.clone());
+            }
         });
-        let pick = if inp.submitted {
-            Some(st.list.selected)
-        } else {
-            lo.activated.or(lo.clicked)
-        };
-        if let Some(i) = pick.filter(|&i| i < n) {
-            chosen = Some(cmds[matches[i].1].action.clone());
-        }
-    });
     if out.close || close || chosen.is_some() {
         st.open = false;
     }

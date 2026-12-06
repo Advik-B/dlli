@@ -189,7 +189,8 @@ fn end_pass(ctx: &Context) {
         if reduced {
             continue;
         }
-        let p = ((now - k.opened) as f32 / tokens::DURATION_BASE).clamp(0.0, 1.0);
+        let p =
+            ((now - k.opened) as f32 / (tokens::DURATION_BASE * motion::slow())).clamp(0.0, 1.0);
         if p >= 1.0 {
             continue;
         }
@@ -228,7 +229,7 @@ fn end_pass(ctx: &Context) {
     }
 
     st.ghosts.retain(|g| {
-        let p = ((now - g.start) as f32 / tokens::DURATION_FAST).clamp(0.0, 1.0);
+        let p = ((now - g.start) as f32 / (tokens::DURATION_FAST * motion::slow())).clamp(0.0, 1.0);
         if p >= 1.0 || reduced {
             return false;
         }

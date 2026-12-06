@@ -14,10 +14,11 @@ use nucleo_matcher::{Matcher, Utf32Str};
 use crate::panels::{Nav, Sel, hex32, shown_name, size, thousands};
 use crate::pe::model::PeDoc;
 use crate::tui::grid::{CH, CW, Ink, STROKE_LIGHT, Span, Term, truncate, width};
+use crate::tui::icons;
 use crate::tui::input::input;
 use crate::tui::list::{ListOpts, ListState, list};
 use crate::tui::theme::pal;
-use crate::tui::widgets::dialog;
+use crate::tui::widgets::Dialog;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -376,144 +377,152 @@ pub fn show(
     let mut chosen = None;
     let mut scope_to = None;
     let id = Id::unique("search");
-    let out = dialog(ctx, id, "Search everything", 84, 22, |ui, inner| {
-        let row0 = Rect::from_min_size(inner.min, Vec2::new(inner.width() - 18.0 * CW, CH));
-        let focus = std::mem::take(&mut st.just_opened) || !ui.ctx().egui_wants_keyboard_input();
-        let inp = input(
-            ui,
-            row0,
-            id.with("q"),
-            &mut st.query,
-            "Exports, imports, strings, sections, resources…",
-            "> ",
-            focus,
-        );
-        let term = Term::new(ui.painter().clone());
-        let found: usize = st.counts.iter().sum();
-        let status = if st.query.trim().is_empty() {
-            String::new()
-        } else if pending {
-            format!("searching {:.0}%", st.fraction(doc) * 100.0)
-        } else {
-            format!("{} found", thousands(found))
-        };
-        term.text_right(
-            Pos2::new(inner.max.x, inner.min.y),
-            &status,
-            Ink::new(p.fg_muted),
-        );
-        term.hline(
-            inner.min.x - CW,
-            inner.max.x + CW,
-            inner.min.y + CH,
-            Stroke::new(STROKE_LIGHT, p.border),
-        );
-        let foot_y = inner.max.y - CH;
-        let hint = match st.scope {
-            Some(k) => format!(
-                "Only {}. tab: the next kind · esc: every kind",
-                k.label().to_lowercase()
-            ),
-            None => "enter: go there · tab: one kind, all its hits · esc: close".to_owned(),
-        };
-        term.text(Pos2::new(inner.min.x, foot_y), &hint, Ink::new(p.fg_muted));
-        let body = Rect::from_min_max(
-            inner.min + Vec2::new(-CW, 2.0 * CH),
-            Pos2::new(inner.max.x + CW, foot_y - CH),
-        );
-        if rows.is_empty() {
-            let msg = if st.query.trim().is_empty() {
-                "Names match loosely (crtfl finds CreateFileW); strings as written."
+    let out = Dialog::new(id, "Search everything")
+        .icon(icons::SEARCH, pal(ctx).accent)
+        .tight()
+        .body(80, 20)
+        .hints(&[("enter", "open"), ("esc", "close")])
+        .show(ctx, |ui, inner| {
+            let row0 = Rect::from_min_size(inner.min, Vec2::new(inner.width() - 18.0 * CW, CH));
+            let focus =
+                std::mem::take(&mut st.just_opened) || !ui.ctx().egui_wants_keyboard_input();
+            let inp = input(
+                ui,
+                row0,
+                id.with("q"),
+                &mut st.query,
+                "Exports, imports, strings, sections, resources…",
+                "> ",
+                focus,
+            );
+            let term = Term::new(ui.painter().clone());
+            let found: usize = st.counts.iter().sum();
+            let status = if st.query.trim().is_empty() {
+                String::new()
             } else if pending {
-                "Searching…"
+                format!("searching {:.0}%", st.fraction(doc) * 100.0)
             } else {
-                "Nothing matches."
+                format!("{} found", thousands(found))
             };
-            term.text(body.min + Vec2::new(CW, 0.0), msg, Ink::new(p.fg_muted));
-            return;
-        }
-        let n = rows.len();
-        let visible = (body.height() / CH) as usize;
-        if std::mem::take(&mut st.fresh) && n > 1 {
-            st.list.selected = 1;
-        }
-        ui.input_mut(|i| {
-            if i.consume_key(Modifiers::CTRL, Key::N) || i.consume_key(Modifiers::CTRL, Key::J) {
-                st.list.select(st.list.selected + 1, n, visible);
+            term.text_right(
+                Pos2::new(inner.max.x, inner.min.y),
+                &status,
+                Ink::new(p.fg_muted),
+            );
+            term.hline(
+                inner.min.x - CW,
+                inner.max.x + CW,
+                inner.min.y + CH,
+                Stroke::new(STROKE_LIGHT, p.border),
+            );
+            let foot_y = inner.max.y - CH;
+            let hint = match st.scope {
+                Some(k) => format!(
+                    "Only {}. tab: the next kind · esc: every kind",
+                    k.label().to_lowercase()
+                ),
+                None => "enter: go there · tab: one kind, all its hits · esc: close".to_owned(),
+            };
+            term.text(Pos2::new(inner.min.x, foot_y), &hint, Ink::new(p.fg_muted));
+            let body = Rect::from_min_max(
+                inner.min + Vec2::new(-CW, 2.0 * CH),
+                Pos2::new(inner.max.x + CW, foot_y - CH),
+            );
+            if rows.is_empty() {
+                let msg = if st.query.trim().is_empty() {
+                    "Names match loosely (crtfl finds CreateFileW); strings as written."
+                } else if pending {
+                    "Searching…"
+                } else {
+                    "Nothing matches."
+                };
+                term.text(body.min + Vec2::new(CW, 0.0), msg, Ink::new(p.fg_muted));
+                return;
             }
-            if i.consume_key(Modifiers::CTRL, Key::P) || i.consume_key(Modifiers::CTRL, Key::K) {
-                st.list
-                    .select(st.list.selected.saturating_sub(1), n, visible);
+            let n = rows.len();
+            let visible = (body.height() / CH) as usize;
+            if std::mem::take(&mut st.fresh) && n > 1 {
+                st.list.selected = 1;
             }
-        });
-        let (fuzzy, exact) = patterns(st.query.trim());
-        let mut idx = Vec::new();
-        let opts = ListOpts::new(ui, id.with("list"))
-            .focused(true)
-            .no_stagger();
-        let lo = list(ui, body, n, &mut st.list, opts, |t, r, rs| {
-            let base = if rs.lit { p.selection_fg } else { p.fg };
-            let muted = if rs.lit { p.selection_fg } else { p.fg_muted };
-            match rows[rs.index] {
-                Row::Head(k) => {
-                    let label = k.label();
-                    let x = t.text(
-                        Pos2::new(r.min.x + CW, r.min.y),
-                        label,
-                        Ink::new(if rs.lit { p.selection_fg } else { p.accent }).bold(),
-                    );
-                    let count = st.counts[k as usize];
-                    let kept = st.hits[k as usize].len();
-                    let shown = rows
-                        .iter()
-                        .filter(|r| matches!(r, Row::Hit(h, _) if *h == k))
-                        .count();
-                    let more = if count > shown {
-                        if kept > shown {
-                            format!("  {}, tab for more", thousands(count))
-                        } else {
-                            format!("  {}, the best {shown} shown", thousands(count))
-                        }
-                    } else {
-                        format!("  {}", thousands(count))
-                    };
-                    t.text(Pos2::new(x, r.min.y), &more, Ink::new(muted));
+            ui.input_mut(|i| {
+                if i.consume_key(Modifiers::CTRL, Key::N) || i.consume_key(Modifiers::CTRL, Key::J)
+                {
+                    st.list.select(st.list.selected + 1, n, visible);
                 }
-                Row::Hit(k, i) => {
-                    let item = st.hits[k as usize][i].1;
-                    let text = item.text(doc, demangle);
-                    let detail = truncate(&item.detail(doc), 28);
-                    let room = ((r.width() / CW) as usize).saturating_sub(width(&detail) + 6);
-                    let shown = truncate(&text, room);
-                    idx.clear();
-                    let pat = if k == Kind::String { &exact } else { &fuzzy };
-                    pat.indices(Utf32Str::new(&text, &mut st.buf), &mut st.matcher, &mut idx);
-                    let mut x = r.min.x + 3.0 * CW;
-                    for (ci, ch) in shown.chars().enumerate() {
-                        let s = ch.to_string();
-                        let ink = if idx.contains(&(ci as u32)) {
-                            Ink::new(if rs.lit { p.selection_fg } else { p.highlight }).bold()
+                if i.consume_key(Modifiers::CTRL, Key::P) || i.consume_key(Modifiers::CTRL, Key::K)
+                {
+                    st.list
+                        .select(st.list.selected.saturating_sub(1), n, visible);
+                }
+            });
+            let (fuzzy, exact) = patterns(st.query.trim());
+            let mut idx = Vec::new();
+            let opts = ListOpts::new(ui, id.with("list"))
+                .focused(true)
+                .no_stagger();
+            let lo = list(ui, body, n, &mut st.list, opts, |t, r, rs| {
+                let base = if rs.lit { p.selection_fg } else { p.fg };
+                let muted = if rs.lit { p.selection_fg } else { p.fg_muted };
+                match rows[rs.index] {
+                    Row::Head(k) => {
+                        let label = k.label();
+                        let x = t.text(
+                            Pos2::new(r.min.x + CW, r.min.y),
+                            label,
+                            Ink::new(if rs.lit { p.selection_fg } else { p.accent }).bold(),
+                        );
+                        let count = st.counts[k as usize];
+                        let kept = st.hits[k as usize].len();
+                        let shown = rows
+                            .iter()
+                            .filter(|r| matches!(r, Row::Hit(h, _) if *h == k))
+                            .count();
+                        let more = if count > shown {
+                            if kept > shown {
+                                format!("  {}, tab for more", thousands(count))
+                            } else {
+                                format!("  {}, the best {shown} shown", thousands(count))
+                            }
                         } else {
-                            Ink::new(base)
+                            format!("  {}", thousands(count))
                         };
-                        let span: [Span; 1] = [(&s, ink)];
-                        x = t.spans(Pos2::new(x, r.min.y), &span);
+                        t.text(Pos2::new(x, r.min.y), &more, Ink::new(muted));
                     }
-                    t.text_right(Pos2::new(r.max.x - CW, r.min.y), &detail, Ink::new(muted));
+                    Row::Hit(k, i) => {
+                        let item = st.hits[k as usize][i].1;
+                        let text = item.text(doc, demangle);
+                        let detail = truncate(&item.detail(doc), 28);
+                        let room = ((r.width() / CW) as usize).saturating_sub(width(&detail) + 6);
+                        let shown = truncate(&text, room);
+                        idx.clear();
+                        let pat = if k == Kind::String { &exact } else { &fuzzy };
+                        pat.indices(Utf32Str::new(&text, &mut st.buf), &mut st.matcher, &mut idx);
+                        let mut x = r.min.x + 3.0 * CW;
+                        for (ci, ch) in shown.chars().enumerate() {
+                            let s = ch.to_string();
+                            let ink = if idx.contains(&(ci as u32)) {
+                                Ink::new(if rs.lit { p.selection_fg } else { p.highlight }).bold()
+                            } else {
+                                Ink::new(base)
+                            };
+                            let span: [Span; 1] = [(&s, ink)];
+                            x = t.spans(Pos2::new(x, r.min.y), &span);
+                        }
+                        t.text_right(Pos2::new(r.max.x - CW, r.min.y), &detail, Ink::new(muted));
+                    }
                 }
+            });
+            let pick = if inp.submitted {
+                Some(st.list.selected)
+            } else {
+                lo.activated.or(lo.clicked)
+            };
+            match pick.and_then(|i| rows.get(i)) {
+                Some(Row::Hit(k, i)) => chosen = Some(st.hits[*k as usize][*i].1.nav()),
+                Some(Row::Head(k)) => scope_to = Some(*k),
+                None => {}
             }
         });
-        let pick = if inp.submitted {
-            Some(st.list.selected)
-        } else {
-            lo.activated.or(lo.clicked)
-        };
-        match pick.and_then(|i| rows.get(i)) {
-            Some(Row::Hit(k, i)) => chosen = Some(st.hits[*k as usize][*i].1.nav()),
-            Some(Row::Head(k)) => scope_to = Some(*k),
-            None => {}
-        }
-    });
     if let Some(k) = scope_to {
         st.scope = if st.scope == Some(k) { None } else { Some(k) };
         st.reset_list();

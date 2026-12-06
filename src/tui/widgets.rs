@@ -2,19 +2,39 @@
 //! Skeleton, EmptyState, Toasts, Tooltip and Dialog.
 
 use egui::{
-    Area, Color32, Context, CornerRadius, Id, Key, LayerId, Order, Pos2, Rect, Response, Sense,
-    Shadow, Ui, UiBuilder, Vec2,
+    Area, Color32, Context, CornerRadius, Id, Key, LayerId, Modifiers, Order, Pos2, Rect, Response,
+    Sense, Shadow, Ui, UiBuilder, Vec2,
 };
 
 use super::frame::{self, Border, BoxStyle};
 use super::grid::{CH, CW, Ink, RADIUS_ROUND, STROKE_LIGHT, Span, Term, fit_cols, truncate, width};
 use super::motion::{self, Ease};
+use super::presence::{self, Exit, Look};
 use super::theme::{mix, pal};
 use super::tokens;
+use super::tokens::Palette;
 
 /// Huh's button: a filled run with two columns of padding.
 /// `focused` marks the default action; hover looks the same, as in a terminal.
 pub fn button(ui: &mut Ui, pos: Pos2, label: &str, focused: bool) -> Response {
+    button_ex(ui, pos, label, focused, focused)
+}
+
+/// A button `lit` with `highlight` (the default, or the one the pointer is
+/// on) that glows only with `glow`: keyboard focus, so a dialog opened by
+/// mouse shows no focus ring.
+pub fn button_ex(ui: &mut Ui, pos: Pos2, label: &str, lit: bool, glow: bool) -> Response {
+    button_in(ui, pos, label, lit, glow, 0.0)
+}
+
+/// A button for a row of a list (a setting's `Clear…`): its fill stands two
+/// pixels clear of the rows above and below, so two on rows in a row read
+/// as two.
+pub fn row_button(ui: &mut Ui, pos: Pos2, label: &str) -> Response {
+    button_in(ui, pos, label, false, false, 2.0)
+}
+
+fn button_in(ui: &mut Ui, pos: Pos2, label: &str, lit: bool, glow: bool, inset: f32) -> Response {
     let ctx = ui.ctx().clone();
     let p = pal(&ctx);
     let w = (width(label) + 4) as f32 * CW;
@@ -25,7 +45,7 @@ pub fn button(ui: &mut Ui, pos: Pos2, label: &str, focused: bool) -> Response {
             .with(("button", label, pos.x as i32, pos.y as i32)),
         Sense::click(),
     );
-    let on = focused || resp.hovered() || resp.has_focus();
+    let on = lit || resp.hovered() || resp.has_focus();
     let t = motion::tween(
         &ctx,
         resp.id.with("wipe"),
@@ -33,9 +53,21 @@ pub fn button(ui: &mut Ui, pos: Pos2, label: &str, focused: bool) -> Response {
         tokens::DURATION_BASE,
         Ease::Glide,
     );
+    // A press sinks the fill a little, so a click is felt.
+    let press = motion::tween(
+        &ctx,
+        resp.id.with("press"),
+        if resp.is_pointer_button_down_on() {
+            1.0
+        } else {
+            0.0
+        },
+        tokens::DURATION_FAST,
+        Ease::Glide,
+    );
 
     let term = Term::new(ui.painter().clone());
-    if t > 0.01 && focused {
+    if t > 0.01 && glow {
         let glow = Shadow {
             offset: [0, 0],
             blur: 12,
@@ -44,10 +76,11 @@ pub fn button(ui: &mut Ui, pos: Pos2, label: &str, focused: bool) -> Response {
         };
         term.painter.add(glow.as_shape(rect, CornerRadius::ZERO));
     }
-    term.fill(rect, p.bg_control);
+    let fill = rect.shrink2(Vec2::new(0.0, inset));
+    term.fill(fill, p.bg_control);
     // The highlight wipes in from the left.
-    let wipe = Rect::from_min_size(rect.min, Vec2::new(rect.width() * t, CH));
-    term.fill(wipe, p.highlight);
+    let wipe = Rect::from_min_size(fill.min, Vec2::new(fill.width() * t, fill.height()));
+    term.fill(wipe, mix(p.highlight, p.bg, press * 0.25));
     term.text(
         pos + Vec2::new(2.0 * CW, 0.0),
         label,
@@ -518,74 +551,590 @@ pub fn tooltip(ctx: &Context, resp: &Response, text: &str) {
     );
 }
 
-pub struct DialogOut {
-    pub close: bool,
+/// TUI Switch: a one-cell knob on a heavy four-column track, `█━━━` off and
+/// `━━━█` on. Off is `fg-muted` on `fg-faint`, on is all `success`; the knob
+/// glides with `ease-snap` and the colours cross-fade. For settings that take
+/// effect at once. Click it to flip it.
+pub fn switch(ui: &mut Ui, pos: Pos2, on: bool) -> Response {
+    let ctx = ui.ctx().clone();
+    let p = pal(&ctx);
+    let rect = Rect::from_min_size(pos, Vec2::new(4.0 * CW, CH));
+    let resp = ui.interact(
+        rect,
+        ui.scope_id().with(("switch", pos.x as i32, pos.y as i32)),
+        Sense::click(),
+    );
+    let k = motion::tween(
+        &ctx,
+        resp.id.with("knob"),
+        if on { 1.0 } else { 0.0 },
+        tokens::DURATION_FAST,
+        Ease::Snap,
+    );
+    let hot = motion::tween(
+        &ctx,
+        resp.id.with("hot"),
+        if resp.hovered() { 1.0 } else { 0.0 },
+        tokens::DURATION_FAST,
+        Ease::Glide,
+    );
+    let c = k.clamp(0.0, 1.0);
+    let track = mix(mix(p.fg_faint, p.success, c), p.fg, hot * 0.2);
+    let knob = mix(mix(p.fg_muted, p.success, c), p.fg, hot * 0.2);
+    let term = Term::new(ui.painter().clone());
+    term.hline(
+        rect.min.x,
+        rect.max.x,
+        rect.min.y,
+        egui::Stroke::new(super::grid::STROKE_HEAVY, track),
+    );
+    let x = rect.min.x + k * 3.0 * CW;
+    term.painter.rect_filled(
+        Rect::from_min_size(Pos2::new(x, rect.min.y + 2.0), Vec2::new(CW, CH - 4.0)),
+        CornerRadius::same(2),
+        knob,
+    );
+    if resp.hovered() {
+        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
 }
 
-/// A floating box over a scrim. `body` draws into the inside rect.
-pub fn dialog(
-    ctx: &Context,
+/// TUI SegmentedControl: two to four choices on a `bg-control` run, the
+/// chosen one under a `highlight` thumb that glides to it (`duration-fast`,
+/// `ease-snap`). Segments are as wide as the longest label plus four columns.
+/// Returns the segment clicked.
+pub fn segmented(ui: &mut Ui, pos: Pos2, options: &[&str], sel: usize, id: Id) -> Option<usize> {
+    let ctx = ui.ctx().clone();
+    let p = pal(&ctx);
+    let seg = (options.iter().map(|o| width(o)).max().unwrap_or(0) + 4) as f32 * CW;
+    let rects: Vec<Rect> = (0..options.len())
+        .map(|i| Rect::from_min_size(pos + Vec2::new(i as f32 * seg, 0.0), Vec2::new(seg, CH)))
+        .collect();
+    let resps: Vec<Response> = rects
+        .iter()
+        .enumerate()
+        .map(|(i, r)| ui.interact(*r, id.with(("seg", i)), Sense::click()))
+        .collect();
+    let x = motion::tween(
+        &ctx,
+        id.with("thumb"),
+        sel as f32,
+        tokens::DURATION_FAST,
+        Ease::Snap,
+    );
+
+    let term = Term::new(ui.painter().clone());
+    let all = Rect::from_min_max(rects[0].min, rects[rects.len() - 1].max);
+    term.fill(all, p.bg_control);
+    for (i, r) in resps.iter().enumerate() {
+        let hot = motion::tween(
+            &ctx,
+            id.with(("seg-hot", i)),
+            if r.hovered() && i != sel { 1.0 } else { 0.0 },
+            tokens::DURATION_FAST,
+            Ease::Glide,
+        );
+        if hot > 0.0 {
+            term.fill(rects[i], mix(p.bg_control, p.bg_raised, hot));
+        }
+        if r.hovered() {
+            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+    }
+    term.fill(
+        Rect::from_min_size(pos + Vec2::new(x * seg, 0.0), Vec2::new(seg, CH)),
+        p.highlight,
+    );
+    for (i, o) in options.iter().enumerate() {
+        let under = (1.0 - (x - i as f32).abs()).clamp(0.0, 1.0);
+        term.text_center(rects[i], o, Ink::new(mix(p.fg, p.on_highlight, under)));
+    }
+    resps.iter().position(|r| r.clicked())
+}
+
+/// `‹ value ›`, `cols` wide: the arrows are buttons that step the value
+/// down and up, and a new value rolls in from half a row below. Returns -1,
+/// 0 or 1.
+pub fn stepper(ui: &mut Ui, pos: Pos2, value: &str, cols: usize, id: Id) -> i32 {
+    let ctx = ui.ctx().clone();
+    let p = pal(&ctx);
+    let rect = Rect::from_min_size(pos, Vec2::new(cols as f32 * CW, CH));
+    let left = Rect::from_min_size(pos, Vec2::new(2.0 * CW, CH));
+    let right = Rect::from_min_size(
+        Pos2::new(rect.max.x - 2.0 * CW, pos.y),
+        Vec2::new(2.0 * CW, CH),
+    );
+    let term = Term::new(ui.painter().clone());
+    let mut step = 0;
+    for (r, glyph, d) in [(left, "‹", -1), (right, "›", 1)] {
+        let resp = ui.interact(r, id.with(("step", d)), Sense::click());
+        let hot = motion::tween(
+            &ctx,
+            id.with(("step-hot", d)),
+            if resp.hovered() { 1.0 } else { 0.0 },
+            tokens::DURATION_FAST,
+            Ease::Glide,
+        );
+        term.painter.rect_filled(
+            r,
+            CornerRadius::same(RADIUS_ROUND as u8),
+            mix(p.bg, p.bg_raised, hot),
+        );
+        term.text_center(r, glyph, Ink::new(mix(p.fg_muted, p.highlight, hot)).bold());
+        if resp.hovered() {
+            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if resp.clicked() {
+            step = d;
+        }
+    }
+    let key = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        value.hash(&mut h);
+        h.finish()
+    };
+    let k = motion::progress(
+        &ctx,
+        motion::since(&ctx, id.with("value"), key),
+        0.0,
+        tokens::DURATION_FAST,
+        Ease::Glide,
+    );
+    let mid = Rect::from_min_max(
+        Pos2::new(left.max.x, pos.y),
+        Pos2::new(right.min.x, pos.y + CH),
+    );
+    let mut t = Term::new(ui.painter().with_clip_rect(mid));
+    t.painter.multiply_opacity(k);
+    t.text_center(
+        mid.translate(Vec2::new(0.0, (1.0 - k) * CH / 2.0)),
+        value,
+        Ink::new(p.fg).bold(),
+    );
+    step
+}
+/// What a dialog's user did this frame.
+#[derive(Default)]
+pub struct DialogOut {
+    /// Esc, a click on the scrim or on `×`.
+    pub close: bool,
+    /// The action button pressed: clicked, or Enter on the lit one.
+    pub action: Option<usize>,
+}
+
+/// A modal: the TUI Dialog. A floating Box over a scrim with the title and
+/// an optional icon in its top border, `×` at its top right, two columns of
+/// padding, and buttons in a row at the bottom, the affirmative first, with
+/// muted key chips at the right of that row.
+///
+/// Mouse first: every action is a button, `×` and the scrim close it, and
+/// the button under the pointer is the one that's lit. Keys come after: Enter
+/// presses the lit button, ←/→ and Tab move between them (and only then does
+/// the focus glow show), Esc closes.
+///
+/// It comes in as the spec says, the scrim fading and the panel popping up
+/// six pixels with `ease-snap`, then its body and last its buttons (README:
+/// containers, then content, then actions). It leaves faster, sinking back
+/// without overshoot (`presence`).
+pub struct Dialog<'a> {
     id: Id,
-    title: &str,
+    title: &'a str,
+    icon: Option<(char, Color32)>,
     cols: usize,
     rows: usize,
-    body: impl FnOnce(&mut Ui, Rect),
-) -> DialogOut {
-    let p = pal(ctx);
-    let screen = ctx.content_rect();
-    let since = motion::enter(ctx, id.with("open"));
-    let t = motion::progress(ctx, since, 0.0, tokens::DURATION_BASE, Ease::Snap);
-    let mut close = false;
+    actions: &'a [&'a str],
+    hints: Option<&'a [(&'a str, &'a str)]>,
+    tight: bool,
+    enter: bool,
+}
 
-    Area::new(id.with("scrim"))
-        .order(Order::Foreground)
-        .fixed_pos(screen.min)
-        .show(ctx, |ui| {
-            let r = ui.interact(screen, id.with("scrim-hit"), Sense::click());
-            ui.painter().rect_filled(
-                screen,
-                CornerRadius::ZERO,
-                p.scrim.gamma_multiply(t.clamp(0.0, 1.0)),
-            );
-            if r.clicked() {
-                close = true;
-            }
-        });
-
-    let size = Vec2::new(cols as f32 * CW, rows as f32 * CH);
-    let pos = Pos2::new(
-        ((screen.center().x - size.x / 2.0) / CW).round() * CW,
-        ((screen.center().y - size.y / 2.0) / CH).round() * CH + (1.0 - t) * 6.0,
-    );
-    let area = Area::new(id)
-        .order(Order::Foreground)
-        .fixed_pos(pos)
-        .show(ctx, |ui| {
-            let rect = Rect::from_min_size(pos, size);
-            ui.allocate_rect(rect, Sense::click());
-            let term = Term::new(ui.painter().clone());
-            frame::draw(
-                &term,
-                rect,
-                &BoxStyle {
-                    fill: p.bg,
-                    elevated: Some(p.shadow_overlay),
-                    ..BoxStyle::new(Border::Rounded, p.accent)
-                },
-            );
-            frame::title(&term, rect, title, Ink::new(p.accent).bold(), p.bg);
-            let inner = Rect::from_min_max(
-                rect.min + Vec2::new(2.0 * CW, CH),
-                rect.max - Vec2::new(2.0 * CW, CH),
-            );
-            let mut child = ui.new_child(UiBuilder::new().max_rect(inner));
-            body(&mut child, inner);
-        });
-    ctx.move_to_top(area.response.layer_id);
-    if ctx.input(|i| i.key_pressed(Key::Escape)) {
-        close = true;
+impl<'a> Dialog<'a> {
+    pub fn new(id: Id, title: &'a str) -> Self {
+        Self {
+            id,
+            title,
+            icon: None,
+            cols: 40,
+            rows: 1,
+            actions: &[],
+            hints: None,
+            tight: false,
+            enter: true,
+        }
     }
-    DialogOut { close }
+
+    /// An icon before the title, in its tone.
+    pub fn icon(mut self, glyph: char, color: Color32) -> Self {
+        self.icon = Some((glyph, color));
+        self
+    }
+
+    /// The body's size in cells. The dialog grows to fit its title and
+    /// buttons, and shrinks to fit the window.
+    pub fn body(mut self, cols: usize, rows: usize) -> Self {
+        self.cols = cols;
+        self.rows = rows;
+        self
+    }
+
+    /// The buttons, the affirmative one first.
+    pub fn actions(mut self, labels: &'a [&'a str]) -> Self {
+        self.actions = labels;
+        self
+    }
+
+    /// Key chips, as `(key, what it does)`. By default they name Enter and
+    /// Esc for the buttons. Without buttons they sit in the bottom border.
+    pub fn hints(mut self, hints: &'a [(&'a str, &'a str)]) -> Self {
+        self.hints = Some(hints);
+        self
+    }
+
+    /// No padding row above the body and one column less at the sides: for
+    /// a search box that sits right under the title (the palette, search).
+    pub fn tight(mut self) -> Self {
+        self.tight = true;
+        self
+    }
+
+    /// Enter is the body's (a list that opens its rows with it), not the
+    /// buttons'.
+    pub fn no_enter(mut self) -> Self {
+        self.enter = false;
+        self
+    }
+
+    pub fn show(self, ctx: &Context, body: impl FnOnce(&mut Ui, Rect)) -> DialogOut {
+        let p = pal(ctx);
+        let id = self.id;
+        let screen = ctx.content_rect();
+        let since = motion::enter(ctx, id.with("open"));
+        let mut out = DialogOut::default();
+
+        // Which button the keyboard moved to: none until a key does.
+        let kb_id = id.with("kb");
+        let mut kb: Option<usize> = if since == 0.0 {
+            None
+        } else {
+            ctx.data(|d| d.get_temp(kb_id)).flatten()
+        };
+
+        let actions = self.actions;
+        let hints: Vec<(String, String)> = match self.hints {
+            Some(h) => h
+                .iter()
+                .map(|(k, w)| (k.to_string(), w.to_string()))
+                .collect(),
+            None => match actions {
+                [] => vec![("esc".into(), "close".into())],
+                [one] => vec![
+                    ("esc".into(), "close".into()),
+                    ("enter".into(), one.to_lowercase()),
+                ]
+                .into_iter()
+                .filter(|(k, _)| k == "esc" || one.to_lowercase() != "close")
+                .rev()
+                .collect(),
+                [first, ..] => vec![
+                    ("enter".into(), first.to_lowercase()),
+                    ("esc".into(), "cancel".into()),
+                ],
+            },
+        };
+
+        // Size: the body, grown to fit the title, the buttons and the chips.
+        let pad_x = if self.tight { 2 } else { 3 };
+        let top = if self.tight { 1 } else { 2 };
+        let bottom = match (actions.is_empty(), self.tight) {
+            (false, _) => 3,
+            (true, true) => 1,
+            (true, false) => 2,
+        };
+        let actions_w: usize =
+            actions.iter().map(|a| width(a) + 4).sum::<usize>() + actions.len().saturating_sub(1);
+        let hints_w = hints_width(&hints);
+        let title_w = width(self.title) + if self.icon.is_some() { 2 } else { 0 } + 2 + 6;
+        let content = self
+            .cols
+            .max(if actions.is_empty() {
+                hints_w + 2
+            } else {
+                actions_w + hints_w + 4
+            })
+            .max(title_w.saturating_sub(2 * pad_x - 2));
+        let cols = (content + 2 * pad_x).min(fit_cols(screen.width()).saturating_sub(2));
+        let rows = (top + self.rows + bottom)
+            .min(super::grid::fit_rows(screen.height()).saturating_sub(2));
+        let size = Vec2::new(cols as f32 * CW, rows as f32 * CH);
+        let pos = Pos2::new(
+            ((screen.center().x - size.x / 2.0) / CW).round() * CW,
+            ((screen.center().y - size.y / 2.0) / CH).round() * CH,
+        );
+        let rect = Rect::from_min_size(pos, size);
+
+        let scrim = Area::new(id.with("scrim"))
+            .order(Order::Foreground)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let r = ui.interact(screen, id.with("scrim-hit"), Sense::click());
+                ui.painter()
+                    .rect_filled(screen, CornerRadius::ZERO, p.scrim);
+                if r.clicked() {
+                    out.close = true;
+                }
+            });
+        presence::keep(
+            ctx,
+            scrim.response.layer_id,
+            Look::slide(Vec2::ZERO, Exit::Fade),
+        );
+
+        let area = Area::new(id)
+            .order(Order::Foreground)
+            .fixed_pos(pos)
+            .show(ctx, |ui| {
+                ui.allocate_rect(rect, Sense::click());
+                let term = Term::new(ui.painter().clone());
+                frame::draw(
+                    &term,
+                    rect,
+                    &BoxStyle {
+                        fill: p.bg,
+                        elevated: Some(p.shadow_overlay),
+                        ..BoxStyle::new(Border::Rounded, p.accent)
+                    },
+                );
+                dialog_title(&term, rect, self.icon, self.title, &p);
+                if close_button(ui, rect, id) {
+                    out.close = true;
+                }
+
+                let body_rect = Rect::from_min_max(
+                    rect.min + Vec2::new(pad_x as f32 * CW, top as f32 * CH),
+                    Pos2::new(
+                        rect.max.x - pad_x as f32 * CW,
+                        (rect.min.y + (top + self.rows) as f32 * CH)
+                            .min(rect.max.y - bottom as f32 * CH),
+                    ),
+                );
+                let k_body = motion::progress(
+                    ctx,
+                    since,
+                    motion::STAGGER_LIST,
+                    tokens::DURATION_BASE,
+                    Ease::Glide,
+                );
+                let mut child = ui.new_child(UiBuilder::new().max_rect(body_rect));
+                child.multiply_opacity(k_body);
+                body(&mut child, body_rect);
+
+                let k_act = motion::progress(
+                    ctx,
+                    since,
+                    2.0 * motion::STAGGER_LIST,
+                    tokens::DURATION_BASE,
+                    Ease::Glide,
+                );
+                if actions.is_empty() {
+                    if !hints.is_empty() {
+                        let mut t = Term::new(ui.painter().clone());
+                        t.painter.multiply_opacity(k_act);
+                        let y = rect.max.y - CH;
+                        let right = rect.max.x - 2.0 * CW;
+                        t.fill(
+                            Rect::from_min_max(
+                                Pos2::new(right - (hints_w + 2) as f32 * CW, y),
+                                Pos2::new(right, y + CH),
+                            ),
+                            p.bg,
+                        );
+                        key_hints(&t, &p, Pos2::new(right - CW, y), &hints);
+                    }
+                    return;
+                }
+                let y = rect.max.y - 2.0 * CH;
+                let row =
+                    Rect::from_min_max(Pos2::new(rect.min.x, y), Pos2::new(rect.max.x, y + CH));
+                let mut aui = ui.new_child(UiBuilder::new().max_rect(row));
+                aui.multiply_opacity(k_act);
+                let mut x = body_rect.min.x;
+                let rects: Vec<Rect> = actions
+                    .iter()
+                    .map(|a| {
+                        let r = Rect::from_min_size(
+                            Pos2::new(x, y),
+                            Vec2::new((width(a) + 4) as f32 * CW, CH),
+                        );
+                        x = r.max.x + CW;
+                        r
+                    })
+                    .collect();
+                // The one under the pointer is lit; else the keyboard's;
+                // else the affirmative one.
+                let hovered = ctx
+                    .pointer_hover_pos()
+                    .and_then(|ptr| rects.iter().position(|r| r.contains(ptr)));
+                let lit = hovered.or(kb).unwrap_or(0);
+                for (i, a) in actions.iter().enumerate() {
+                    if button_ex(&mut aui, rects[i].min, a, i == lit, kb == Some(i)).clicked() {
+                        out.action = Some(i);
+                    }
+                }
+                let t = Term::new(aui.painter().clone());
+                key_hints(&t, &p, Pos2::new(body_rect.max.x, y), &hints);
+            });
+        // Over whatever is open already (Settings under its confirm): the
+        // scrim dims it, the panel sits on the scrim.
+        ctx.move_to_top(scrim.response.layer_id);
+        ctx.move_to_top(area.response.layer_id);
+        presence::keep(
+            ctx,
+            area.response.layer_id,
+            Look::slide(Vec2::new(0.0, 6.0), Exit::Drop(6.0)).ease(Ease::Snap),
+        );
+
+        // Keys, after the body has had its pick of them.
+        let typing = ctx.egui_wants_keyboard_input();
+        if !actions.is_empty() {
+            let n = actions.len();
+            let (next, prev, enter) = ctx.input_mut(|i| {
+                let tab = i.consume_key(Modifiers::NONE, Key::Tab);
+                let back = i.consume_key(Modifiers::SHIFT, Key::Tab);
+                let right = !typing && i.consume_key(Modifiers::NONE, Key::ArrowRight);
+                let left = !typing && i.consume_key(Modifiers::NONE, Key::ArrowLeft);
+                let enter = self.enter && !typing && i.consume_key(Modifiers::NONE, Key::Enter);
+                (tab || right, back || left, enter)
+            });
+            let cur = kb.unwrap_or(0);
+            if next {
+                kb = Some((cur + 1) % n);
+            } else if prev {
+                kb = Some((cur + n - 1) % n);
+            }
+            if enter {
+                out.action = Some(kb.unwrap_or(0));
+            }
+        }
+        ctx.data_mut(|d| d.insert_temp(kb_id, kb));
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            out.close = true;
+        }
+        out
+    }
+}
+
+/// The title in the top border, after an optional icon in its tone.
+fn dialog_title(term: &Term, rect: Rect, icon: Option<(char, Color32)>, title: &str, p: &Palette) {
+    let x = rect.min.x + 2.0 * CW;
+    let icon_w = if icon.is_some() { 2 } else { 0 };
+    let cols = (width(title) + icon_w + 2).min(fit_cols(rect.width()).saturating_sub(9));
+    let chip = Rect::from_min_size(Pos2::new(x, rect.min.y), Vec2::new(cols as f32 * CW, CH));
+    // Clear the border line behind it, but only inside the panel's fill,
+    // which reaches half a column above the line: a full cell would poke
+    // out over the scrim.
+    term.fill(frame_band(chip), p.bg);
+    let clip = Term::new(term.painter.with_clip_rect(chip));
+    let mut tx = x + CW;
+    if let Some((glyph, color)) = icon {
+        tx = clip.text(
+            Pos2::new(tx, rect.min.y),
+            &format!("{glyph} "),
+            Ink::new(color),
+        );
+    }
+    clip.text(Pos2::new(tx, rect.min.y), title, Ink::new(p.accent).bold());
+}
+
+/// `×` at the top right of a dialog: it reddens under the pointer, as a
+/// window's close button does. True when clicked.
+fn close_button(ui: &mut Ui, rect: Rect, id: Id) -> bool {
+    let ctx = ui.ctx().clone();
+    let p = pal(&ctx);
+    let r = Rect::from_min_size(
+        Pos2::new(rect.max.x - 5.0 * CW, rect.min.y),
+        Vec2::new(3.0 * CW, CH),
+    );
+    let resp = ui.interact(r, id.with("close-x"), Sense::click());
+    let hot = motion::tween(
+        &ctx,
+        id.with("close-x-hot"),
+        if resp.hovered() { 1.0 } else { 0.0 },
+        tokens::DURATION_FAST,
+        Ease::Glide,
+    );
+    let term = Term::new(ui.painter().clone());
+    term.fill(frame_band(r), p.bg);
+    if hot > 0.0 {
+        // A pill on the frame line, centred on the glyph.
+        let pill = Rect::from_center_size(r.center(), Vec2::new(r.width(), CH - 4.0));
+        term.painter.rect_filled(
+            pill,
+            CornerRadius::same(RADIUS_ROUND as u8),
+            p.error.gamma_multiply(hot),
+        );
+    }
+    term.text_center(
+        r,
+        "×",
+        Ink::new(mix(p.fg_muted, Color32::WHITE, hot)).bold(),
+    );
+    if resp.hovered() {
+        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    tooltip(&ctx, &resp, "Close (esc)");
+    resp.clicked()
+}
+
+/// The part of a top-border cell `r` that lies inside an elevated box's
+/// fill: from half a column above the frame line down to the row's foot.
+fn frame_band(r: Rect) -> Rect {
+    Rect::from_min_max(Pos2::new(r.min.x, r.min.y + (CH - CW) / 2.0), r.max)
+}
+fn hints_width(hints: &[(String, String)]) -> usize {
+    hints
+        .iter()
+        .map(|(k, w)| width(k) + 2 + 1 + width(w))
+        .sum::<usize>()
+        + 2 * hints.len().saturating_sub(1)
+}
+
+/// Muted key chips ending at `right`: ` enter  reset   esc  cancel`. They
+/// say what the keys do; the buttons are the way in.
+fn key_hints(term: &Term, p: &Palette, right: Pos2, hints: &[(String, String)]) {
+    let mut x = right.x - hints_width(hints) as f32 * CW;
+    for (i, (k, w)) in hints.iter().enumerate() {
+        if i > 0 {
+            x += 2.0 * CW;
+        }
+        x = term.text(
+            Pos2::new(x, right.y),
+            &format!(" {k} "),
+            Ink::new(p.fg_muted).bg(p.bg_control),
+        );
+        x = term.text(Pos2::new(x + CW, right.y), w, Ink::new(p.fg_muted));
+    }
+}
+
+/// A message line with its object in `highlight` (TUI Dialog: "put the
+/// object of the action in highlight"). `parts` alternate: plain text, the
+/// object, plain text… Returns the end x.
+pub fn say(term: &Term, ctx: &Context, pos: Pos2, parts: &[&str]) -> f32 {
+    let p = pal(ctx);
+    let spans: Vec<Span> = parts
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let ink = if i % 2 == 1 {
+                Ink::new(p.highlight).bold()
+            } else {
+                Ink::new(p.fg)
+            };
+            (*s, ink)
+        })
+        .collect();
+    term.spans(pos, &spans)
 }
 
 #[cfg(test)]

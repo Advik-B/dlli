@@ -80,6 +80,20 @@ pub fn set_reduced(ctx: &Context, on: bool) {
     });
 }
 
+/// How many times slower than the tokens everything moves: `DLLI_SLOW_MOTION=10`
+/// in the environment, for watching motion closely or catching it mid-way in
+/// a screenshot. 1 otherwise.
+pub fn slow() -> f32 {
+    static SLOW: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *SLOW.get_or_init(|| {
+        std::env::var("DLLI_SLOW_MOTION")
+            .ok()
+            .and_then(|s| s.trim().parse::<f32>().ok())
+            .filter(|s| s.is_finite() && *s >= 1.0)
+            .unwrap_or(1.0)
+    })
+}
+
 fn now(ctx: &Context) -> f64 {
     ctx.input(|i| i.time)
 }
@@ -122,6 +136,7 @@ struct Tween<T> {
 /// Moves towards `target` over `dur` seconds with `ease`; restarts from the
 /// current value whenever the target changes. The first call jumps straight there.
 pub fn tween<T: Lerp>(ctx: &Context, id: Id, target: T, dur: f32, ease: Ease) -> T {
+    let dur = dur * slow();
     let t_now = now(ctx);
     let state: Option<Tween<T>> = ctx.data(|d| d.get_temp(id));
     let Some(mut s) = state else {
@@ -292,7 +307,7 @@ pub fn reveal(ctx: &Context, id: Id, full: f32, open: bool, cap: f32) -> f32 {
         && s.to != target
         && !reduced(ctx)
     {
-        let p = ((now(ctx) - s.start) as f32 / dur).clamp(0.0, 1.0);
+        let p = ((now(ctx) - s.start) as f32 / (dur * slow())).clamp(0.0, 1.0);
         let cur = f32::lerp(s.from, s.to, Ease::Glide.apply(p));
         if (target - cur).abs() > cap {
             jump(ctx, id, target - (target - cur).signum() * cap);
@@ -342,6 +357,7 @@ pub fn progress(ctx: &Context, elapsed: f32, delay: f32, dur: f32, ease: Ease) -
     if reduced(ctx) {
         return 1.0;
     }
+    let elapsed = elapsed / slow();
     let p = ((elapsed - delay) / dur).clamp(0.0, 1.0);
     if p < 1.0 {
         ctx.request_repaint();
@@ -362,6 +378,7 @@ pub fn typed(ctx: &Context, elapsed: f32, delay: f32, len: usize) -> usize {
     if reduced(ctx) {
         return len;
     }
+    let elapsed = elapsed / slow();
     let n = (((elapsed - delay) / tokens::DURATION_TYPE).max(0.0)) as usize;
     if n < len {
         ctx.request_repaint();
