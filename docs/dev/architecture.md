@@ -50,8 +50,11 @@ instead, and the 32-bit build goes the other way to `dlli-x64.exe` or
   from the metadata gets Microsoft's docs above it as a doc comment, from
   the Win32Docs package (`apidocs.rs`), which `build.rs` also bundles. The
   build converts it once (`apidocs/convert.rs`) to plain text in deflated
-  blocks of 128 names, so a lookup unpacks one block. `refresh` adds the
-  comment to headers written without one. Hovers, the Call sheet and Lua
+  blocks of 128 names, so a lookup unpacks one block. The prototype's
+  mark carries a check of that comment (`doc:3f9a1c`), so `refresh` can
+  tell dlli's comment from an edited or deleted one: newer docs replace
+  it only while it's as dlli wrote it, and a deleted one stays deleted.
+  Headers from before the docs get them. Hovers, the Call sheet and Lua
   stubs read the docs from the header, like any doc comment. Scripts aren't
   given the functions whose line is still an unedited guess
   (`Sources::script`): LuaJIT would trust it and call with junk

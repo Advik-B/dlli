@@ -49,9 +49,11 @@ off, it's yours. Lines marked `// dlli:guess` are guesses: check them
 (see [scripts](scripts.md#declarations)).
 
 Functions from Windows metadata get Microsoft's docs in a comment above
-them. A doc comment of your own (`/** ... */` just above a prototype)
-works the same way. Hovers, the export's card and scripts' completions
-show it.
+them, and the line's mark ends in `doc:` and a check of that comment.
+While the comment is as dlli wrote it, newer docs replace it. Change it
+and it's yours; delete it and dlli doesn't put it back. Doc comments of
+your own (`/** ... */` just above a prototype) are left alone. Hovers,
+the export's card and scripts' completions show both kinds.
 
 Above each prototype is a row of links: `▷ Call` opens the export,
 `N runs` shows its history, and `+ doc` starts a doc comment. When the

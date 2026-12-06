@@ -113,9 +113,10 @@ impl Job {
             }
             let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
             let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
-            for (k, line) in &changes {
-                // A doc comment can come with it, in lines of its own.
-                lines[*k] = line.replace('\n', nl);
+            // From the end, so the ranges before stay where they are. A
+            // doc comment can come with a line, in lines of its own.
+            for (r, line) in changes.iter().rev() {
+                lines.splice(r.clone(), [line.replace('\n', nl)]);
             }
             let mut out = lines.join(nl);
             if text.ends_with('\n') {

@@ -8,9 +8,15 @@
 //! follows its source (a newer PDB or metadata wins, and the Call window
 //! says where it came from) and [`refresh`] may rewrite it. Edit the line,
 //! or take the mark off, and it's yours: a declaration like any other.
+//!
+//! A prototype from Windows metadata gets Microsoft's docs in a doc comment
+//! above it, and its mark a check of that comment too: `// dlli:winmd
+//! 3f9a1c doc:07be42`. While the comment is as dlli wrote it, newer docs
+//! replace it. Edit it and it's yours; delete it and it stays deleted.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use super::{Source, Sources, candidates, template_header};
@@ -85,7 +91,14 @@ fn check(proto: &str) -> u32 {
 
 /// A prototype as dlli writes it: `proto; // dlli:<source> <check>`.
 fn marked(proto: &str, source: Source) -> String {
-    format!("{proto} {MARK}{} {:06x}", tag(source), check(proto))
+    marked_doc(proto, source, None)
+}
+
+/// The same, with the check of the doc comment dlli wrote above it:
+/// `proto; // dlli:<source> <check> doc:<check>`.
+fn marked_doc(proto: &str, source: Source, doc: Option<u32>) -> String {
+    let doc = doc.map(|d| format!(" doc:{d:06x}")).unwrap_or_default();
+    format!("{proto} {MARK}{} {:06x}{doc}", tag(source), check(proto))
 }
 
 /// The function a prototype declares: the name before its first `(`.
@@ -99,9 +112,18 @@ fn declared_name(proto: &str) -> Option<&str> {
     (!name.is_empty() && !name.starts_with(|c: char| c.is_ascii_digit())).then_some(name)
 }
 
-/// A marked line, as dlli wrote it: (its prototype, the name it declares,
-/// its source). None if it has no mark or was changed since.
-fn unedited_line(line: &str) -> Option<(&str, &str, Source)> {
+/// A marked line, as dlli wrote it.
+struct Mark<'a> {
+    proto: &'a str,
+    /// The function it declares.
+    name: &'a str,
+    source: Source,
+    /// The check of the doc comment dlli wrote above it, if it wrote one.
+    doc: Option<u32>,
+}
+
+/// `line`'s mark; None if it has none or the line was changed since.
+fn unedited_line(line: &str) -> Option<Mark<'_>> {
     let at = line.find(MARK)?;
     let proto = line[..at].trim();
     let mut rest = line[at + MARK.len()..].split_whitespace();
@@ -110,7 +132,16 @@ fn unedited_line(line: &str) -> Option<(&str, &str, Source)> {
     if check(proto) != sum {
         return None;
     }
-    Some((proto, declared_name(proto)?, source))
+    let doc = rest
+        .next()
+        .and_then(|d| d.strip_prefix("doc:"))
+        .and_then(|d| u32::from_str_radix(d, 16).ok());
+    Some(Mark {
+        proto,
+        name: declared_name(proto)?,
+        source,
+        doc,
+    })
 }
 
 /// The functions in `text` that dlli wrote and nobody has changed since,
@@ -118,7 +149,7 @@ fn unedited_line(line: &str) -> Option<(&str, &str, Source)> {
 pub fn unedited(text: &str) -> HashMap<String, Source> {
     text.lines()
         .filter_map(unedited_line)
-        .map(|(_, name, s)| (name.to_owned(), s))
+        .map(|m| (m.name.to_owned(), m.source))
         .collect()
 }
 
@@ -180,10 +211,12 @@ fn body(
             ..sig
         };
         adopt_aliases(&mut db, &Type::Fn(Box::new(sig.clone())));
-        let mut line = marked(&format!("{};", db.prototype(&sig)), source);
-        if source == Source::Winmd {
-            line = docs_for(&sig) + &line;
-        }
+        let proto = format!("{};", db.prototype(&sig));
+        let line = match docs_for(&sig, source) {
+            // A blank line, its docs, then it.
+            Some(c) => format!("\n{c}{}", marked_doc(&proto, source, Some(check(&c)))),
+            None => marked(&proto, source),
+        };
         let k = match source {
             Source::Pdb => 0,
             Source::Winmd => 1,
@@ -217,12 +250,14 @@ fn body(
 }
 
 /// Microsoft's docs for a function Windows metadata declared, as a doc
-/// comment to go above it after a blank line; empty when they don't know it.
-fn docs_for(sig: &Sig) -> String {
+/// comment to go above it (ending in a newline). None for other sources,
+/// and when the docs don't know it.
+fn docs_for(sig: &Sig, source: Source) -> Option<String> {
+    if source != Source::Winmd {
+        return None;
+    }
     let params: Vec<Option<String>> = sig.params.iter().map(|p| p.name.clone()).collect();
     super::apidocs::comment(&sig.name, &params)
-        .map(|c| format!("\n{c}"))
-        .unwrap_or_default()
 }
 
 /// Puts the typedefs `t` is spelled with into `db`, so they're written out
@@ -256,7 +291,8 @@ fn header(doc: &PeDoc) -> String {
         "/* dlli wrote what follows. A line that ends in `// dlli:<source>` is\n   \
          as dlli wrote it: it follows its source (a newer PDB or Windows\n   \
          metadata replaces it). Change the line, or take the mark off, and\n   \
-         it's yours. Docs go in a comment just above a prototype. */\n",
+         it's yours. Docs go in a comment just above a prototype. The ones\n   \
+         dlli wrote follow newer docs until you change or delete them. */\n",
     );
     h
 }
@@ -317,36 +353,38 @@ pub fn add_undeclared(
 }
 
 /// The lines of `text` dlli wrote and nobody changed whose source now says
-/// something else (a PDB that turned up, newer metadata), or that came from
-/// Windows metadata and have no doc comment yet: (line index, what goes in
-/// its place, which may be several lines). Only those whose types are known
-/// already: a new type would need writing out too. None when cancelled.
+/// something else (a PDB that turned up, newer metadata), with the doc
+/// comments dlli wrote above them (see [`doc_step`]): (the lines to replace,
+/// in order and apart, and what goes in their place, which may be several
+/// lines). Only those whose types are known already: a new type would need
+/// writing out too. None when cancelled.
 pub fn refresh(
     text: &str,
     doc: &PeDoc,
     sources: &Sources,
     progress: &Progress,
-) -> Option<Vec<(usize, String)>> {
+) -> Option<Vec<(Range<usize>, String)>> {
     let by_name: HashMap<String, &Export> = doc
         .exports
         .iter()
         .filter_map(|e| declared_as(e).map(|n| (n, e)))
         .collect();
     let all: Vec<&str> = text.lines().collect();
-    let lines: Vec<(usize, &str, &str, Source)> = all
+    let lines: Vec<(usize, Mark)> = all
         .iter()
         .enumerate()
-        .filter_map(|(k, l)| unedited_line(l).map(|(p, n, s)| (k, p, n, s)))
+        .filter_map(|(k, l)| unedited_line(l).map(|m| (k, m)))
         .collect();
     progress.start(lines.len());
     let mut out = Vec::new();
     // One copy for every line: a line whose source adds a type to it is
     // left alone (the new type would need writing out too).
     let mut db = (*sources.db).clone();
-    for (k, proto, name, was) in lines {
+    for (k, mark) in lines {
         if !progress.step() {
             return None;
         }
+        let (name, was) = (mark.name, mark.source);
         let Some(e) = by_name.get(name) else { continue };
         let sizes = |db: &TypeDb| (db.records.len(), db.enums.len(), db.typedefs.len());
         let before = sizes(&db);
@@ -360,38 +398,76 @@ pub fn refresh(
             ..sig
         };
         let now = format!("{};", db.prototype(&sig));
-        let changed = now != proto || source != was;
+        let changed = now != mark.proto || source != was;
         if changed && sizes(&db) != before {
             continue;
         }
-        // Headers written before dlli had the docs.
-        let docs = if source == Source::Winmd && !doc_above(&all, k) {
-            docs_for(&sig)
-        } else {
-            String::new()
+        let block = doc_block(&all, k);
+        let block_sum = block.clone().map(|r| check(&all[r].join("\n")));
+        let want = docs_for(&sig, source);
+        let (start, docs, doc) = match doc_step(mark.doc, block_sum, want.as_deref().map(check)) {
+            DocStep::Keep => (k, String::new(), mark.doc),
+            DocStep::Adopt => (k, String::new(), block_sum),
+            DocStep::Write => {
+                let w = want.unwrap_or_default();
+                let sum = Some(check(&w));
+                match block {
+                    Some(r) => (r.start, w, sum),
+                    // A blank line before it, as a new header has.
+                    None => (k, format!("\n{w}"), sum),
+                }
+            }
         };
-        if changed || !docs.is_empty() {
-            out.push((k, docs + &marked(&now, source)));
+        if changed || !docs.is_empty() || doc != mark.doc {
+            out.push((start..k + 1, docs + &marked_doc(&now, source, doc)));
         }
     }
     Some(out)
 }
 
-/// Whether a doc comment (`/** ... */`) ends just above line `k`. Another
-/// comment there, such as a group's heading, doesn't count.
-fn doc_above(lines: &[&str], k: usize) -> bool {
+/// What [`refresh`] does with the doc comment above a line dlli wrote.
+#[derive(Debug, PartialEq)]
+enum DocStep {
+    /// Leaves it as it is, or leaves it out.
+    Keep,
+    /// Writes the docs there are now, over the comment dlli wrote or where
+    /// there was none.
+    Write,
+    /// Leaves it, and marks it as dlli's: dlli wrote it before it marked
+    /// what it wrote.
+    Adopt,
+}
+
+/// From the checks of: the comment the line's mark says dlli wrote above
+/// it, the comment that's there, and the docs there are now.
+fn doc_step(mark: Option<u32>, there: Option<u32>, now: Option<u32>) -> DocStep {
+    match (mark, there, now) {
+        // No docs to write: leave what's there (a build without them
+        // mustn't take them out).
+        (_, _, None) => DocStep::Keep,
+        // As dlli wrote it, and the docs have changed since.
+        (Some(m), Some(t), Some(n)) if m == t && t != n => DocStep::Write,
+        // As dlli wrote it and still right, or changed or deleted since.
+        (Some(_), _, _) => DocStep::Keep,
+        // A header from before the docs.
+        (None, None, Some(_)) => DocStep::Write,
+        (None, Some(t), Some(n)) if t == n => DocStep::Adopt,
+        // Someone's own.
+        (None, Some(_), _) => DocStep::Keep,
+    }
+}
+
+/// The lines of the doc comment (`/** ... */`) that ends just above line
+/// `k`, when it starts a line of its own. Another comment there, such as a
+/// group's heading, isn't one.
+fn doc_block(lines: &[&str], k: usize) -> Option<Range<usize>> {
     if k == 0 || !lines[k - 1].trim_end().ends_with("*/") {
-        return false;
+        return None;
     }
     // Up to where that comment opens.
-    lines[..k]
-        .iter()
-        .rev()
-        .find_map(|l| {
-            let at = l.find("/*")?;
-            Some(l[at..].starts_with("/**") && !l[at..].starts_with("/**/"))
-        })
-        .unwrap_or(false)
+    let start = (0..k).rev().find(|&j| lines[j].contains("/*"))?;
+    let open = lines[start].trim_start();
+    (open.starts_with("/**") && !open.starts_with("/**/")).then_some(start..k)
 }
 
 #[cfg(test)]
@@ -491,36 +567,8 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        // A header written before the docs gets them all from refresh,
-        // the first line under a group's heading too.
         if crate::sigs::apidocs::version().is_some() {
-            let mut bare: Vec<&str> = Vec::new();
-            let mut in_doc = false;
-            for l in text.lines() {
-                if l == "/**" {
-                    in_doc = true;
-                    // And the blank line dlli puts before it.
-                    if bare.last() == Some(&"") {
-                        bare.pop();
-                    }
-                } else if in_doc {
-                    in_doc = l != " */";
-                } else {
-                    bare.push(l);
-                }
-            }
-            let bare = bare.join("\n") + "\n";
-            assert!(!bare.contains("@see https://"));
-            let changes = refresh(&bare, &doc, &sources, &Progress::default()).unwrap();
-            let mut lines: Vec<String> = bare.lines().map(str::to_owned).collect();
-            for (k, l) in changes {
-                lines[k] = l;
-            }
-            let mut again = (*sources.common).clone();
-            cparse::parse(&mut again, &(lines.join("\n") + "\n"), Mode::C).unwrap();
-            let docs = |db: &TypeDb| db.docs.keys().filter(|n| db.funcs.contains_key(*n)).count();
-            assert_eq!(docs(&again), docs(&db));
-            assert!(again.docs.contains_key("ActivateActCtx"));
+            refresh_keeps_to_the_doc_marks(&text, &doc, &sources);
         }
         // LuaJIT takes what scripts are given: one definition per tag.
         let lua = crate::session::new_lua().unwrap();
@@ -533,6 +581,83 @@ mod tests {
             let _ = std::fs::write(&at, &cdef);
             panic!("LuaJIT won't take it ({}): {e}", at.display());
         }
+    }
+
+    /// What `refresh` does with the doc comments dlli wrote in `text`
+    /// (kernel32's header, as generated), as they're kept, changed, deleted
+    /// or come from an older dlli.
+    fn refresh_keeps_to_the_doc_marks(text: &str, doc: &PeDoc, sources: &Sources) {
+        let refreshed = |t: &str| {
+            let changes = refresh(t, doc, sources, &Progress::default()).unwrap();
+            let mut lines: Vec<String> = t.lines().map(str::to_owned).collect();
+            for (r, l) in changes.iter().rev() {
+                lines.splice(r.clone(), [l.clone()]);
+            }
+            (lines.join("\n") + "\n", changes.len())
+        };
+        // Without the doc comments, and the blank line before each.
+        let strip = |t: &str| {
+            let mut out: Vec<&str> = Vec::new();
+            let mut in_doc = false;
+            for l in t.lines() {
+                if l == "/**" {
+                    in_doc = true;
+                    if out.last() == Some(&"") {
+                        out.pop();
+                    }
+                } else if in_doc {
+                    in_doc = l != " */";
+                } else {
+                    out.push(l);
+                }
+            }
+            out.join("\n") + "\n"
+        };
+        // Without the `doc:` checks in the marks.
+        let unmark = |t: &str| {
+            let lines: Vec<String> = t
+                .lines()
+                .map(|l| match l.find(" doc:") {
+                    Some(at) if l[..at].contains(MARK) => format!("{}{}", &l[..at], &l[at + 11..]),
+                    _ => l.to_owned(),
+                })
+                .collect();
+            lines.join("\n") + "\n"
+        };
+        assert!(text.contains(" doc:"));
+
+        // A header from before the docs gets them, the first line under a
+        // group's heading too, just as a new header has them.
+        let old = strip(&unmark(text));
+        assert!(!old.contains("@see https://"));
+        assert!(refreshed(&old).0 == text, "the docs weren't all added back");
+        // One from before the marks: the same docs are taken as dlli's.
+        let (adopted, n) = refreshed(&unmark(text));
+        assert!(n > 1000, "only {n} adopted");
+        assert!(adopted == text, "the docs weren't adopted");
+        // Deleted, they stay deleted.
+        assert_eq!(refreshed(&strip(text)).1, 0);
+        // Changed, they're someone's own.
+        let link =
+            "@see https://learn.microsoft.com/windows/win32/api/handleapi/nf-handleapi-closehandle";
+        assert!(text.contains(link));
+        let edited = text.replace(link, "@see my notes");
+        assert_eq!(refreshed(&edited).1, 0);
+
+        // As an older dlli wrote them, newer docs replace them.
+        let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+        let k = lines
+            .iter()
+            .position(|l| l.starts_with("BOOL __stdcall CloseHandle("))
+            .unwrap();
+        let all: Vec<&str> = text.lines().collect();
+        let block = doc_block(&all, k).expect("CloseHandle's docs");
+        lines[block.start + 1] = " * What older docs said.".into();
+        let sum = check(&lines[block.clone()].join("\n"));
+        let m = unedited_line(all[k]).unwrap();
+        lines[k] = marked_doc(m.proto, Source::Winmd, Some(sum));
+        let stale = lines.join("\n") + "\n";
+        assert_eq!(refreshed(&stale), (text.to_owned(), 1));
     }
 
     #[test]
@@ -548,10 +673,54 @@ mod tests {
             "BOOL C(void);",
             "/* not a doc */",
             "BOOL D(void);",
+            "int x; /** after code */",
+            "BOOL E(void);",
         ];
-        let above: Vec<bool> = [1, 5, 7, 9].iter().map(|&k| doc_above(&lines, k)).collect();
-        assert_eq!(above, [false, true, true, false]);
-        assert!(!doc_above(&lines, 0));
+        let blocks: Vec<_> = [0, 1, 5, 7, 9, 11]
+            .iter()
+            .map(|&k| doc_block(&lines, k))
+            .collect();
+        assert_eq!(blocks, [None, None, Some(2..5), Some(6..7), None, None]);
+    }
+
+    #[test]
+    fn doc_comments_follow_their_marks() {
+        use DocStep::*;
+        let (a, b) = (Some(1), Some(2));
+        // dlli's, as it wrote them: newer docs replace them.
+        assert_eq!(doc_step(a, a, b), Write);
+        assert_eq!(doc_step(a, a, a), Keep);
+        // Changed or deleted: left be.
+        assert_eq!(doc_step(a, b, b), Keep);
+        assert_eq!(doc_step(a, None, b), Keep);
+        // No docs to write: nothing is taken out.
+        assert_eq!(doc_step(a, a, None), Keep);
+        assert_eq!(doc_step(None, None, None), Keep);
+        // Older headers: the docs added, or taken as dlli's.
+        assert_eq!(doc_step(None, None, a), Write);
+        assert_eq!(doc_step(None, a, a), Adopt);
+        assert_eq!(doc_step(None, a, b), Keep);
+    }
+
+    #[test]
+    fn marks_keep_the_doc_check() {
+        let line = marked_doc(
+            "BOOL CloseHandle(HANDLE hObject);",
+            Source::Winmd,
+            Some(0xabc),
+        );
+        assert!(line.ends_with(" doc:000abc"), "{line}");
+        let m = unedited_line(&line).unwrap();
+        assert_eq!(
+            (m.name, m.source, m.doc),
+            ("CloseHandle", Source::Winmd, Some(0xabc))
+        );
+        assert_eq!(
+            unedited_line(&marked("int F(void);", Source::Pdb))
+                .unwrap()
+                .doc,
+            None
+        );
     }
 
     #[test]
