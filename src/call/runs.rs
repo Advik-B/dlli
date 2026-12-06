@@ -10,6 +10,8 @@ use crate::runner::{self, End, Outcome};
 use crate::tui::widgets::Level;
 
 use super::Pending;
+use super::store::{Entry, Saved};
+use jiff::Timestamp;
 
 /// Lines of a node tree shown for one run.
 const TREE_LINES_MAX: usize = 400;
@@ -35,9 +37,76 @@ pub struct Run {
     pub lines: Vec<Line>,
     /// The detail is shown.
     pub open: bool,
+    /// The export, by the name `calls/*.toml` keys it by.
+    pub export: String,
+    /// What it was given, to give it again.
+    pub args: Vec<Saved>,
+    pub at: Timestamp,
+}
+
+/// When a run was: the time today, the date and time before that.
+pub fn when(at: Timestamp) -> String {
+    let tz = jiff::tz::TimeZone::system();
+    let z = at.to_zoned(tz.clone());
+    let today = Timestamp::now().to_zoned(tz).date();
+    if z.date() == today {
+        z.strftime("%H:%M:%S").to_string()
+    } else {
+        z.strftime("%m-%d %H:%M").to_string()
+    }
 }
 
 impl Run {
+    /// A run from an earlier session, from its plain text: the first line
+    /// coloured by how it went, the rest muted.
+    pub fn from_entry(export: &str, e: &Entry) -> Self {
+        let role = match e.level.as_str() {
+            "error" => Role::Bad,
+            "warning" => Role::Warn,
+            _ => Role::Fg,
+        };
+        let mut lines: Vec<Line> = Vec::new();
+        for (k, l) in e.result.lines().enumerate() {
+            if k == 0 {
+                lines.push(vec![
+                    (format!("{} ", when(e.at)), Role::Faint),
+                    (l.to_owned(), role),
+                ]);
+            } else {
+                lines.push(vec![(l.to_owned(), Role::Muted)]);
+            }
+        }
+        Run {
+            lines,
+            open: false,
+            export: export.to_owned(),
+            args: e.args.clone(),
+            at: e.at,
+        }
+    }
+
+    /// The text kept in `calls/*.toml`: all of it but the time.
+    pub fn result_text(&self) -> String {
+        let lines: Vec<String> = self
+            .lines
+            .iter()
+            .enumerate()
+            .map(|(k, l)| {
+                let skip = usize::from(k == 0);
+                l.iter()
+                    .skip(skip)
+                    .map(|(s, _)| s.as_str())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_owned()
+            })
+            .collect();
+        lines.join(
+            "
+",
+        )
+    }
+
     /// All of it as plain text, a line each, the detail too.
     pub fn text(&self) -> String {
         let lines: Vec<String> = self
@@ -149,10 +218,10 @@ fn duration(d: Duration) -> String {
 }
 
 /// The lines a run shows, and its line for the Log.
-pub(super) fn run_lines(p: &Pending, o: &Outcome) -> (Vec<Line>, Level, String) {
+pub(super) fn run_lines(p: &Pending, o: &Outcome, at: Timestamp) -> (Vec<Line>, Level, String) {
     let mut lines: Vec<Line> = Vec::new();
     let mut head: Line = vec![
-        (format!("#{} ", p.n), Role::Faint),
+        (format!("{} ", when(at)), Role::Faint),
         (p.export.clone(), Role::Accent),
     ];
     let name = &p.export;

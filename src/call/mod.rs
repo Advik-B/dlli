@@ -29,14 +29,16 @@ mod decls;
 mod form;
 pub(crate) mod runs;
 mod script;
+mod store;
 pub mod window;
 
 use args::Args;
 use form::Hints;
 use runs::Run;
 
-/// Runs kept for each file.
-const HISTORY_MAX: usize = 50;
+/// Runs kept in the window for each file (`calls/*.toml` keeps the last
+/// [`store::HISTORY_MAX`] of each export).
+const HISTORY_MAX: usize = 200;
 
 #[derive(Default)]
 pub struct CallView {
@@ -69,10 +71,13 @@ pub struct CallView {
     confirmed: HashSet<PathBuf>,
     running: Option<Pending>,
     history: HashMap<PathBuf, Vec<Run>>,
+    /// Each file's `calls/*.toml`, read when it's first wanted.
+    stores: HashMap<PathBuf, store::Store>,
+    /// A preset's name being typed, to save the arguments under.
+    naming: Option<String>,
     /// Arguments as you left them, per (file, export).
     saved: HashMap<(PathBuf, String), (Args, Vec<String>)>,
     results: ListState,
-    count: u64,
     /// The tab shown: the form, the declarations or the script.
     pub tab: usize,
     /// Declarations shows common.h rather than the file's own.
@@ -90,6 +95,8 @@ enum Pick {
     Export(PickState),
     /// The choices of the value at this path, dropped from that rect.
     Choice(Vec<usize>, Rect, PickState),
+    /// The export's presets, dropped from the Presets button.
+    Presets(Rect, PickState),
 }
 
 struct Target {
@@ -139,12 +146,15 @@ struct Pending {
     running: Running,
     file: PathBuf,
     export: String,
+    /// The export's name in `calls/*.toml`.
+    key: String,
+    /// The arguments as they're kept there.
+    saved: Vec<store::Saved>,
     sig: Sig,
     db: Arc<TypeDb>,
     args: Args,
     enc: Encoded,
     loaded: bool,
-    n: u64,
 }
 
 impl CallView {
@@ -169,6 +179,7 @@ impl CallView {
             self.error = None;
             self.field_error = None;
             self.confirm = false;
+            self.naming = None;
         }
     }
 
@@ -467,35 +478,165 @@ impl CallView {
             pipe: String::new(),
             plan: enc.plan.clone(),
         };
-        self.count += 1;
         let name = t.res.sig.name.clone();
+        let saved = store::to_saved(&t.res.db, &t.names, &t.args);
+        let key = export_key(doc, t.export);
         self.log
             .push((Level::Info, format!("calling {name} in {}", doc.file_name)));
         self.running = Some(Pending {
             running: runner::start(helper, req, self.timeout),
             file: doc.path.clone(),
             export: name,
+            key,
+            saved,
             sig: t.res.sig.clone(),
             db: t.res.db.clone(),
             args: t.args.clone(),
             enc,
             loaded: false,
-            n: self.count,
         });
         self.results = ListState::default();
     }
 
     fn finish(&mut self, p: Pending, o: Outcome) {
-        let (lines, level, summary) = runs::run_lines(&p, &o);
+        let at = jiff::Timestamp::now();
+        let (lines, level, summary) = runs::run_lines(&p, &o, at);
         self.log.push((level, summary));
+        let run = Run {
+            lines,
+            open: true,
+            export: p.key.clone(),
+            args: p.saved.clone(),
+            at,
+        };
+        let entry = store::Entry {
+            at,
+            level: match level {
+                Level::Error => "error",
+                Level::Warning => "warning",
+                _ => "success",
+            }
+            .into(),
+            result: run.result_text(),
+            args: p.saved,
+        };
+        self.store(&p.file).record(&p.key, entry);
+        self.save_store(&p.file);
         let h = self.history.entry(p.file.clone()).or_default();
         // The newest run shows its detail; the ones before fold away.
         for r in h.iter_mut() {
             r.open = false;
         }
-        h.insert(0, Run { lines, open: true });
+        h.insert(0, run);
         h.truncate(HISTORY_MAX);
         self.results = ListState::default();
+    }
+
+    /// The file's `calls/*.toml`, read the first time it's wanted, when
+    /// its runs join the history (after any of this session's).
+    fn store(&mut self, file: &std::path::Path) -> &mut store::Store {
+        if !self.stores.contains_key(file) {
+            let (s, err) = store::Store::load(file);
+            if let Some(e) = err {
+                self.log.push((Level::Warning, e));
+            }
+            let mut old: Vec<Run> = s
+                .exports()
+                .flat_map(|(k, e)| e.history.iter().map(move |h| Run::from_entry(k, h)))
+                .collect();
+            old.sort_by_key(|r| std::cmp::Reverse(r.at));
+            let h = self.history.entry(file.to_owned()).or_default();
+            h.extend(old);
+            h.truncate(HISTORY_MAX);
+            self.stores.insert(file.to_owned(), s);
+        }
+        self.stores.get_mut(file).expect("just read")
+    }
+
+    fn save_store(&mut self, file: &std::path::Path) {
+        if let Some(Err(e)) = self.stores.get(file).map(store::Store::save) {
+            self.log.push((Level::Warning, format!("calls: {e}")));
+        }
+    }
+
+    /// Forgets the file's runs, here and in `calls/*.toml`; presets stay.
+    fn clear_history(&mut self, file: &std::path::Path) {
+        self.store(file).clear_history();
+        self.save_store(file);
+        if let Some(h) = self.history.get_mut(file) {
+            h.clear();
+        }
+        self.results = ListState::default();
+    }
+
+    /// Fills the form in with run `k`'s export and arguments.
+    fn reuse(&mut self, doc: &PeDoc, generation: u64, k: usize) {
+        let Some(r) = self.history.get(&doc.path).and_then(|h| h.get(k)) else {
+            return;
+        };
+        let (key, saved) = (r.export.clone(), r.args.clone());
+        let Some(i) = (0..doc.exports.len()).find(|&i| export_key(doc, i) == key) else {
+            self.error = Some(format!("{key} isn't exported any more"));
+            return;
+        };
+        self.pick_export(i);
+        self.sync(doc, generation);
+        self.apply_saved(&saved);
+    }
+
+    /// Puts kept arguments in the form, those that still fit.
+    fn apply_saved(&mut self, saved: &[store::Saved]) {
+        let Some(t) = &mut self.target else { return };
+        let missed = store::restore(&mut t.res.db, &t.res.sig, &mut t.args, saved);
+        t.names = arg_names(&t.res.sig, t.args.len());
+        t.open.clear();
+        self.edit = None;
+        self.field_error = None;
+        self.error = (missed > 0).then(|| {
+            format!(
+                "{missed} of the arguments no longer fit their declared types and were left as they were"
+            )
+        });
+    }
+
+    /// The open export's presets.
+    fn presets(&mut self, doc: &PeDoc) -> Vec<store::Preset> {
+        let Some(t) = &self.target else {
+            return Vec::new();
+        };
+        let key = export_key(doc, t.export);
+        self.store(&doc.path).presets(&key).to_vec()
+    }
+
+    /// The form's arguments as they'd be kept.
+    fn saved_args(&self) -> Option<Vec<store::Saved>> {
+        let t = self.target.as_ref()?;
+        Some(store::to_saved(&t.res.db, &t.names, &t.args))
+    }
+
+    /// Keeps the form's arguments as preset `name` of the open export.
+    fn save_preset(&mut self, doc: &PeDoc, name: &str) {
+        let (Some(t), Some(args)) = (&self.target, self.saved_args()) else {
+            return;
+        };
+        let key = export_key(doc, t.export);
+        self.store(&doc.path).set_preset(&key, name, args);
+        self.save_store(&doc.path);
+        self.log.push((
+            Level::Info,
+            format!("saved preset {name} of {key} in {}", doc.file_name),
+        ));
+    }
+
+    fn forget_preset(&mut self, doc: &PeDoc, name: &str) {
+        let Some(t) = &self.target else { return };
+        let key = export_key(doc, t.export);
+        self.store(&doc.path).forget_preset(&key, name);
+        self.save_store(&doc.path);
+        self.log.push((
+            Level::Info,
+            format!("forgot preset {name} of {key} in {}", doc.file_name),
+        ));
     }
 
     /// The name an export is declared by: undecorated, as `sigs::template`
@@ -544,6 +685,12 @@ impl CallView {
             &t.args,
         ))
     }
+}
+
+/// An export as `calls/*.toml` keys it: its name, or `#ordinal`.
+fn export_key(doc: &PeDoc, i: usize) -> String {
+    let e = &doc.exports[i];
+    e.name.clone().unwrap_or_else(|| format!("#{}", e.ordinal))
 }
 
 /// Whether an extra `...` argument of this type can be passed.

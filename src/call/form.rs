@@ -175,8 +175,50 @@ pub(super) fn ui(
     // An open dropdown takes the keys before anything else here.
     let mut picked_export = None;
     let mut picked_choice = None;
+    let mut picked_preset = None;
     let mut close_pick = false;
+    // The presets dropdown's items: the presets, then saving, then
+    // forgetting the one the arguments match.
+    let (presets, matched) = if matches!(v.pick, Some(Pick::Presets(..))) {
+        let ps = v.presets(doc);
+        let now = v.saved_args();
+        let m = ps.iter().position(|p| Some(&p.args) == now.as_ref());
+        (ps, m)
+    } else {
+        (Vec::new(), None)
+    };
     match &mut v.pick {
+        Some(Pick::Presets(anchor, st)) => {
+            let mut items: Vec<PickItem> = presets
+                .iter()
+                .map(|p| PickItem {
+                    label: p.name.clone(),
+                    hint: match p.args.len() {
+                        1 => "1 argument".into(),
+                        n => format!("{n} arguments"),
+                    },
+                    marks: Vec::new(),
+                })
+                .collect();
+            items.push(PickItem::new("Save as preset…"));
+            if let Some(m) = matched {
+                items.push(PickItem::new(format!("Forget “{}”", presets[m].name)));
+            }
+            match pick(
+                &ctx,
+                id.with("preset-pick"),
+                *anchor,
+                &items,
+                matched,
+                st,
+                false,
+                12,
+            ) {
+                PickOut::Chose(k) => picked_preset = Some(k),
+                PickOut::Close => close_pick = true,
+                PickOut::Stay => {}
+            }
+        }
         Some(Pick::Export(st)) => {
             let q = st.filter.trim().to_owned();
             let mut found: Vec<(i32, usize, Vec<usize>)> = (0..doc.exports.len())
@@ -240,6 +282,16 @@ pub(super) fn ui(
     }
     if close_pick {
         v.pick = None;
+    }
+    if let Some(k) = picked_preset {
+        v.pick = None;
+        if let Some(p) = presets.get(k) {
+            v.apply_saved(&p.args);
+        } else if k == presets.len() {
+            v.naming = Some(matched.map(|m| presets[m].name.clone()).unwrap_or_default());
+        } else if let Some(m) = matched {
+            v.forget_preset(doc, &presets[m].name);
+        }
     }
     if let Some(i) = picked_export {
         v.pick = None;
@@ -476,7 +528,7 @@ pub(super) fn ui(
         None
     } else {
         let opts = ListOpts::new(ui, id.with("args"))
-            .focused(!editing && !picking)
+            .focused(!editing && !picking && v.naming.is_none())
             .no_stagger();
         Some(list(
             ui,
@@ -875,7 +927,23 @@ pub(super) fn ui(
             start = b.clicked();
             b
         };
-        let d = button(ui, main.rect.max + Vec2::new(CW, -CH), "Declare", false);
+        let pr = button(ui, main.rect.max + Vec2::new(CW, -CH), "Presets ▾", false);
+        // Not over its own dropdown or the name being typed.
+        if !matches!(v.pick, Some(Pick::Presets(..))) && v.naming.is_none() {
+            tooltip(
+                &ctx,
+                &pr,
+                "arguments kept under a name, in calls\\<file>.toml beside dlli.exe",
+            );
+        }
+        if pr.clicked() {
+            v.pick = match v.pick {
+                Some(Pick::Presets(..)) => None,
+                _ => Some(Pick::Presets(pr.rect, PickState::default())),
+            };
+            v.edit = None;
+        }
+        let d = button(ui, pr.rect.max + Vec2::new(CW, -CH), "Declare", false);
         if let Some(path) = sigs::decl_path(doc) {
             // From the folder dlli is in: `decls\user32.dll.h`.
             let short = match (path.parent().and_then(|d| d.file_name()), path.file_name()) {
@@ -912,6 +980,33 @@ pub(super) fn ui(
         start = true;
     }
     y += CH;
+    // A preset's name, typed in place.
+    let mut save_as = None;
+    if let Some(name) = &mut v.naming {
+        let w = cols.min(56) as f32 * CW;
+        let out = input(
+            ui,
+            Rect::from_min_size(Pos2::new(x0, y), Vec2::new(w, CH)),
+            id.with("preset-name"),
+            name,
+            "a name for these arguments",
+            "save as ",
+            true,
+        );
+        if out.submitted {
+            let n = name.trim().to_owned();
+            if !n.is_empty() {
+                save_as = Some(n);
+            }
+            v.naming = None;
+        } else if out.cancelled {
+            v.naming = None;
+        }
+        y += CH;
+    }
+    if let Some(n) = save_as {
+        v.save_preset(doc, &n);
+    }
     if let Some(err) = &v.error {
         term.text(
             Pos2::new(x0, y),
@@ -923,6 +1018,10 @@ pub(super) fn ui(
 
     // --- results -------------------------------------------------------------
     section(ui, rect, y, "results");
+    // Earlier sessions' runs, from calls\<file>.toml.
+    v.store(&doc.path);
+    let mut clear = false;
+    let mut reuse = None;
     let runs = v.history.entry(doc.path.clone()).or_default();
     let clear_r = Rect::from_min_size(Pos2::new(rect.max.x - 8.0 * CW, y), Vec2::new(7.0 * CW, CH));
     if !runs.is_empty() {
@@ -933,10 +1032,13 @@ pub(super) fn ui(
         if cr.hovered() {
             ctx.set_cursor_icon(CursorIcon::PointingHand);
         }
-        tooltip(&ctx, &cr, "forget the runs of this file");
+        tooltip(
+            &ctx,
+            &cr,
+            "forget the runs of this file, here and in calls\\<file>.toml (presets stay)",
+        );
         if cr.clicked() {
-            runs.clear();
-            v.results = Default::default();
+            clear = true;
             Select::clear(ui, id.with("results-sel"));
         }
     }
@@ -979,8 +1081,10 @@ pub(super) fn ui(
             .bar(egui::Color32::TRANSPARENT, egui::Color32::TRANSPARENT);
         let sel_id = id.with("results-sel");
         let mut sel: Option<Select> = None;
-        // A header row under the pointer offers "copy" at its right end.
+        // A header row under the pointer offers "Reuse" and "Copy" at its
+        // right end.
         let copy_x = res_r.max.x - 9.0 * CW;
+        let reuse_x = copy_x - 7.0 * CW;
         let now = ctx.input(|i| i.time);
         let copied: Option<(usize, f64)> = ctx.data(|d| d.get_temp(sel_id.with("copied")));
         let just_copied = |k: usize| copied.is_some_and(|(c, t)| c == k && now - t < 1.5);
@@ -1000,7 +1104,7 @@ pub(super) fn ui(
                 sel.get_or_insert_with(|| Select::begin(&term.painter, sel_id, res_r))
                     .row(st.index, r, x);
                 let copy = head && st.hovered;
-                let end = if copy { copy_x - CW } else { r.max.x };
+                let end = if copy { reuse_x - CW } else { r.max.x };
                 let mut room = ((end - x) / CW).max(0.0) as usize;
                 for (s, role) in line {
                     if room == 0 {
@@ -1011,6 +1115,15 @@ pub(super) fn ui(
                     x = term.text(Pos2::new(x, r.min.y), &s, ink(*role));
                 }
                 if copy {
+                    let over_reuse = ctx
+                        .pointer_hover_pos()
+                        .is_some_and(|p| p.x >= reuse_x && p.x < copy_x);
+                    let ink = Ink::new(p.accent);
+                    term.text(
+                        Pos2::new(reuse_x + CW, r.min.y),
+                        "Reuse",
+                        if over_reuse { ink.underline() } else { ink },
+                    );
                     let (label, c) = if just_copied(k) {
                         ("✓ Copied", p.success)
                     } else {
@@ -1032,7 +1145,9 @@ pub(super) fn ui(
                     .unwrap_or_default()
             })
         });
-        let on_copy = ctx.pointer_interact_pos().is_some_and(|p| p.x >= copy_x);
+        let at_x = ctx.pointer_interact_pos().map(|p| p.x);
+        let on_copy = at_x.is_some_and(|x| x >= copy_x);
+        let on_reuse = at_x.is_some_and(|x| x >= reuse_x && x < copy_x);
         let mut toggle = None;
         let mut copy = copy_run;
         if let Some(i) = out.clicked.or(out.activated)
@@ -1040,6 +1155,8 @@ pub(super) fn ui(
         {
             if out.clicked.is_some() && on_copy {
                 copy = Some(k);
+            } else if out.clicked.is_some() && on_reuse {
+                reuse = Some(k);
             } else {
                 toggle = Some(k);
             }
@@ -1056,6 +1173,12 @@ pub(super) fn ui(
     }
 
     // --- what the buttons and keys asked for -------------------------------------
+    if clear {
+        v.clear_history(&doc.path);
+    }
+    if let Some(k) = reuse {
+        v.reuse(doc, generation, k);
+    }
     if declare {
         v.declare(doc);
     }
@@ -1066,7 +1189,7 @@ pub(super) fn ui(
     if stop && let Some(r) = &v.running {
         r.running.stop();
     }
-    if start && v.edit.is_none() {
+    if start && v.edit.is_none() && v.naming.is_none() {
         v.start(doc);
     }
 
@@ -1076,6 +1199,10 @@ pub(super) fn ui(
             hints.push(("type", "filter"));
         }
         hints.extend([("↑↓", "move"), ("enter", "choose"), ("esc", "cancel")]);
+        return hints;
+    }
+    if v.naming.is_some() {
+        hints.extend([("enter", "save preset"), ("esc", "cancel")]);
         return hints;
     }
     if v.edit.is_some() {

@@ -18,7 +18,8 @@ const FOLLOW_MAX: usize = 256;
 /// Elements of an array or buffer looked into for pointers.
 const SCAN_MAX: u32 = 64;
 
-#[derive(Clone, Debug, PartialEq)]
+/// Serialised for the Call window's history and presets (`calls/*.toml`).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Value {
     /// Integers, characters, booleans and enums.
     Int(i64),
@@ -36,16 +37,31 @@ pub enum Value {
     Text(String),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Pointer {
     Null,
-    Addr(u64),
+    /// As hex text when saved: TOML's integers stop at i64.
+    Addr(#[serde(with = "hex_u64")] u64),
     /// A new object of the pointee type; its address is passed.
     To(Box<Value>),
     /// A NUL-terminated string of the pointee's characters.
     Str(String),
     /// A zeroed buffer of this many elements, for the callee to fill.
     Buf(u32),
+}
+
+mod hex_u64 {
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    pub fn serialize<S: Serializer>(v: &u64, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&format!("0x{v:X}"))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+        let t = String::deserialize(d)?;
+        let hex = t.trim().trim_start_matches("0x").trim_start_matches("0X");
+        u64::from_str_radix(hex, 16).map_err(D::Error::custom)
+    }
 }
 
 fn is_char(t: &Type) -> bool {

@@ -33,6 +33,7 @@ ropey = { version = "2.0.0-beta.1", features = ["metric_chars", "metric_utf16", 
 textwrap = { version = "0.16", default-features = false }
 nucleo-matcher = "0.3"
 md-5 = "0.10"
+jiff = { version = "0.2", features = ["serde"] }
 csv = "1"
 self_cell = "1.3.0"
 winsplit = "0.1.0"

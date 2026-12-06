@@ -1221,6 +1221,7 @@ dependencies = [
  "emmy_lsp_types",
  "emmylua_ls",
  "flate2",
+ "jiff 0.2.46",
  "lsp-server 0.7.9",
  "md-5",
  "mlua",
