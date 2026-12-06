@@ -11,12 +11,43 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use super::{Source, Sources, candidates, template_header};
 use crate::ctype::cdef;
 use crate::ctype::cparse::{self, Mode};
 use crate::ctype::{Sig, Type, TypeDb};
 use crate::pe::{Export, PeDoc};
+
+/// How far a run of the generator has got, shared with whoever shows it;
+/// `cancel` stops it early.
+#[derive(Default)]
+pub struct Progress {
+    pub done: AtomicUsize,
+    pub total: AtomicUsize,
+    pub cancel: AtomicBool,
+}
+
+impl Progress {
+    fn start(&self, total: usize) {
+        self.done.store(0, Ordering::Relaxed);
+        self.total.store(total, Ordering::Relaxed);
+    }
+
+    /// One more done; false once it's been cancelled.
+    fn step(&self) -> bool {
+        self.done.fetch_add(1, Ordering::Relaxed);
+        !self.cancel.load(Ordering::Relaxed)
+    }
+
+    /// (done, total)
+    pub fn get(&self) -> (usize, usize) {
+        (
+            self.done.load(Ordering::Relaxed),
+            self.total.load(Ordering::Relaxed),
+        )
+    }
+}
 
 /// What starts a mark.
 const MARK: &str = "// dlli:";
@@ -125,11 +156,22 @@ pub fn undeclared(doc: &PeDoc, db: &TypeDb) -> Vec<usize> {
 
 /// Prototypes for exports `which`, in groups by source, with the types they
 /// need that `base` hasn't got: text to append to a header read into `base`.
-fn body(doc: &PeDoc, sources: &Sources, base: &TypeDb, which: &[usize]) -> String {
+/// None when cancelled.
+fn body(
+    doc: &PeDoc,
+    sources: &Sources,
+    base: &TypeDb,
+    which: &[usize],
+    progress: &Progress,
+) -> Option<String> {
+    progress.start(which.len());
     let mut db = base.clone();
     // [PDB, winmd, mangled, guess]: (name, line).
     let mut groups: [Vec<(String, String)>; 4] = Default::default();
     for &i in which {
+        if !progress.step() {
+            return None;
+        }
         let e = &doc.exports[i];
         let Some(name) = declared_as(e) else { continue };
         let (sig, source, _) = sources.resolve_into(doc, e, &mut db);
@@ -168,7 +210,7 @@ fn body(doc: &PeDoc, sources: &Sources, base: &TypeDb, which: &[usize]) -> Strin
             let _ = writeln!(out, "{line}");
         }
     }
-    out
+    Some(out)
 }
 
 /// Puts the typedefs `t` is spelled with into `db`, so they're written out
@@ -238,41 +280,62 @@ fn readable(mut text: String, base: &TypeDb, tries: usize) -> String {
 }
 
 /// A whole new `decls\<file>.h`: every export that can be declared by name.
-pub fn generate(doc: &PeDoc, sources: &Sources) -> String {
+/// None when cancelled.
+pub fn generate(doc: &PeDoc, sources: &Sources, progress: &Progress) -> Option<String> {
     let all = undeclared(doc, &sources.common);
-    let text = header(doc) + &body(doc, sources, &sources.common, &all);
-    readable(text, &sources.common, 8)
+    let text = header(doc) + &body(doc, sources, &sources.common, &all, progress)?;
+    Some(readable(text, &sources.common, 8))
 }
 
 /// What to append to a header to declare the exports `db` (the header as
 /// read now) doesn't, and how many; None when there are none. The header's
-/// own lines aren't touched.
-pub fn add_undeclared(doc: &PeDoc, sources: &Sources, db: &TypeDb) -> Option<(String, usize)> {
+/// own lines aren't touched. None too when cancelled.
+pub fn add_undeclared(
+    doc: &PeDoc,
+    sources: &Sources,
+    db: &TypeDb,
+    progress: &Progress,
+) -> Option<(String, usize)> {
     let missing = undeclared(doc, db);
     if missing.is_empty() {
         return None;
     }
-    let more = body(doc, sources, db, &missing);
+    let more = body(doc, sources, db, &missing, progress)?;
     Some((readable(more, db, 8), missing.len()))
 }
 
 /// The lines of `text` dlli wrote and nobody changed whose source now says
 /// something else (a PDB that turned up, newer metadata): (line index, the
 /// new line). Only those whose types are known already: a new type would
-/// need writing out too.
-pub fn refresh(text: &str, doc: &PeDoc, sources: &Sources) -> Vec<(usize, String)> {
+/// need writing out too. None when cancelled.
+pub fn refresh(
+    text: &str,
+    doc: &PeDoc,
+    sources: &Sources,
+    progress: &Progress,
+) -> Option<Vec<(usize, String)>> {
     let by_name: HashMap<String, &Export> = doc
         .exports
         .iter()
         .filter_map(|e| declared_as(e).map(|n| (n, e)))
         .collect();
+    let lines: Vec<(usize, &str, &str, Source)> = text
+        .lines()
+        .enumerate()
+        .filter_map(|(k, l)| unedited_line(l).map(|(p, n, s)| (k, p, n, s)))
+        .collect();
+    progress.start(lines.len());
     let mut out = Vec::new();
-    for (k, line) in text.lines().enumerate() {
-        let Some((proto, name, was)) = unedited_line(line) else {
-            continue;
-        };
+    // One copy for every line: a line whose source adds a type to it is
+    // left alone (the new type would need writing out too).
+    let mut db = (*sources.db).clone();
+    for (k, proto, name, was) in lines {
+        if !progress.step() {
+            return None;
+        }
         let Some(e) = by_name.get(name) else { continue };
-        let mut db = (*sources.db).clone();
+        let sizes = |db: &TypeDb| (db.records.len(), db.enums.len(), db.typedefs.len());
+        let before = sizes(&db);
         let (sig, source, _) = sources.resolve_into(doc, e, &mut db);
         if source == Source::Guess && was != Source::Guess {
             // The source isn't to hand now: keep what it said.
@@ -283,14 +346,11 @@ pub fn refresh(text: &str, doc: &PeDoc, sources: &Sources) -> Vec<(usize, String
             ..sig
         };
         let now = format!("{};", db.prototype(&sig));
-        let types_known = db.records.len() == sources.db.records.len()
-            && db.enums.len() == sources.db.enums.len()
-            && db.typedefs.len() == sources.db.typedefs.len();
-        if (now != proto || source != was) && types_known {
+        if (now != proto || source != was) && sizes(&db) == before {
             out.push((k, marked(&now, source)));
         }
     }
-    out
+    Some(out)
 }
 
 #[cfg(test)]
@@ -330,7 +390,7 @@ mod tests {
             eprintln!("no Windows metadata: skipped");
             return;
         }
-        let text = generate(&doc, &sources);
+        let text = generate(&doc, &sources, &Progress::default()).unwrap();
         let left_out: Vec<&str> = text.lines().filter(|l| l.starts_with("// not C")).collect();
         assert!(
             left_out.is_empty(),
@@ -377,7 +437,11 @@ mod tests {
         );
         assert!(checked > 1000, "only {checked} checked");
         // Nothing to bring up to date straight after.
-        assert!(refresh(&text, &doc, &sources).is_empty());
+        assert!(
+            refresh(&text, &doc, &sources, &Progress::default())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

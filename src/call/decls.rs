@@ -9,12 +9,21 @@ use egui::{CursorIcon, Id, Pos2, Rect, Sense, Ui, Vec2};
 use super::{CallView, Hints};
 use crate::editor::c::CService;
 use crate::editor::view::Editor;
+use crate::panels::thousands;
 use crate::pe::PeDoc;
 use crate::runner;
 use crate::sigs::{self, generate};
 use crate::tui::grid::{CH, CW, Ink, Term, truncate};
 use crate::tui::theme::pal;
-use crate::tui::widgets::{button, tooltip};
+use crate::tui::widgets::{bar, button, spinner, tooltip};
+
+/// What the file row says while the exports are being declared.
+enum Busy {
+    /// (what, done, of)
+    Job(&'static str, usize, usize),
+    /// What's still being read before it starts.
+    Wait(&'static str),
+}
 
 /// The C service for `path`: a module's file sees `common.h` first, and is
 /// offered the module's exports.
@@ -153,10 +162,26 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
     }
     // Exports nothing declares, once what declares them is all read.
     let undeclared = match &v.sources {
-        Some((_, s)) if !v.decls_common && s.settled() => *v
+        Some((_, s)) if !v.decls_common && s.settled() && v.loading.is_none() => *v
             .undeclared
             .get_or_insert_with(|| generate::undeclared(doc, &s.db).len()),
         _ => 0,
+    };
+    // Declaring on another thread, or waiting to.
+    let busy = if v.decls_common {
+        None
+    } else if let Some(j) = &v.job {
+        let (done, total) = j.progress.get();
+        Some(Busy::Job(j.label(), done, total))
+    } else {
+        match &v.sources {
+            Some((_, s)) if !s.settled() => Some(Busy::Wait(if s.pdb_pending() {
+                "reading its PDB"
+            } else {
+                "indexing Windows metadata"
+            })),
+            _ => None,
+        }
     };
     let editor_cmd = v.editor_cmd.clone();
     let Some(ed) = editor(v, doc) else {
@@ -191,7 +216,34 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
     );
     let mut right = ext.rect.min.x;
     let mut add = false;
-    if undeclared > 0 {
+    if let Some(Busy::Job(label, _, 0)) = busy {
+        // Still finding what to declare.
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        let text = format!("{} {label}", spinner(&ctx));
+        right -= (text.chars().count() + 2) as f32 * CW;
+        term.text(Pos2::new(right, y), &text, Ink::new(p.fg_muted));
+    } else if let Some(Busy::Job(label, done, total)) = busy {
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        let frac = if total == 0 {
+            0.0
+        } else {
+            done as f32 / total as f32
+        };
+        let (full, empty) = bar(frac, 16);
+        let count = format!(" {} of {}", thousands(done), thousands(total));
+        let cols = label.chars().count() + 1 + 16 + count.chars().count();
+        let mut at = Pos2::new(right - (cols + 2) as f32 * CW, y);
+        right = at.x;
+        at.x = term.text(at, label, Ink::new(p.fg_muted)) + CW;
+        at.x = term.text(at, &full, Ink::new(p.accent));
+        at.x = term.text(at, &empty, Ink::new(p.fg_faint));
+        term.text(at, &count, Ink::new(p.fg_muted));
+    } else if let Some(Busy::Wait(what)) = busy {
+        let text = format!("{} {what}, then declaring its exports", spinner(&ctx));
+        let w = (text.chars().count() + 2) as f32 * CW;
+        right -= w;
+        term.text(Pos2::new(right, y), &text, Ink::new(p.fg_muted));
+    } else if undeclared > 0 {
         let label = format!("+ Add {undeclared} undeclared");
         let w = (label.chars().count() + 4) as f32 * CW;
         let b = button(ui, Pos2::new(right - w, y), &label, false);

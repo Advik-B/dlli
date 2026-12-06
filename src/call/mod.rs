@@ -19,7 +19,7 @@ use crate::ctype::{Sig, Type, TypeDb};
 use crate::pe::{Kind, PeDoc};
 use crate::runner::wire::{self, Request};
 use crate::runner::{self, Event, Outcome, Running};
-use crate::sigs::{self, Resolved, Sources, generate};
+use crate::sigs::{self, Resolved, Sources};
 use crate::tui::list::ListState;
 use crate::tui::pick::PickState;
 use crate::tui::widgets::Level;
@@ -27,6 +27,7 @@ use crate::tui::widgets::Level;
 pub mod args;
 mod decls;
 mod form;
+mod prefill;
 pub(crate) mod runs;
 mod script;
 mod store;
@@ -56,7 +57,7 @@ pub struct CallView {
     pub script_timeout: Duration,
     /// Lines for the Log, taken by the app.
     pub log: Vec<(Level, String)>,
-    sources: Option<(u64, Sources)>,
+    sources: Option<(u64, Arc<Sources>)>,
     checked: Option<Instant>,
     target: Option<Target>,
     edit: Option<Edit>,
@@ -93,6 +94,10 @@ pub struct CallView {
     prefilled: Option<u64>,
     /// How many exports nothing declares yet, worked out once per reread.
     undeclared: Option<usize>,
+    /// Declaring exports on another thread.
+    job: Option<prefill::Job>,
+    /// The declarations being read on another thread, for this generation.
+    loading: Option<(u64, std::sync::mpsc::Receiver<Sources>)>,
 }
 
 enum Pick {
@@ -246,6 +251,13 @@ impl CallView {
                 decls::saved(self, doc, &path);
             }
         }
+        // Frames to see the declaring thread through, and to start it once
+        // the PDB and metadata are read.
+        let waiting =
+            self.loading.is_some() || self.sources.as_ref().is_some_and(|(_, s)| !s.settled());
+        if self.job.is_some() || waiting {
+            ctx.request_repaint_after(Duration::from_millis(150));
+        }
         if let Some(s) = &mut self.script {
             if let (Some(doc), Some((_, src))) = (doc, &self.sources) {
                 s.follow(doc, &src.db);
@@ -311,36 +323,68 @@ impl CallView {
         let check = self
             .checked
             .is_none_or(|t| now.duration_since(t) > Duration::from_secs(1));
+        if self.sources.as_ref().is_some_and(|(g, _)| *g != generation) {
+            // Another file: what was read for the last one is no use.
+            self.keep_args(doc);
+            self.sources = None;
+            self.target = None;
+        }
         let reload = match &self.sources {
-            Some((g, s)) => *g != generation || (check && s.stale(doc)),
+            Some((_, s)) => check && s.stale(doc),
             None => true,
         };
         if check {
             self.checked = Some(now);
         }
-        if reload {
-            self.keep_args(doc);
-            let s = Sources::load(doc, ptr, self.sources.as_ref().map(|(_, s)| s));
-            if self.sources.as_ref().is_some_and(|(g, _)| *g == generation) {
-                self.log.push((
-                    Level::Info,
-                    format!("reread declarations for {}", doc.file_name),
-                ));
+        // Read on a thread (a header dlli wrote can be thousands of lines);
+        // what was read before stays in use until it's done.
+        if reload && self.loading.as_ref().is_none_or(|(g, _)| *g != generation) {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let doc = doc.clone();
+            let prev = self.sources.as_ref().map(|(_, s)| s.clone());
+            std::thread::Builder::new()
+                .name("dlli-declarations".into())
+                .spawn(move || {
+                    let _ = tx.send(Sources::load(&doc, ptr, prev.as_deref()));
+                })
+                .expect("a thread starts");
+            self.loading = Some((generation, rx));
+        }
+        let loaded = match &self.loading {
+            Some((g, rx)) if *g == generation => match rx.try_recv() {
+                Ok(s) => Some(Some(s)),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => Some(None),
+            },
+            Some(_) => Some(None),
+            None => None,
+        };
+        if let Some(s) = loaded {
+            self.loading = None;
+            if let Some(s) = s {
+                self.keep_args(doc);
+                if self.sources.is_some() {
+                    self.log.push((
+                        Level::Info,
+                        format!("reread declarations for {}", doc.file_name),
+                    ));
+                }
+                for e in &s.errors {
+                    self.log
+                        .push((Level::Warning, format!("declarations: {e}")));
+                }
+                self.undeclared = None;
+                self.sources = Some((generation, Arc::new(s)));
+                self.target = None;
             }
-            for e in &s.errors {
-                self.log
-                    .push((Level::Warning, format!("declarations: {e}")));
-            }
-            self.undeclared = None;
-            self.sources = Some((generation, s));
-            self.target = None;
         }
         if self.prefilled != Some(generation)
             && self.sources.as_ref().is_some_and(|(_, s)| s.settled())
         {
             self.prefilled = Some(generation);
-            self.prefill(doc);
+            self.prefill(doc, generation);
         }
+        self.finish_job(doc, generation);
         // The PDB or the Windows metadata has been read since: resolve again.
         let changed = self.target.as_ref().is_some_and(|t| {
             (t.pdb_pending && self.sources.as_ref().is_some_and(|(_, s)| !s.pdb_pending()))
@@ -651,94 +695,132 @@ impl CallView {
         ));
     }
 
-    /// Once the PDB and Windows metadata have been read: writes
-    /// `decls\<file>.h` if there isn't one, every export declared, or brings
-    /// the lines dlli wrote there (and nobody changed) up to date.
-    fn prefill(&mut self, doc: &PeDoc) {
+    /// Once the PDB and Windows metadata have been read: starts writing
+    /// `decls\<file>.h` if there isn't one, every export declared, or
+    /// bringing the lines dlli wrote there (and nobody changed) up to date.
+    fn prefill(&mut self, doc: &PeDoc, generation: u64) {
         let Some(path) = sigs::decl_path(doc) else {
             return;
         };
         let Some((_, s)) = &self.sources else { return };
-        let open = self.decl_editors.get(&path);
-        if open.is_some_and(|e| e.dirty()) {
+        if self.decl_editors.get(&path).is_some_and(|e| e.dirty()) {
             // Yours to save first; refreshing under it would lose an edit.
             return;
         }
-        let file = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let (text, msg) = if path.exists() {
+        let s = s.clone();
+        self.job = Some(if path.exists() {
             let Ok(old) = std::fs::read_to_string(&path) else {
                 return;
             };
-            let changes = generate::refresh(&old, doc, s);
-            if changes.is_empty() {
-                return;
-            }
-            let crlf = old.contains("\r\n");
-            let mut lines: Vec<&str> = old.lines().collect();
-            for (k, line) in &changes {
-                lines[*k] = line;
-            }
-            let nl = if crlf { "\r\n" } else { "\n" };
-            let mut text = lines.join(nl);
-            if old.ends_with('\n') {
-                text.push_str(nl);
-            }
-            let msg = format!(
-                "updated {} declaration{} dlli wrote in decls\\{file} to what {} says now",
-                changes.len(),
-                if changes.len() == 1 { "" } else { "s" },
-                "its PDB or Windows metadata"
-            );
-            (text, msg)
+            prefill::Job::refresh(generation, path, old, doc.clone(), s)
         } else {
-            let text = generate::generate(doc, s);
-            let n = generate::unedited(&text).len();
-            let msg = format!("declared {n} exports in decls\\{file}: edit them there");
-            (text, msg)
-        };
-        let wrote = path
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(&path, text));
-        match wrote {
-            Ok(()) => {
-                self.log.push((Level::Info, msg));
-                // Opened again from the file, and the form reads it at once.
-                self.decl_editors.remove(&path);
-                self.checked = None;
-            }
-            Err(e) => self.log.push((
-                Level::Warning,
-                format!("can't write {}: {e}", path.display()),
-            )),
-        }
+            prefill::Job::new_file(generation, path, doc.clone(), s)
+        });
     }
 
-    /// Appends the exports nothing declares yet to the file's own
-    /// declarations, in the editor (so it can be undone).
+    /// Starts declaring the exports nothing declares yet, for the end of
+    /// the file's own declarations.
     pub(super) fn add_undeclared(&mut self, doc: &PeDoc) {
-        self.decls_common = false;
-        let Some(text) = decls::editor(self, doc).map(|e| e.text().to_owned()) else {
+        let Some(generation) = self.sources.as_ref().map(|(g, _)| *g) else {
             return;
         };
-        let Some((_, s)) = &self.sources else { return };
-        // What's typed and not saved yet counts too.
-        let mut db = (*s.common).clone();
-        let _ = cparse::parse(&mut db, &text, cparse::Mode::C);
-        let Some((more, n)) = generate::add_undeclared(doc, s, &db) else {
+        if self.job.is_some() {
             return;
-        };
-        if let Some(ed) = decls::editor(self, doc) {
-            ed.append(more.trim_start_matches('\n'));
         }
-        self.undeclared = Some(0);
-        self.log.push((
-            Level::Info,
-            format!("added {n} undeclared exports to the declarations"),
+        self.decls_common = false;
+        let Some(ed) = decls::editor(self, doc) else {
+            return;
+        };
+        // What's typed and not saved yet counts too.
+        let (text, path) = (ed.text().to_owned(), ed.path().to_owned());
+        let Some((_, s)) = &self.sources else { return };
+        self.job = Some(prefill::Job::add(
+            generation,
+            path,
+            text,
+            doc.clone(),
+            s.clone(),
         ));
+    }
+
+    /// Takes what the declaring thread made, once it's done.
+    fn finish_job(&mut self, doc: &PeDoc, generation: u64) {
+        let Some(job) = &self.job else { return };
+        if job.generation != generation {
+            // Another file now: dropping it stops it.
+            self.job = None;
+            return;
+        }
+        let done = match job.poll() {
+            prefill::Poll::Running => return,
+            prefill::Poll::Failed => {
+                self.log.push((
+                    Level::Warning,
+                    format!("declaring {}'s exports stopped short", doc.file_name),
+                ));
+                self.job = None;
+                return;
+            }
+            prefill::Poll::Done(d) => d,
+        };
+        let Some(job) = self.job.take() else { return };
+        match done {
+            prefill::Done::Nothing => {
+                if job.kind == prefill::Kind::Add {
+                    self.undeclared = Some(0);
+                }
+            }
+            prefill::Done::Append { text, n } => {
+                self.decls_common = false;
+                if let Some(ed) = decls::editor(self, doc) {
+                    ed.append(text.trim_start_matches('\n'));
+                }
+                self.undeclared = Some(0);
+                self.log.push((
+                    Level::Info,
+                    format!("added {n} undeclared exports to the declarations"),
+                ));
+            }
+            prefill::Done::Write { text, msg } => {
+                // Only over what it started from: not over a file you've
+                // begun since, or edits not saved yet.
+                let now = std::fs::read_to_string(&job.path).ok();
+                let dirty = self.decl_editors.get(&job.path).is_some_and(|e| e.dirty());
+                if now != job.was || dirty {
+                    self.log.push((
+                        Level::Info,
+                        format!(
+                            "{} changed while dlli was declaring its exports, so it's \
+                             left as it is: + Add N undeclared fills in the rest",
+                            job.path.display()
+                        ),
+                    ));
+                    return;
+                }
+                let wrote = job
+                    .path
+                    .parent()
+                    .map_or(Ok(()), std::fs::create_dir_all)
+                    .and_then(|()| std::fs::write(&job.path, text));
+                match wrote {
+                    Ok(()) => {
+                        self.log.push((Level::Info, msg));
+                        // Opened again from the file, and the form reads it at once.
+                        self.decl_editors.remove(&job.path);
+                        self.checked = None;
+                        if job.kind == prefill::Kind::New {
+                            // Every export is in it; the count comes back with
+                            // the reread.
+                            self.undeclared = Some(0);
+                        }
+                    }
+                    Err(e) => self.log.push((
+                        Level::Warning,
+                        format!("can't write {}: {e}", job.path.display()),
+                    )),
+                }
+            }
+        }
     }
 
     /// The name an export is declared by: undecorated, as `sigs::template`

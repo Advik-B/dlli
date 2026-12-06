@@ -42,7 +42,8 @@ instead, and the 32-bit build goes the other way to `dlli-x64.exe` or
   Windows metadata (`Windows.Win32.winmd`, bundled by `build.rs`), the
   mangled C++ name, and finally a guess. The first time the Call window
   sees a file, and once the PDB and metadata are read, `generate.rs` writes
-  `decls\<file>.h` with every export declared from those sources. Each
+  `decls\<file>.h` with every export declared from those sources, on a
+  thread, with a progress bar (`call/prefill.rs`). Each
   line it writes ends in `// dlli:<source> <check>`. While the check
   matches, the line follows its source (and is rewritten when the source
   changes). Once the line is edited, it is the user's own.
