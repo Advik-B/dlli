@@ -15,6 +15,8 @@ pub struct Command<A> {
     pub group: &'static str,
     pub shortcut: String,
     pub action: A,
+    /// Shown before the text in a column of its own.
+    pub icon: Option<char>,
 }
 
 #[derive(Default)]
@@ -164,9 +166,17 @@ pub fn palette<A: Clone>(ctx: &Context, st: &mut PaletteState, cmds: &[Command<A
             let text = format!("{}: {}", c.group, c.label);
             let base = if rs.lit { p.selection_fg } else { p.fg };
             let muted = if rs.lit { p.selection_fg } else { p.fg_muted };
-            let room = (r.width() / CW) as usize - width(&c.shortcut) - 4;
+            let room = (r.width() / CW) as usize - width(&c.shortcut) - 6;
             let shown = truncate(&text, room);
-            let mut x = r.min.x + CW;
+            if let Some(icon) = c.icon {
+                let ic = if rs.lit { p.selection_fg } else { p.fg_muted };
+                t.text(
+                    Pos2::new(r.min.x + CW, r.min.y),
+                    &icon.to_string(),
+                    Ink::new(ic),
+                );
+            }
+            let mut x = r.min.x + 3.0 * CW;
             let group_len = width(c.group) + 2;
             for (i, ch) in shown.chars().enumerate() {
                 let s = ch.to_string();

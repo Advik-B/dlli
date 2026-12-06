@@ -591,6 +591,7 @@ impl App {
                     shortcut,
                     action,
                     enabled: true,
+                    icon,
                     ..
                 } = it
                 {
@@ -608,6 +609,7 @@ impl App {
                         group,
                         shortcut: shortcut.clone(),
                         action: action.clone(),
+                        icon: *icon,
                     });
                 }
             }
