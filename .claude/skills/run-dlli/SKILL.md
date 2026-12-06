@@ -95,18 +95,20 @@ Copy-Item examples\windows\user32.lua target\debug\scripts\kernel32.dll.lua
 OUTPUT shows `screen …`, `in front Call · dlli` and `✓ returned …`.
 Script output isn't saved anywhere, so read it from the shot.
 
-### Flow: SDL2 (this machine only)
+### Flow: SDL2
 
-`D:\SDK\LOVE\SDL2.dll` (SDL 2.28.5, x64, no PDB) is the test DLL for
-guessed declarations. Copy the example header and script beside the exe
-first:
+`examples\sdl2\SDL2.dll` (SDL 2.28.5 from LÖVE 11.5, x64, no PDB) is the
+test DLL for guessed declarations. It's in Git LFS, so check that it's
+the real DLL (about 1.6 MB) and not a pointer, then copy the example
+header and script beside the exe:
 
 ```powershell
+if ((Get-Item examples\sdl2\SDL2.dll).Length -lt 4096) { git lfs pull }
 Get-Process dlli -ErrorAction SilentlyContinue | Stop-Process -Force
 New-Item -ItemType Directory -Force target\debug\decls, target\debug\scripts | Out-Null
 Copy-Item examples\sdl2\SDL2.dll.h target\debug\decls\
 Copy-Item examples\sdl2\hello.lua target\debug\scripts\SDL2.dll.lua
-Start-Process target\debug\dlli.exe D:\SDK\LOVE\SDL2.dll
+Start-Process target\debug\dlli.exe examples\sdl2\SDL2.dll
 & $d -Title "SDL2.dll" -Timeout 30000 -Wait 1500
 & $d -Title "SDL2.dll" -Keys "%8" -Wait 500
 & $d -Title "Call" -Timeout 15000 -Keys "^4" -Wait 1500
@@ -197,3 +199,4 @@ makes a test return early and pass.
 | Build fails because the exe is locked | `Get-Process dlli \| Stop-Process -Force` first |
 | `no window 'X'` right after `Start-Process` | Add `-Timeout 30000`. A debug build takes a few seconds to show |
 | Shot is of a console window | `-Title` was too loose (see the first gotcha) |
+| `examples\sdl2\SDL2.dll` is ~130 bytes and dlli can't open it | It's the Git LFS pointer: `git lfs pull` |

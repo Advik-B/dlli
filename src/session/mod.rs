@@ -447,32 +447,29 @@ return b, ffi.new("int64_t", 5), ffi.new("PT *")"#,
     }
 }
 
-/// The SDL hello world in `examples/sdl2` against LÖVE's SDL2.dll. It
+/// The SDL hello world in `examples/sdl2` against the SDL2.dll there. It
 /// opens a window for two seconds, so it only runs when asked:
 /// `cargo test sdl_hello -- --ignored`.
 #[cfg(all(test, windows, target_pointer_width = "64"))]
 mod sdl {
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::time::Duration;
 
     use super::{Event, Run, Script};
     use crate::ctype::cparse::{self, Mode};
     use crate::ctype::{TypeDb, cdef};
 
-    const SDL2: &str = r"D:\SDK\LOVE\SDL2.dll";
-
     #[test]
-    #[ignore = "opens a window; needs LÖVE's SDL2.dll"]
+    #[ignore = "opens a window"]
     fn sdl_hello() {
-        let module = PathBuf::from(SDL2);
-        if !module.is_file() {
-            eprintln!("skipped: {SDL2} isn't there");
-            return;
-        }
-        if cfg!(target_pointer_width = "32") {
-            eprintln!("skipped: {SDL2} is x64 and this test is x86");
-            return;
-        }
+        let module = Path::new(env!("CARGO_MANIFEST_DIR")).join(r"examples\sdl2\SDL2.dll");
+        // Without Git LFS the checkout has only the pointer to the DLL.
+        let size = std::fs::metadata(&module).map_or(0, |m| m.len());
+        assert!(
+            size > 4096,
+            "{} is an LFS pointer or missing: run `git lfs pull`",
+            module.display()
+        );
         let mut db = TypeDb::with_prelude(8);
         cparse::parse(
             &mut db,
