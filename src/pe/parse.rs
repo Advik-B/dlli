@@ -78,6 +78,13 @@ fn finish(doc: &mut PeDoc) {
     for d in &mut doc.data_dirs {
         d.section = doc.sections.iter().position(|s| s.contains_rva(d.rva));
     }
+    doc.imphash = super::insight::imphash(doc);
+    // Its entropy comes with the background scan.
+    doc.overlay = super::insight::overlay(doc).map(|(at, len)| Overlay {
+        at,
+        len,
+        entropy: None,
+    });
     if doc.checksum_stored != 0 && doc.checksum_stored != doc.checksum_computed {
         doc.warnings.push(format!(
             "stored checksum {:08X} differs from computed {:08X}",
@@ -107,6 +114,9 @@ pub fn scan_now(doc: &mut PeDoc) {
         ranges.iter().position(|&(s, e)| off >= s && off < e)
     });
     doc.block_entropy = scan::block_entropy(&bytes);
+    if let Some(o) = &mut doc.overlay {
+        o.entropy = Some(scan::entropy(&bytes[o.at..o.at + o.len]));
+    }
     doc.scanning = None;
 }
 
@@ -634,6 +644,36 @@ macro_rules! bitness {
                     strings: Vec::new(),
                     scanning: Some(0.0),
                     warnings,
+                    imphash: None,
+                    overlay: None,
+                    rich: file.rich_structure().ok().map(|r| Rich {
+                        tools: r
+                            .records()
+                            .map(|t| RichTool {
+                                product: t.product,
+                                build: t.build,
+                                count: t.count,
+                            })
+                            .collect(),
+                        checksum_ok: r.checksum() == r.xor_key(),
+                    }),
+                    tls: match file.tls() {
+                        Ok(t) => Some(Tls {
+                            callbacks: t
+                                .callbacks()
+                                .unwrap_or_default()
+                                .iter()
+                                .map(|&va| {
+                                    let rva = (va as u64).wrapping_sub(oh.ImageBase as u64) as u32;
+                                    TlsCallback {
+                                        rva,
+                                        offset: file.rva_to_file_offset(rva).ok(),
+                                    }
+                                })
+                                .collect(),
+                        }),
+                        Err(_) => None,
+                    },
                 };
                 for r in &mut doc.resources {
                     r.offset = file.rva_to_file_offset(r.rva).ok();
@@ -791,7 +831,7 @@ mod tests {
         let mut doc = parse(path, bytes.clone()).unwrap();
         let parsed = t.elapsed();
         let t = std::time::Instant::now();
-        let mut job = scan::Scan::start(bytes.clone(), raw_ranges(&doc), || {});
+        let mut job = scan::Scan::start(bytes.clone(), raw_ranges(&doc), None, || {});
         let (mut n, mut blocks) = (0, 0);
         while !job.poll(|b| {
             n += b.strings.len();

@@ -190,6 +190,51 @@ pub struct PeDoc {
     pub scanning: Option<f32>,
     /// Things that were off but did not stop parsing.
     pub warnings: Vec<String>,
+    /// pefile's import hash; None when nothing is imported.
+    pub imphash: Option<String>,
+    /// Data past the last section (and the signature).
+    pub overlay: Option<Overlay>,
+    pub rich: Option<Rich>,
+    /// None when there's no TLS directory.
+    pub tls: Option<Tls>,
+}
+
+/// Bytes appended past the image: an installer's payload, a game's data.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Overlay {
+    pub at: usize,
+    pub len: usize,
+    /// From the background scan, once it has passed the overlay.
+    pub entropy: Option<f32>,
+}
+
+/// The Rich header: what the linker was told built the objects it linked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rich {
+    pub tools: Vec<RichTool>,
+    /// Whether the stored checksum matches the DOS stub and the records:
+    /// when it doesn't, the header was edited after linking.
+    pub checksum_ok: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RichTool {
+    pub product: u16,
+    pub build: u16,
+    pub count: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Tls {
+    /// Callbacks the loader runs before the entry point.
+    pub callbacks: Vec<TlsCallback>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TlsCallback {
+    pub rva: u32,
+    /// Where its code is in the file, if it is in a section's bytes.
+    pub offset: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

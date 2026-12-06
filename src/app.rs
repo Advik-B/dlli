@@ -261,6 +261,9 @@ impl App {
         let done = job.poll(|b| {
             doc.strings.extend(b.strings);
             doc.block_entropy.extend(b.blocks);
+            if let (Some(e), Some(o)) = (b.overlay, &mut doc.overlay) {
+                o.entropy = Some(e);
+            }
         });
         doc.scanning = (!done).then(|| job.fraction());
         if done {
@@ -303,6 +306,7 @@ impl App {
                 self.scan = Some(crate::pe::scan::Scan::start(
                     doc.bytes.clone(),
                     crate::pe::parse::raw_ranges(&doc),
+                    doc.overlay.as_ref().map(|o| (o.at, o.len)),
                     move || wake.request_repaint(),
                 ));
                 self.doc = Some(*doc);

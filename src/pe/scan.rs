@@ -10,19 +10,28 @@ use super::model::{Encoding, FoundString};
 
 /// Shannon entropy of a byte slice, 0..=8 bits per byte.
 pub fn entropy(bytes: &[u8]) -> f32 {
-    if bytes.is_empty() {
-        return 0.0;
-    }
-    let mut counts = [0u32; 256];
+    let mut counts = [0u64; 256];
+    tally(&mut counts, bytes);
+    entropy_of(&counts)
+}
+
+fn tally(counts: &mut [u64; 256], bytes: &[u8]) {
     for &b in bytes {
         counts[b as usize] += 1;
     }
-    let n = bytes.len() as f32;
+}
+
+/// Entropy from byte counts, so a long run can be counted piece by piece.
+fn entropy_of(counts: &[u64; 256]) -> f32 {
+    let n = counts.iter().sum::<u64>() as f64;
+    if n == 0.0 {
+        return 0.0;
+    }
     counts
         .iter()
         .filter(|&&c| c > 0)
         .map(|&c| {
-            let p = c as f32 / n;
+            let p = (c as f64 / n) as f32;
             -p * p.log2()
         })
         .sum()
@@ -205,6 +214,8 @@ pub struct Batch {
     pub blocks: Vec<f32>,
     /// How far into the file the scan has got.
     pub done: usize,
+    /// The overlay's entropy, in the batch that finishes it.
+    pub overlay: Option<f32>,
 }
 
 /// Strings and block entropy for a whole file, on a thread of their own.
@@ -221,10 +232,12 @@ const STEP: usize = 1 << 20;
 
 impl Scan {
     /// `sections` are the sections' raw (start, end) offsets, in order;
-    /// `wake` is called when there's something to take.
+    /// `overlay` is where data past the image is (start, length), to work
+    /// out its entropy; `wake` is called when there's something to take.
     pub fn start(
         bytes: Arc<[u8]>,
         sections: Vec<(usize, usize)>,
+        overlay: Option<(usize, usize)>,
         wake: impl Fn() + Send + 'static,
     ) -> Self {
         let (tx, rx) = channel();
@@ -235,15 +248,24 @@ impl Scan {
             let section_of = |off: usize| sections.iter().position(|&(s, e)| off >= s && off < e);
             let mut st = Strings::new(&bytes, 5);
             let mut at = 0;
+            let mut over = [0u64; 256];
             loop {
                 if stop.load(Ordering::Relaxed) {
                     return;
                 }
                 let to = (at + STEP).min(bytes.len());
+                let overlay = overlay.and_then(|(o, len)| {
+                    let (a, b) = (at.max(o), to.min(o + len));
+                    if a < b {
+                        tally(&mut over, &bytes[a..b]);
+                    }
+                    (at < o + len && to >= o + len).then(|| entropy_of(&over))
+                });
                 let batch = Batch {
                     strings: st.advance(to, &section_of),
                     blocks: block_entropy(&bytes[at..to]),
                     done: to,
+                    overlay,
                 };
                 at = to;
                 if tx.send(batch).is_err() {
@@ -434,7 +456,7 @@ mod tests {
     #[test]
     fn a_scan_reports_the_whole_file() {
         let bytes: Arc<[u8]> = sample().into();
-        let mut scan = Scan::start(bytes.clone(), vec![(0, 100)], || {});
+        let mut scan = Scan::start(bytes.clone(), vec![(0, 100)], None, || {});
         let (mut strings, mut blocks) = (Vec::new(), Vec::new());
         while !scan.poll(|b| {
             strings.extend(b.strings);
@@ -446,5 +468,29 @@ mod tests {
         assert_eq!(blocks.len(), bytes.len().div_ceil(BLOCK));
         assert_eq!(strings[0].section, Some(0));
         assert!((scan.fraction() - 1.0).abs() < f32::EPSILON);
+    }
+
+    /// The overlay is counted a step at a time; the sum must come out as
+    /// the entropy of the whole run.
+    #[test]
+    fn overlay_entropy_across_steps() {
+        let mut x: u32 = 99;
+        let bytes: Arc<[u8]> = (0..STEP * 3 + 777)
+            .map(|i| {
+                x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                // Skewed, so the answer isn't just 8.
+                ((x >> 16) as u8) & if i % 3 == 0 { 0x0F } else { 0xFF }
+            })
+            .collect::<Vec<_>>()
+            .into();
+        let (at, len) = (STEP / 2 + 5, STEP * 2 + 100);
+        let mut scan = Scan::start(bytes.clone(), vec![], Some((at, len)), || {});
+        let mut got = Vec::new();
+        while !scan.poll(|b| got.extend(b.overlay)) {
+            std::thread::yield_now();
+        }
+        assert_eq!(got.len(), 1);
+        let want = entropy(&bytes[at..at + len]);
+        assert!((got[0] - want).abs() < 1e-4, "{} vs {want}", got[0]);
     }
 }

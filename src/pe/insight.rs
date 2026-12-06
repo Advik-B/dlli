@@ -1,11 +1,10 @@
 //! What Overview says beyond the headers: the imphash, the Rich header's
-//! tools, TLS callbacks and data past the last section (overlay).
+//! tools and data past the last section (overlay).
 
 use md5::{Digest, Md5};
 
 use super::imphash_ords;
-use super::model::PeDoc;
-use super::scan;
+use super::model::{PeDoc, RichTool};
 
 /// The imphash, as pefile (and YARA, and VirusTotal) work it out: each
 /// import (not delay-loaded ones) as `module.function`, lowercase, the
@@ -43,38 +42,29 @@ pub fn imphash(doc: &PeDoc) -> Option<String> {
     Some(digest.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Data past the end of the last section's bytes, and past the signature
-/// when that comes after them: where it starts and how long it is.
+/// Data past the end of the last section's bytes, leaving out a signature
+/// that ends the file (a signed installer's payload sits before it): where
+/// it starts and how long it is.
 pub fn overlay(doc: &PeDoc) -> Option<(usize, usize)> {
-    let mut end = doc
+    let start = doc
         .sections
         .iter()
         .map(|s| s.raw_offset as usize + s.raw_size as usize)
         .max()?;
-    // The certificate table's "RVA" is a file offset.
+    let mut stop = doc.bytes.len();
+    // The certificate table's "RVA" is a file offset. Its size is padded
+    // to 8 bytes, which the file may not be.
     if let Some(d) = doc.data_dirs.iter().find(|d| d.index == 4 && d.size != 0) {
         let (at, len) = (d.rva as usize, d.size as usize);
-        if at >= end {
-            end = end.max(at + len);
+        if at >= start && at + len + 8 > stop {
+            stop = at;
         }
     }
-    let len = doc.bytes.len().checked_sub(end)?;
-    (len > 0).then_some((end, len))
+    let len = stop.checked_sub(start)?;
+    (len > 0).then_some((start, len))
 }
 
-pub fn overlay_entropy(doc: &PeDoc, at: usize, len: usize) -> f32 {
-    scan::entropy(&doc.bytes[at..at + len])
-}
-
-/// One tool in the Rich header: what built some of the objects linked in.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Tool {
-    pub product: u16,
-    pub build: u16,
-    pub count: u32,
-}
-
-impl Tool {
+impl RichTool {
     /// What the product id stands for, where it's known: Visual Studio
     /// 2015 and later (VC++ 14.x) number their tools from 0xFF.
     pub fn name(&self) -> Option<&'static str> {
@@ -159,5 +149,34 @@ mod tests {
     fn no_overlay_in_a_system_dll() {
         let doc = load(r"C:\Windows\System32\kernel32.dll");
         assert_eq!(overlay(&doc), None);
+    }
+
+    /// Bytes past the sections are the overlay; a signature that ends the
+    /// file is not, and payload before it still is.
+    #[test]
+    fn overlay_stops_at_a_trailing_signature() {
+        let path = r"C:\Windows\System32\kernel32.dll";
+        let mut bytes = std::fs::read(path).unwrap();
+        bytes.extend([0xAB; 1000]);
+        let total = bytes.len();
+        let mut doc = crate::pe::parse::parse(std::path::Path::new(path), bytes.into()).unwrap();
+        let end = doc
+            .sections
+            .iter()
+            .map(|s| (s.raw_offset + s.raw_size) as usize)
+            .max()
+            .unwrap();
+        fn cert(doc: &mut PeDoc, at: usize, size: usize) {
+            let d = doc.data_dirs.iter_mut().find(|d| d.index == 4).unwrap();
+            (d.rva, d.size) = (at as u32, size as u32);
+        }
+        cert(&mut doc, 0, 0);
+        assert_eq!(overlay(&doc), Some((end, total - end)));
+        // The last 200 bytes are the signature.
+        cert(&mut doc, total - 200, 200);
+        assert_eq!(overlay(&doc), Some((end, total - end - 200)));
+        // Data added after signing: all of it counts.
+        cert(&mut doc, end + 100, 200);
+        assert_eq!(overlay(&doc), Some((end, total - end)));
     }
 }

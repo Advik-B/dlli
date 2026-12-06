@@ -1,16 +1,32 @@
-//! Overview: the file's name as the one headline, facts, security flags,
-//! version strings and an entropy heatmap of the whole file.
+//! Overview: the file's name as the one headline, facts, what identifies
+//! the build (imphash, Rich header, TLS callbacks), security flags, version
+//! strings and an entropy heatmap of the whole file.
 
-use egui::{Pos2, Rect, Sense, Ui};
+use egui::{CursorIcon, Id, Pos2, Rect, Response, Sense, Ui, Vec2};
 
-use super::{Cx, PanelId, size, thousands};
+use super::{Cx, Nav, PanelId, size, thousands};
 use crate::pe::PeDoc;
 use crate::tui::dock::BodyOut;
 use crate::tui::grid::{CH, CW, Ink, Term, fit_rows, truncate, width};
 use crate::tui::motion::{self, Ease};
 use crate::tui::theme::pal;
 use crate::tui::tokens;
-use crate::tui::widgets::{Tone, badge, heat};
+use crate::tui::widgets::{Tone, badge, heat, tooltip};
+
+/// Something on the page that does something when clicked: `cols` cells
+/// of text at `pos`. The caller draws it, underlined while hovered.
+fn link(ui: &Ui, pos: Pos2, cols: usize, id: Id, tip: &str) -> Response {
+    let r = Rect::from_min_size(pos, Vec2::new(cols as f32 * CW, CH));
+    let resp = ui.interact(r, id, Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    tooltip(ui.ctx(), &resp, tip);
+    resp
+}
+
+/// How long "copied" shows after a click copies something.
+const COPIED_FOR: f64 = 1.5;
 
 /// Draws top to bottom, a row at a time, fading each block in as it prints.
 struct Page<'a> {
@@ -172,6 +188,21 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
         ),
         ("Sections", doc.sections.len().to_string(), p.fg),
         ("Resources", doc.resources.len().to_string(), p.fg),
+    ]);
+    // Past the image: a link to it in Hex.
+    let overlay_at = facts.len();
+    facts.push(match &doc.overlay {
+        None => ("Overlay", "none".into(), p.fg_muted),
+        Some(o) => (
+            "Overlay",
+            match o.entropy {
+                Some(e) => format!("{} · {e:.2} bits/byte", size(o.len)),
+                None => format!("{} · entropy…", size(o.len)),
+            },
+            p.info,
+        ),
+    });
+    facts.extend([
         (
             "Strings",
             match doc.scanning {
@@ -202,18 +233,46 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
         facts.len()
     };
     let t = pg.block();
-    for (i, (k, val, c)) in facts.iter().enumerate() {
+    let at = |i: usize| {
         let (col, row) = (i / per_col, i % per_col);
-        let fx = pg.x + (col * col_w) as f32 * CW;
-        let fy = pg.y + row as f32 * CH;
-        t.text(Pos2::new(fx, fy), k, Ink::new(p.fg_muted));
+        Pos2::new(pg.x + (col * col_w) as f32 * CW, pg.y + row as f32 * CH)
+    };
+    let overlay_hovered = doc.overlay.as_ref().is_some_and(|o| {
+        let val = &facts[overlay_at].1;
+        let cols = width(val).min(col_w.saturating_sub(19));
+        let tip = format!(
+            "{} bytes from file offset {:X}. Click to show them in Hex.",
+            thousands(o.len),
+            o.at
+        );
+        let resp = link(
+            ui,
+            at(overlay_at) + Vec2::new(17.0 * CW, 0.0),
+            cols,
+            id.with("overlay"),
+            &tip,
+        );
+        if resp.clicked() {
+            cx.nav.push(Nav::Hex(o.at));
+        }
+        resp.hovered()
+    });
+    for (i, (k, val, c)) in facts.iter().enumerate() {
+        let pos = at(i);
+        t.text(pos, k, Ink::new(p.fg_muted));
+        let mut ink = Ink::new(*c);
+        if i == overlay_at && overlay_hovered {
+            ink = ink.underline();
+        }
         t.text(
-            Pos2::new(fx + 17.0 * CW, fy),
+            pos + Vec2::new(17.0 * CW, 0.0),
             &truncate(val, col_w.saturating_sub(19)),
-            Ink::new(*c),
+            ink,
         );
     }
     pg.y += (per_col + 1) as f32 * CH;
+
+    identity(ui, &mut pg, doc, cx, id);
 
     // Security flags: the word carries the state, colour repeats it.
     let t = pg.block();
@@ -348,4 +407,184 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
     BodyOut {
         thumb: Some((shown_top / content_rows.max(1) as f32, len)),
     }
+}
+
+/// What identifies the build: its imphash, the Rich header and TLS
+/// callbacks, then the Rich header's tools as a table.
+fn identity(ui: &Ui, pg: &mut Page, doc: &PeDoc, cx: &mut Cx, id: Id) {
+    let ctx = pg.ctx;
+    let p = pal(ctx);
+    let t = pg.block();
+    t.text(Pos2::new(pg.x, pg.y), "Identity", Ink::new(p.fg).bold());
+    pg.y += CH;
+    let vx = pg.x + 17.0 * CW;
+    let room = pg.cols().saturating_sub(17);
+    let label = |y: f32, k: &str| t.text(Pos2::new(pg.x, y), k, Ink::new(p.fg_muted));
+
+    // imphash: click copies it.
+    label(pg.y, "imphash");
+    match &doc.imphash {
+        None => {
+            t.text(
+                Pos2::new(vx, pg.y),
+                "none: imports nothing",
+                Ink::new(p.fg_muted),
+            );
+        }
+        Some(h) => {
+            let resp = link(
+                ui,
+                Pos2::new(vx, pg.y),
+                width(h),
+                id.with("imphash"),
+                "The import hash, as pefile, YARA and VirusTotal work it out. Click to copy it.",
+            );
+            let key = id.with("imphash-copied");
+            let now = ctx.input(|i| i.time);
+            if resp.clicked() {
+                ctx.copy_text(h.clone());
+                ctx.data_mut(|d| d.insert_temp(key, now));
+            }
+            let mut ink = Ink::new(p.fg);
+            if resp.hovered() {
+                ink = ink.underline();
+            }
+            let x = t.text(Pos2::new(vx, pg.y), h, ink);
+            if let Some(when) = ctx.data(|d| d.get_temp::<f64>(key))
+                && now - when < COPIED_FOR
+            {
+                t.text(
+                    Pos2::new(x + 2.0 * CW, pg.y),
+                    "✓ copied",
+                    Ink::new(p.success),
+                );
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(
+                    COPIED_FOR - (now - when),
+                ));
+            }
+        }
+    }
+    pg.y += CH;
+
+    label(pg.y, "Rich header");
+    let (text, color) = match &doc.rich {
+        None => ("none".to_owned(), p.fg_muted),
+        Some(r) => {
+            let objects: u64 = r.tools.iter().map(|t| t.count as u64).sum();
+            let what = format!(
+                "{} tools, {} objects",
+                r.tools.len(),
+                thousands(objects as usize)
+            );
+            if r.checksum_ok {
+                (format!("✓ checksum matches · {what}"), p.success)
+            } else {
+                (
+                    format!("* checksum differs: edited after linking · {what}"),
+                    p.error,
+                )
+            }
+        }
+    };
+    t.text(Pos2::new(vx, pg.y), &truncate(&text, room), Ink::new(color));
+    pg.y += CH;
+
+    // TLS callbacks run before the entry point: each one links to its code.
+    label(pg.y, "TLS callbacks");
+    match &doc.tls {
+        None => {
+            t.text(Pos2::new(vx, pg.y), "none", Ink::new(p.fg_muted));
+            pg.y += CH;
+        }
+        Some(tls) if tls.callbacks.is_empty() => {
+            t.text(
+                Pos2::new(vx, pg.y),
+                "a TLS directory, no callbacks",
+                Ink::new(p.fg_muted),
+            );
+            pg.y += CH;
+        }
+        Some(tls) => {
+            const SHOWN: usize = 8;
+            for (i, cb) in tls.callbacks.iter().take(SHOWN).enumerate() {
+                let rva = format!("RVA {:08X}", cb.rva);
+                let x = match cb.offset {
+                    Some(off) => {
+                        let tip = format!(
+                            "Runs before the entry point. At file offset {off:X}: click to show it in Hex."
+                        );
+                        let resp = link(
+                            ui,
+                            Pos2::new(vx, pg.y),
+                            width(&rva),
+                            id.with(("tls", i)),
+                            &tip,
+                        );
+                        if resp.clicked() {
+                            cx.nav.push(Nav::Hex(off));
+                        }
+                        let mut ink = Ink::new(p.info);
+                        if resp.hovered() {
+                            ink = ink.underline();
+                        }
+                        t.text(Pos2::new(vx, pg.y), &rva, ink)
+                    }
+                    // Outside the file's bytes: an odd thing to find, so say so.
+                    None => t.text(Pos2::new(vx, pg.y), &rva, Ink::new(p.warning)),
+                };
+                let place = match doc.section_of_rva(cb.rva) {
+                    Some(s) => format!("in {}", doc.sections[s].name),
+                    None => "outside every section".into(),
+                };
+                t.text(Pos2::new(x + 2.0 * CW, pg.y), &place, Ink::new(p.fg_muted));
+                pg.y += CH;
+            }
+            if tls.callbacks.len() > SHOWN {
+                t.text(
+                    Pos2::new(vx, pg.y),
+                    &format!("and {} more", tls.callbacks.len() - SHOWN),
+                    Ink::new(p.fg_muted),
+                );
+                pg.y += CH;
+            }
+        }
+    }
+    pg.y += CH;
+
+    // The Rich header's tools: what built how many of the objects linked in.
+    let Some(rich) = doc.rich.as_ref().filter(|r| !r.tools.is_empty()) else {
+        return;
+    };
+    let t = pg.block();
+    t.text(Pos2::new(pg.x, pg.y), "Rich header", Ink::new(p.fg).bold());
+    t.text(
+        Pos2::new(pg.x + 13.0 * CW, pg.y),
+        "the tools that built the objects linked in",
+        Ink::new(p.fg_muted).fine(),
+    );
+    pg.y += CH;
+    let (build_r, count_r) = (pg.x + 34.0 * CW, pg.x + 44.0 * CW);
+    t.text(Pos2::new(pg.x, pg.y), "Tool", Ink::new(p.fg_muted));
+    t.text_right(Pos2::new(build_r, pg.y), "Build", Ink::new(p.fg_muted));
+    t.text_right(Pos2::new(count_r, pg.y), "Objects", Ink::new(p.fg_muted));
+    pg.y += CH;
+    for tool in &rich.tools {
+        let (name, c) = match tool.name() {
+            Some(n) => (n.to_owned(), p.fg),
+            None => (format!("product {:04X}", tool.product), p.fg_muted),
+        };
+        t.text(Pos2::new(pg.x, pg.y), &truncate(&name, 24), Ink::new(c));
+        t.text_right(
+            Pos2::new(build_r, pg.y),
+            &tool.build.to_string(),
+            Ink::new(p.fg),
+        );
+        t.text_right(
+            Pos2::new(count_r, pg.y),
+            &thousands(tool.count as usize),
+            Ink::new(p.fg),
+        );
+        pg.y += CH;
+    }
+    pg.y += CH;
 }
