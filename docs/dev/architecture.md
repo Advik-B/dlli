@@ -83,7 +83,14 @@ dlli deliberately differs from `TUI/README.md` in these ways:
 - **The title bar is custom but native.** `win.rs` answers `WM_NCHITTEST`,
   so Snap Layouts, edge snap, resizing and the DWM shadow keep working.
 - **Tooltips follow the pointer.** They are a floating box near the
-  pointer, not a strip under the target.
+  pointer, not a strip under the target. A click puts one away until the
+  pointer leaves its target, as in VS Code.
+- **The editor's hover cards work like VS Code's.** They come after a
+  300 ms rest and stay while the pointer is on the word, on the card or
+  on its way there. Once the pointer is off both they go 300 ms later.
+  A press elsewhere or a key shuts them at once. A click or a selection
+  on a card keeps it until Esc or a click off it. Its text can be
+  selected and copied (`editor/card.rs`).
 
 ## Settings and files
 

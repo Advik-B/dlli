@@ -1,15 +1,19 @@
 //! Cards: the boxes hover, completion docs and signature help show in. They
 //! hold Markdown (what language servers send), parsed by `pulldown-cmark`
-//! and wrapped by `textwrap` to the grid; fenced code is coloured.
+//! and wrapped by `textwrap` to the grid; fenced code is coloured. The hover
+//! card takes the pointer ([`show`]): its text can be selected and copied,
+//! as in VS Code.
 
 use egui::{
-    Color32, Context, CornerRadius, Id, LayerId, Order, Pos2, Rect, Stroke, StrokeKind, Vec2,
+    Color32, Context, CornerRadius, CursorIcon, Id, LayerId, Order, Pos2, Rect, Sense, Stroke,
+    StrokeKind, Ui, UiBuilder, Vec2,
 };
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
 use textwrap::core::Fragment;
 
 use super::highlight::{self, Lang};
 use crate::tui::grid::{CH, CW, Ink, RADIUS_ROUND, STROKE_LIGHT, Term, truncate, width};
+use crate::tui::select::Select;
 use crate::tui::theme::pal;
 use crate::tui::tokens::Palette;
 
@@ -273,40 +277,43 @@ pub fn size(lines: &[Line]) -> Vec2 {
     Vec2::new((cols + 2) as f32 * CW, lines.len() as f32 * CH + 8.0)
 }
 
-/// Cards that scroll were painted here last frame, by the id of their
-/// scroll state.
-fn wheel_rects_id() -> Id {
-    Id::unique("editor-card-wheel-rects")
+/// Cards painted last frame: (the id of their scroll state, where, whether
+/// they scroll).
+fn card_rects_id() -> Id {
+    Id::unique("editor-card-rects")
 }
 
-/// Before anything else scrolls this frame: the wheel over a card that
-/// scrolls goes to that card, not to the text under it.
+/// Before anything else scrolls this frame: the wheel over a card is the
+/// card's (it scrolls one that's too tall), not the text's under it.
 pub fn grab_wheel(ctx: &Context) {
-    let rects: Vec<(Id, Rect)> =
-        ctx.data_mut(|d| d.remove_temp(wheel_rects_id()).unwrap_or_default());
+    let rects: Vec<(Id, Rect, bool)> =
+        ctx.data_mut(|d| d.remove_temp(card_rects_id()).unwrap_or_default());
     let Some(ptr) = ctx.pointer_hover_pos() else {
         return;
     };
-    if let Some((sid, _)) = rects.iter().find(|(_, r)| r.contains(ptr)) {
+    if let Some((sid, _, scrolls)) = rects.iter().find(|(_, r, _)| r.contains(ptr)) {
         let dy = ctx.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta.y));
-        if dy != 0.0 {
+        if *scrolls && dy != 0.0 {
             ctx.data_mut(|d| *d.get_temp_mut_or_default::<f32>(sid.with("wheel")) += dy);
         }
     }
 }
 
-/// Whether `pos` is over a card that scrolls, as painted last frame.
-pub fn over_card(ctx: &Context, pos: Pos2) -> bool {
-    ctx.data(|d| d.get_temp::<Vec<(Id, Rect)>>(wheel_rects_id()))
-        .is_some_and(|rs| rs.iter().any(|(_, r)| r.contains(pos)))
+/// A card as drawn: where, and what of its lines show where.
+struct Drawn {
+    rect: Rect,
+    layer: LayerId,
+    /// The first line shown, and how many.
+    first: usize,
+    rows: usize,
+    /// Where the lines are (not the scroll bar).
+    text_clip: Rect,
 }
 
-/// Draws a card of `lines` with its top-left at `at`, kept on `screen`:
-/// when it doesn't fit below `at`, it goes above `flip_y`. A card taller
-/// than 60 % of the screen shows what fits and scrolls under the wheel.
-/// Returns where it went.
-pub fn paint(ctx: &Context, id: &str, at: Pos2, flip_y: f32, lines: &[Line], screen: Rect) -> Rect {
-    const PAD: f32 = 4.0;
+const PAD: f32 = 4.0;
+
+/// Draws the card.
+fn draw(ctx: &Context, id: &str, at: Pos2, flip_y: f32, lines: &[Line], screen: Rect) -> Drawn {
     let p = pal(ctx);
     let cols = lines
         .iter()
@@ -339,12 +346,12 @@ pub fn paint(ctx: &Context, id: &str, at: Pos2, flip_y: f32, lines: &[Line], scr
     if scrolls {
         let wheel: f32 = ctx.data_mut(|d| d.remove_temp(sid.with("wheel")).unwrap_or(0.0));
         top = (top - wheel / CH).clamp(0.0, (lines.len() - rows) as f32);
-        ctx.data_mut(|d| {
-            d.get_temp_mut_or_default::<Vec<(Id, Rect)>>(wheel_rects_id())
-                .push((sid, rect))
-        });
     }
-    ctx.data_mut(|d| d.insert_temp(sid, (lines.len(), top)));
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<Vec<(Id, Rect, bool)>>(card_rects_id())
+            .push((sid, rect, scrolls));
+        d.insert_temp(sid, (lines.len(), top));
+    });
     let first = top.round() as usize;
 
     let layer = LayerId::new(Order::Tooltip, Id::unique(("editor-card", id)));
@@ -364,7 +371,10 @@ pub fn paint(ctx: &Context, id: &str, at: Pos2, flip_y: f32, lines: &[Line], scr
     );
     let text_clip = Rect::from_min_max(
         rect.min,
-        Pos2::new(rect.max.x - (1 + extra) as f32 * CW + CW * 0.5, rect.max.y),
+        Pos2::new(
+            rect.max.x - (1 + extra) as f32 * CW + CW * 0.5,
+            rect.min.y + PAD + rows as f32 * CH,
+        ),
     );
     let body = Term::new(term.painter.with_clip_rect(text_clip));
     for (k, line) in lines.iter().skip(first).take(rows).enumerate() {
@@ -378,7 +388,7 @@ pub fn paint(ctx: &Context, id: &str, at: Pos2, flip_y: f32, lines: &[Line], scr
         // A thumb in the last column: how much shows, and where.
         let track = Rect::from_min_max(
             Pos2::new(rect.max.x - CW, rect.min.y + PAD),
-            Pos2::new(rect.max.x - CW + 3.0, rect.max.y - PAD),
+            Pos2::new(rect.max.x - CW + 3.0, text_clip.max.y),
         );
         let h = track.height() * rows as f32 / lines.len() as f32;
         let y = track.min.y + (track.height() - h) * first as f32 / (lines.len() - rows) as f32;
@@ -389,7 +399,147 @@ pub fn paint(ctx: &Context, id: &str, at: Pos2, flip_y: f32, lines: &[Line], scr
             p.fg_faint,
         );
     }
-    rect
+    Drawn {
+        rect,
+        layer,
+        first,
+        rows,
+        text_clip,
+    }
+}
+
+/// Draws a card of `lines` with its top-left at `at`, kept on `screen`:
+/// when it doesn't fit below `at`, it goes above `flip_y`. A card taller
+/// than 60 % of the screen shows what fits and scrolls under the wheel.
+/// Returns where it went.
+pub fn paint(ctx: &Context, id: &str, at: Pos2, flip_y: f32, lines: &[Line], screen: Rect) -> Rect {
+    draw(ctx, id, at, flip_y, lines, screen).rect
+}
+
+/// What a card that takes the pointer did this frame.
+pub struct Shown {
+    pub rect: Rect,
+    /// A button went down on it: it has the focus now, as a clicked VS
+    /// Code hover does.
+    pub pressed: bool,
+    /// The text selected on it, if any.
+    pub selection: Option<String>,
+}
+
+/// A card as [`paint`] draws it, that takes the pointer, as VS Code's
+/// hovers do: nothing under it is clicked through it, its text can be
+/// selected by dragging and copied (ctrl+c, or the right-click menu), and
+/// while the pointer is on it a Copy button in its top-right corner copies
+/// all of it.
+pub fn show(ctx: &Context, id: &str, at: Pos2, flip_y: f32, lines: &[Line], screen: Rect) -> Shown {
+    let p = pal(ctx);
+    let d = draw(ctx, id, at, flip_y, lines, screen);
+    let ui = Ui::new(
+        ctx.clone(),
+        Id::unique(("editor-card-ui", id)),
+        UiBuilder::new().layer_id(d.layer).max_rect(d.rect),
+    );
+    // A widget over all of it, so what's under the card doesn't get the
+    // pointer.
+    ui.interact(
+        d.rect,
+        Id::unique(("editor-card-hit", id)),
+        Sense::click_and_drag(),
+    );
+    let (ptr, pressed, press, clicked, now) = ctx.input(|i| {
+        (
+            i.pointer.hover_pos(),
+            i.pointer.any_pressed(),
+            i.pointer.press_origin(),
+            i.pointer.primary_clicked(),
+            i.time,
+        )
+    });
+    let on = ptr.is_some_and(|q| d.rect.contains(q));
+
+    // The Copy button, over the top-right corner while the pointer is on
+    // the card (VS Code's hover copy button). "✓ Copied" for a moment after.
+    let copied_id = Id::unique(("editor-card-copied", id));
+    let copied: Option<f64> = ctx.data(|dd| dd.get_temp(copied_id));
+    let just = copied.is_some_and(|t| now - t < 1.5);
+    let mut on_copy = false;
+    if on || just {
+        let label = if just { "✓ Copied" } else { "Copy" };
+        let w = (width(label) + 2) as f32 * CW;
+        let r = Rect::from_min_size(
+            Pos2::new(d.text_clip.max.x - w, d.rect.min.y + PAD),
+            Vec2::new(w, CH),
+        );
+        on_copy = ptr.is_some_and(|q| r.contains(q));
+        let term = Term::new(ctx.layer_painter(d.layer));
+        term.painter.rect_filled(
+            r,
+            CornerRadius::same(RADIUS_ROUND as u8),
+            if on_copy { p.bg_control } else { p.bg_raised },
+        );
+        let ink = if just {
+            Ink::new(p.success)
+        } else if on_copy {
+            ctx.set_cursor_icon(CursorIcon::PointingHand);
+            Ink::new(p.accent)
+        } else {
+            Ink::new(p.fg_muted)
+        };
+        term.text(r.min + Vec2::new(CW, 0.0), label, ink);
+        if clicked && on_copy {
+            ctx.copy_text(text(lines));
+            ctx.data_mut(|dd| dd.insert_temp(copied_id, now));
+        }
+        if just {
+            ctx.request_repaint_after_secs(0.25);
+        }
+    }
+
+    // Selecting and copying the text.
+    let sel_id = Id::unique(("editor-card-select", id));
+    let mut sel = Select::begin(
+        &ctx.layer_painter(d.layer).with_clip_rect(d.text_clip),
+        sel_id,
+        d.text_clip,
+    );
+    for k in 0..d.rows {
+        let y = d.rect.min.y + PAD + k as f32 * CH;
+        let row = Rect::from_min_size(
+            Pos2::new(d.rect.min.x, y),
+            Vec2::new(d.text_clip.width(), CH),
+        );
+        sel.row(d.first + k, row, d.rect.min.x + CW);
+    }
+    let line = |i: usize| -> String { lines[i].iter().map(|(s, _)| s.as_str()).collect() };
+    if !on_copy {
+        sel.finish::<()>(&ui, lines.len(), line, |_| Vec::new());
+    }
+    let selection = Select::selected_text(ctx, sel_id, lines.len(), line);
+    Shown {
+        rect: d.rect,
+        pressed: pressed && press.is_some_and(|q| d.rect.contains(q)),
+        selection,
+    }
+}
+
+/// Forgets what was selected on card `id`: it shows something new.
+pub fn forget(ctx: &Context, id: &str) {
+    Select::forget(ctx, Id::unique(("editor-card-select", id)));
+}
+
+/// Everything on the card as text, a line each.
+pub fn text(lines: &[Line]) -> String {
+    lines
+        .iter()
+        .map(|l| {
+            l.iter()
+                .map(|(s, _)| s.as_str())
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[cfg(test)]

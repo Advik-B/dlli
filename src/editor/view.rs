@@ -63,9 +63,69 @@ struct Popup {
 struct HoverCard {
     req: u64,
     word: Range<usize>,
+    /// Where in the text it was asked about.
+    at: usize,
     markdown: Option<String>,
-    /// F1 asked for it: it follows the cursor, not the pointer.
+    /// F1 asked for it: it stays while the cursor is on its word.
     pinned: bool,
+    /// Clicked on, or some of it selected: it has the focus, as a clicked
+    /// VS Code hover does, and stays until Esc or a click elsewhere.
+    stuck: bool,
+    /// Where it was drawn last frame.
+    rect: Option<Rect>,
+    /// Where the pointer was when it was asked for: the tip of its safe
+    /// triangle.
+    origin: Option<Pos2>,
+    /// When the pointer left the word and the card.
+    left: Option<f64>,
+    /// What's selected on it.
+    selection: Option<String>,
+}
+
+impl HoverCard {
+    fn new(req: u64, word: Range<usize>, pinned: bool, origin: Option<Pos2>) -> Self {
+        Self {
+            req,
+            at: word.start,
+            word,
+            markdown: None,
+            pinned,
+            stuck: false,
+            rect: None,
+            origin,
+            left: None,
+            selection: None,
+        }
+    }
+}
+
+/// How long a hover card waits, once the pointer has left its word and
+/// it, before it goes (VS Code's `editor.hover.hidingDelay`).
+const HOVER_HIDE: f64 = 0.3;
+/// How long the pointer rests on a word before its card is asked for
+/// (VS Code's `editor.hover.delay`).
+const HOVER_SHOW: f32 = 0.3;
+
+/// Whether `q` is in the triangle `a b c` (either winding).
+fn in_triangle(q: Pos2, a: Pos2, b: Pos2, c: Pos2) -> bool {
+    let side = |p1: Pos2, p2: Pos2| (p2.x - p1.x) * (q.y - p1.y) - (p2.y - p1.y) * (q.x - p1.x);
+    let (d1, d2, d3) = (side(a, b), side(b, c), side(c, a));
+    let neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
+    let pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
+    !(neg && pos)
+}
+
+/// VS Code's `SafeTriangle` (its debug hover's): whether `q` is between
+/// `origin`, where the pointer was when the card was asked for, and the
+/// card, so the pointer is on its way there.
+fn in_safe_triangle(q: Pos2, origin: Pos2, card: Rect) -> bool {
+    let c = [
+        card.left_top(),
+        card.right_top(),
+        card.right_bottom(),
+        card.left_bottom(),
+    ];
+    (0..4).any(|i| in_triangle(q, origin, c[i], c[(i + 1) % 4]))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -187,6 +247,8 @@ pub struct Editor {
     unsent: Option<f64>,
     popup: Option<Popup>,
     hover: Option<HoverCard>,
+    /// When a hover card was last shut by Esc or a click.
+    hover_shut: f64,
     sig: Option<(u64, Option<Signature>)>,
     /// Where the cursor was when signature help was last asked for.
     sig_at: usize,
@@ -283,6 +345,7 @@ impl Editor {
             unsent: None,
             popup: None,
             hover: None,
+            hover_shut: 0.0,
             sig: None,
             sig_at: 0,
             def: None,
@@ -1492,7 +1555,10 @@ impl Editor {
                 }
                 Act::Comment => self.buf.comment(self.lang.line_comment()),
                 Act::Copy => {
-                    if let Some(t) = self.buf.copy_text() {
+                    // What's selected on the hover card, if anything is.
+                    if let Some(t) = self.hover.as_ref().and_then(|h| h.selection.clone()) {
+                        ctx.copy_text(t);
+                    } else if let Some(t) = self.buf.copy_text() {
                         ctx.copy_text(t);
                     }
                 }
@@ -1517,12 +1583,7 @@ impl Editor {
                     } else {
                         self.service.hover(pos)
                     };
-                    self.hover = Some(HoverCard {
-                        req,
-                        word,
-                        markdown: None,
-                        pinned: true,
-                    });
+                    self.hover = Some(HoverCard::new(req, word, true, None));
                 }
                 Act::Definition => {
                     self.sync();
@@ -2355,7 +2416,13 @@ impl Editor {
     }
 
     /// The card for what the pointer rests on (or F1 asked about): problems
-    /// there, then what the service says of the word.
+    /// there, then what the service says of the word. It behaves as VS
+    /// Code's editor hover does: it comes after the pointer has rested
+    /// 300 ms; it stays while the pointer is on the word or the card, or on
+    /// its way to the card; once the pointer is off both it goes 300 ms
+    /// later (or another word's card comes); a press or a key elsewhere
+    /// shuts it at once. Clicked on, or with some of it selected, it has
+    /// the focus and stays until Esc or a click off it.
     #[allow(clippy::too_many_arguments)]
     fn hover_card(
         &mut self,
@@ -2372,80 +2439,146 @@ impl Editor {
             self.hover = None;
             return;
         }
-        let pointer = ctx.pointer_hover_pos();
-        // The pointer on a card that scrolls keeps it, to scroll it.
-        let on_card = pointer.is_some_and(|p| card::over_card(ctx, p));
-        let held = self
-            .hover
-            .as_ref()
-            .filter(|h| h.pinned || on_card)
-            .map(|h| (h.word.clone(), h.pinned));
-        let (idx, near) = if let Some((word, pinned)) = held {
-            // F1's card goes when the cursor leaves its word.
-            let cursor = self.buf.primary().head;
-            if pinned && !on_card && !(word.start..=word.end).contains(&cursor) {
+        let (now, pointer, pressed, down, esc, typed, still) = ctx.input(|i| {
+            let typed = i.events.iter().any(|e| match e {
+                // F1 asks for a card; ctrl+c copies what's selected on it.
+                Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => {
+                    !matches!(key, Key::F1 | Key::Escape) && !(*key == Key::C && modifiers.command)
+                }
+                Event::Text(_) | Event::Paste(_) | Event::Cut => true,
+                _ => false,
+            });
+            (
+                i.time,
+                i.pointer.hover_pos(),
+                i.pointer.any_pressed(),
+                i.pointer.primary_down(),
+                i.key_pressed(Key::Escape),
+                typed,
+                i.pointer.time_since_last_movement(),
+            )
+        });
+        let on = |h: &HoverCard| {
+            h.rect
+                .zip(pointer)
+                .is_some_and(|(r, q)| r.expand(1.0).contains(q))
+        };
+        // Esc, a press off the card, or typing shuts it. Another card waits
+        // for the pointer to move, or it would come straight back.
+        if let Some(h) = &self.hover {
+            let off_press = pressed && !on(h);
+            if esc || off_press || (typed && !h.stuck) {
                 self.hover = None;
+                self.hover_shut = now;
                 return;
             }
-            (word.start, true)
-        } else {
-            let Some(ptr) = pointer.filter(|_| {
-                resp.hovered() && self.popup.as_ref().is_none_or(|p| p.shown.is_empty())
-            }) else {
+        }
+
+        // The text under the pointer, if it's over some.
+        let under = pointer
+            .filter(|_| resp.hovered() && self.popup.as_ref().is_none_or(|p| p.shown.is_empty()))
+            .and_then(|ptr| {
+                let rel = ptr - origin;
+                let idx = galley.cursor_from_pos(rel).index.0;
+                // Only over text, not the space past a line's end.
+                let over = galley.pos_from_cursor(CCursor::new(idx));
+                let near = (over.min.x - rel.x).abs() <= CW * 1.2
+                    && rel.y >= over.min.y
+                    && rel.y <= over.max.y;
+                let idx = if over.min.x > rel.x {
+                    idx.saturating_sub(1)
+                } else {
+                    idx
+                };
+                near.then_some(idx)
+            });
+
+        if let Some(h) = &mut self.hover {
+            let same = under.is_some_and(|i| lines.word_at(i) == h.word);
+            let keep = if h.stuck || on(h) {
+                h.left = None;
+                true
+            } else if h.pinned {
+                // F1's card stays while the cursor is on its word.
+                let cursor = self.buf.primary().head;
+                (h.word.start..=h.word.end).contains(&cursor)
+            } else if same {
+                h.left = None;
+                true
+            } else if let Some(q) = pointer {
+                let toward = h
+                    .rect
+                    .zip(h.origin)
+                    .is_some_and(|(r, o)| in_safe_triangle(q, o, r));
+                if toward {
+                    h.left = None;
+                    true
+                } else {
+                    // The hiding delay starts once, and isn't put off by
+                    // moving.
+                    let t = *h.left.get_or_insert(now);
+                    let wait = HOVER_HIDE - (now - t);
+                    if wait > 0.0 {
+                        ctx.request_repaint_after_secs(wait as f32 + 0.02);
+                    }
+                    wait > 0.0
+                }
+            } else {
+                // Out of the window.
+                false
+            };
+            if !keep {
                 self.hover = None;
+            }
+        }
+
+        if self.hover.is_none() {
+            let Some(idx) = under else {
                 return;
             };
-            let rel = ptr - origin;
-            let idx = galley.cursor_from_pos(rel).index.0;
-            // Only over text, not the space past a line's end.
-            let over = galley.pos_from_cursor(CCursor::new(idx));
-            let near = (over.min.x - rel.x).abs() <= CW * 1.2
-                && rel.y >= over.min.y
-                && rel.y <= over.max.y;
-            let idx = if over.min.x > rel.x {
-                idx.saturating_sub(1)
-            } else {
-                idx
-            };
-            (idx, near)
-        };
-        let word = lines.word_at(idx);
-        let diags: Vec<Diag> = self
-            .diags
-            .iter()
-            .filter(|d| {
+            let word = lines.word_at(idx);
+            let diag_here = self.diags.iter().any(|d| {
                 let (s, e) = (lines.index(d.start), lines.index(d.end));
                 idx >= s && idx <= e.max(s + 1)
-            })
-            .cloned()
-            .collect();
-        if !near || (word.is_empty() && diags.is_empty()) {
-            self.hover = None;
-            return;
-        }
-        let resting = ctx.input(|i| i.pointer.time_since_last_movement()) >= 0.35;
-        if self.hover.as_ref().is_none_or(|h| h.word != word) {
-            if !resting {
-                ctx.request_repaint_after_secs(0.36);
-                self.hover = None;
+            });
+            if word.is_empty() && !diag_here {
+                return;
+            }
+            // Not while a button is held (a drag selecting text), not
+            // before the pointer has rested, nor until it has moved since
+            // a card was shut.
+            if down || now - f64::from(still) <= self.hover_shut {
+                return;
+            }
+            if still < HOVER_SHOW {
+                ctx.request_repaint_after_secs(HOVER_SHOW - still + 0.01);
                 return;
             }
             self.sync();
-            let pos = lines.pos(idx);
             let req = if word.is_empty() {
                 0
             } else {
-                self.service.hover(pos)
+                self.service.hover(lines.pos(idx))
             };
-            self.hover = Some(HoverCard {
-                req,
-                word: word.clone(),
-                markdown: None,
-                pinned: false,
-            });
+            card::forget(ctx, "hover");
+            let mut h = HoverCard::new(req, word, false, pointer);
+            h.at = idx;
+            self.hover = Some(h);
         }
+        let Some(h) = &self.hover else { return };
+        let idx = h.at;
+
         let mut md = String::new();
-        for d in &diags {
+        for d in &self.diags {
+            let (s, e) = (lines.index(d.start), lines.index(d.end));
+            if !(idx >= s && idx <= e.max(s + 1)) {
+                continue;
+            }
             let what = match d.severity {
                 Severity::Error => "error",
                 Severity::Warning => "warning",
@@ -2459,27 +2592,34 @@ impl Editor {
         {
             md.push_str(&format!("**error**: {why}\n\n"));
         }
-        if let Some(h) = self.hover.as_ref().and_then(|h| h.markdown.as_ref()) {
+        if let Some(m) = &h.markdown {
             if !md.is_empty() {
                 md.push_str("---\n\n");
             }
-            md.push_str(h);
+            md.push_str(m);
         }
         if md.trim().is_empty() {
             return;
         }
         let card = card::layout(&md, 72, p);
         let r = galley
-            .pos_from_cursor(CCursor::new(word.start.min(idx)))
+            .pos_from_cursor(CCursor::new(h.word.start.min(idx)))
             .translate(origin.to_vec2());
-        card::paint(
+        // Touching its word's row, so the pointer can go straight onto it.
+        let shown = card::show(
             ctx,
             "hover",
-            Pos2::new(r.min.x, r.max.y + 2.0),
-            r.min.y - 2.0,
+            Pos2::new(r.min.x, r.max.y),
+            r.min.y,
             &card,
             screen,
         );
+        let Some(h) = &mut self.hover else { return };
+        h.rect = Some(shown.rect);
+        if shown.pressed || shown.selection.is_some() {
+            h.stuck = true;
+        }
+        h.selection = shown.selection;
     }
 }
 
@@ -2619,6 +2759,18 @@ fn sig_card(sig: &Signature, p: &Palette, cols: usize) -> Vec<card::Line> {
 mod tests {
     use super::*;
     use crate::editor::c::CService;
+
+    #[test]
+    fn the_safe_triangle_runs_from_the_word_to_the_card() {
+        let card = Rect::from_min_max(Pos2::new(100.0, 120.0), Pos2::new(500.0, 300.0));
+        let origin = Pos2::new(130.0, 110.0);
+        // On the way down to the card, wide of the word.
+        assert!(in_safe_triangle(Pos2::new(200.0, 118.0), origin, card));
+        assert!(in_safe_triangle(Pos2::new(400.0, 119.5), origin, card));
+        // Off the other way, and beside it.
+        assert!(!in_safe_triangle(Pos2::new(200.0, 100.0), origin, card));
+        assert!(!in_safe_triangle(Pos2::new(600.0, 115.0), origin, card));
+    }
 
     /// A test's own folder in %TEMP%, gone when this is dropped.
     struct Scratch(PathBuf);

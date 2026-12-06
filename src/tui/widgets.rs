@@ -413,18 +413,35 @@ struct TipShown {
 /// border and a shadow appears just below and right of the pointer, and
 /// follows it until it leaves the target. Near the window's right or bottom
 /// edge it goes on the other side of the pointer.
+/// A click on the target puts it away until the pointer leaves, as VS
+/// Code's tooltips do. Docs don't go in these: they go in a card the
+/// pointer can move onto (`editor::card::show`).
 pub fn tooltip(ctx: &Context, resp: &Response, text: &str) {
     let key = Id::unique("tooltip-shown");
     let shown = ctx
         .data(|d| d.get_temp::<TipShown>(key))
         .filter(|s| s.id == resp.id);
     let pointer = ctx.pointer_hover_pos();
+    // A click on the target puts its tooltip away until the pointer
+    // leaves it, as VS Code's do.
+    let gone_key = Id::unique("tooltip-dismissed");
+    let gone = ctx.data(|d| d.get_temp::<Id>(gone_key)) == Some(resp.id);
     let (true, Some(pointer)) = (resp.hovered(), pointer) else {
         if shown.is_some() {
             ctx.data_mut(|d| d.remove::<TipShown>(key));
         }
+        if gone {
+            ctx.data_mut(|d| d.remove::<Id>(gone_key));
+        }
         return;
     };
+    if gone || ctx.input(|i| i.pointer.any_pressed()) {
+        ctx.data_mut(|d| {
+            d.insert_temp(gone_key, resp.id);
+            d.remove::<TipShown>(key);
+        });
+        return;
+    }
     let now = ctx.input(|i| i.time);
     // When a tooltip was last on screen, any target's.
     let last_key = Id::unique("tooltip-last");

@@ -79,6 +79,30 @@ impl Select {
         ui.ctx().data_mut(|d| d.remove::<State>(id));
     }
 
+    /// What's selected, as `finish` would copy it; None if nothing is.
+    pub fn selected_text(
+        ctx: &egui::Context,
+        id: Id,
+        n: usize,
+        text: impl Fn(usize) -> String,
+    ) -> Option<String> {
+        let st: State = ctx.data(|d| d.get_temp(id).unwrap_or_default());
+        if !st.active || st.anchor == st.head || st.anchor.0 >= n || st.head.0 >= n {
+            return None;
+        }
+        let (a, b) = if st.anchor <= st.head {
+            (st.anchor, st.head)
+        } else {
+            (st.head, st.anchor)
+        };
+        Some(cut(a, b, n, &text))
+    }
+
+    /// [`Self::clear`], with only the context to hand.
+    pub fn forget(ctx: &egui::Context, id: Id) {
+        ctx.data_mut(|d| d.remove::<State>(id));
+    }
+
     /// After the rows: drag, ctrl+c and the right-click menu. `n` rows in
     /// all, `text(i)` is row i's whole text, and `extra(row)` adds items to
     /// the menu for the row it was opened on; what one of those asked for
@@ -153,21 +177,7 @@ impl Select {
         } else {
             (st.head, st.anchor)
         };
-        let selected = |a: Cell, b: Cell| {
-            let mut out = Vec::new();
-            for i in a.0..=b.0.min(n.saturating_sub(1)) {
-                let t = text(i);
-                let from = if i == a.0 { a.1 } else { 0 };
-                let to = if i == b.0 { b.1 } else { width(&t) };
-                out.push(
-                    t.chars()
-                        .skip(from)
-                        .take(to.saturating_sub(from))
-                        .collect::<String>(),
-                );
-            }
-            out.join("\n")
-        };
+        let selected = |a: Cell, b: Cell| cut(a, b, n, &text);
 
         // The selection goes over the rows: its fill, and the text on it
         // again in the selection's own colour, so it reads on any theme.
@@ -240,4 +250,21 @@ impl Select {
         ctx.data_mut(|d| d.insert_temp(self.id, st));
         out
     }
+}
+
+/// The text from `a` to `b`, row by row, of `n` rows whose text is `text`.
+fn cut(a: Cell, b: Cell, n: usize, text: &impl Fn(usize) -> String) -> String {
+    let mut out = Vec::new();
+    for i in a.0..=b.0.min(n.saturating_sub(1)) {
+        let t = text(i);
+        let from = if i == a.0 { a.1 } else { 0 };
+        let to = if i == b.0 { b.1 } else { width(&t) };
+        out.push(
+            t.chars()
+                .skip(from)
+                .take(to.saturating_sub(from))
+                .collect::<String>(),
+        );
+    }
+    out.join("\n")
 }
