@@ -1945,6 +1945,10 @@ impl eframe::App for App {
             self.generation,
             &mut self.s,
         );
+        // Help › User guide in the Call window.
+        if let Some(to) = self.call.guide.take() {
+            self.guide.open_at(to);
+        }
         crate::guide::show(&ctx, &mut self.guide);
         // "Show in dlli" in the Call window.
         if let Some(i) = self.call.reveal.take() {

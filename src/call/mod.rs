@@ -109,6 +109,18 @@ pub struct CallView {
     panel: panel::Panel,
     /// An export to show in dlli's Exports, for the app to take.
     pub reveal: Option<usize>,
+    /// A page of the user guide to open (Help › User guide), for the app
+    /// to take.
+    pub guide: Option<&'static str>,
+    /// Run or Stop picked from the menu this frame, for the tab shown.
+    asked: Option<Ask>,
+}
+
+/// What the Run menu asked the tab shown to do, as its keys would.
+#[derive(Clone, Copy, PartialEq)]
+enum Ask {
+    Run,
+    Stop,
 }
 
 enum Pick {

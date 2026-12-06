@@ -10,7 +10,7 @@ use egui::{
 
 use super::args::{self, Row};
 use super::runs::{Line, Role};
-use super::{CallView, Edit, FieldError, Pick, Target, arg_names, extra_type};
+use super::{Ask, CallView, Edit, FieldError, Pick, Target, arg_names, extra_type};
 use crate::ctype::encode::default_value;
 use crate::ctype::{Type, doxy};
 use crate::editor::highlight;
@@ -98,6 +98,7 @@ pub(super) fn ui(
     generation: u64,
     demangle: bool,
 ) -> Hints {
+    let asked = v.asked.take();
     let ctx = ui.ctx().clone();
     let p = pal(&ctx);
     let id = Id::unique("call-form");
@@ -1016,11 +1017,11 @@ pub(super) fn ui(
             let s = format!("{} {what} {} … {secs:.1} s", spinner(&ctx), r.export);
             term.text(Pos2::new(sx, y), &truncate(&s, room), Ink::new(p.info));
         }
-        if esc {
+        if esc || asked == Some(Ask::Stop) {
             stop = running;
         }
     }
-    if run {
+    if run || asked == Some(Ask::Run) {
         start = true;
     }
     y += CH;

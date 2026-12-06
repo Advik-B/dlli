@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use egui::{Key, Modifiers, Pos2, Rect, Ui, Vec2};
 
-use super::{CallView, Hints, glyphs};
+use super::{Ask, CallView, Hints, glyphs};
 use crate::editor::c::CService;
 use crate::editor::view::Editor;
 use crate::panels::thousands;
@@ -129,6 +129,9 @@ fn update_glyphs(
 }
 
 pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>) -> Hints {
+    let asked = v.asked.take();
+    // common.h has no prototypes of the file's to call.
+    let common = v.decls_common;
     let ctx = ui.ctx().clone();
     let p = pal(&ctx);
     let term = Term::new(ui.painter().clone());
@@ -297,13 +300,13 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
         Pos2::new(rect.max.x, rect.max.y - CH),
     );
     let mut out = ed.show(ui, body);
-    // F5 on a prototype's line calls it, as in Simple Mode.
+    // F5 (or Run › Run) on a prototype's line calls it, as in Simple Mode.
     let line = ed.cursor_line_col().0 as usize - 1;
-    let callable = glyphs.act(line, 0).is_some();
+    let callable = !common && glyphs.act(line, 0).is_some();
     if out.glyph.is_none()
         && callable
-        && ed.has_focus(&ctx)
-        && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F5))
+        && (asked == Some(Ask::Run)
+            || ed.has_focus(&ctx) && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F5)))
     {
         out.glyph = Some((line, 0));
     }

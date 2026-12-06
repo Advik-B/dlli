@@ -9,11 +9,12 @@ use egui::{
     ViewportCommand, ViewportId,
 };
 
-use super::{CallView, decls, form, panel, script, sidebar};
+use super::{Ask, CallView, decls, form, panel, script, sidebar};
 use crate::config;
 use crate::pe::PeDoc;
 use crate::sigs;
 use crate::tui::grid::{CH, CW, Ink, Term};
+use crate::tui::menubar::{Item, Menu};
 use crate::tui::tabs::{self, tabs};
 use crate::tui::theme::pal;
 use crate::tui::titlebar::{self, titlebar};
@@ -22,6 +23,22 @@ use crate::win;
 /// Its title, as Windows knows it. It never changes, so [`win::adopt`]
 /// can find the window; what's being called shows in the drawn title bar.
 const TITLE: &str = "Call · dlli";
+
+/// What the menus do.
+#[derive(Clone, Copy)]
+enum Act {
+    Save,
+    Reveal,
+    Close,
+    Side,
+    Panel,
+    Tab(usize),
+    Run,
+    Stop,
+    Find,
+    Keys,
+    Guide,
+}
 
 pub fn viewport_id() -> ViewportId {
     ViewportId::from_hash_of("dlli-call")
@@ -94,17 +111,116 @@ pub fn show(
             (Some(d), None) => d.file_name.clone(),
             (None, _) => String::new(),
         };
-        let _ = titlebar::<()>(ui, title_r, hwnd, "Call", &[], &title, false);
+        // The tab shown, of the four.
+        let was = match (v.tab, v.decls_common) {
+            (1, false) => 1,
+            (1, true) => 2,
+            (2, _) => 3,
+            _ => 0,
+        };
+
+        // The menus: what the keys do, where they can be found.
+        let picked_menu = {
+            let script = was == 3;
+            let can_run = match was {
+                0 => v.target.as_ref().is_some_and(|t| t.refusal.is_none()),
+                1 => doc.is_some_and(|d| {
+                    let line = decls::editor(v, d).map(|e| e.cursor_line_col().0 as usize);
+                    line.is_some_and(|l| v.glyphs.act(l.saturating_sub(1), 0).is_some())
+                }),
+                2 => false,
+                _ => v.script.is_some(),
+            };
+            let can_stop = if script {
+                v.script.as_ref().is_some_and(|s| s.is_running())
+            } else {
+                v.running.is_some()
+            };
+            let tab = |k: usize, label: &str| {
+                Item::new(label, Act::Tab(k))
+                    .key(&format!("ctrl+{}", k + 1))
+                    .checked(was == k)
+            };
+            let menus = [
+                Menu {
+                    label: "&File",
+                    items: vec![
+                        Item::new("Save", Act::Save).key("ctrl+s"),
+                        Item::new("Show in dlli", Act::Reveal).enabled(v.export.is_some()),
+                        Item::Separator,
+                        Item::new("Close window", Act::Close).key("ctrl+w"),
+                    ],
+                },
+                Menu {
+                    label: "&View",
+                    items: vec![
+                        Item::new("Side bar", Act::Side)
+                            .key("ctrl+b")
+                            .checked(layout.side_shown),
+                        Item::new("Panel", Act::Panel)
+                            .key("ctrl+j")
+                            .checked(layout.panel_shown),
+                        Item::Separator,
+                        tab(0, "Simple Mode"),
+                        tab(1, "Declarations"),
+                        tab(2, "Common"),
+                        tab(3, "Advanced (Scripting)"),
+                    ],
+                },
+                Menu {
+                    label: "&Run",
+                    items: vec![
+                        Item::new("Run", Act::Run)
+                            .key(if script { "ctrl+enter" } else { "f5" })
+                            .enabled(can_run),
+                        Item::new("Stop", Act::Stop)
+                            .key(if script { "ctrl+." } else { "esc" })
+                            .enabled(can_stop),
+                        Item::Separator,
+                        Item::new("Find export…", Act::Find).key("ctrl+p"),
+                    ],
+                },
+                Menu {
+                    label: "&Help",
+                    items: vec![
+                        Item::new("User guide", Act::Guide),
+                        Item::new("Keys", Act::Keys).key("?"),
+                    ],
+                },
+            ];
+            titlebar(ui, title_r, hwnd, "Call", &menus, &title, true).action
+        };
 
         // ctrl+b shows or hides the side bar, ctrl+j the panel; ctrl+p
         // finds an export in the side bar. Taken before the editors see them.
-        let (toggle_side, toggle_panel, find) = ctx.input_mut(|i| {
+        let (mut toggle_side, mut toggle_panel, mut find) = ctx.input_mut(|i| {
             (
                 i.consume_key(Modifiers::COMMAND, Key::B),
                 i.consume_key(Modifiers::COMMAND, Key::J),
                 i.consume_key(Modifiers::COMMAND, Key::P),
             )
         });
+        let (mut menu_tab, mut menu_close) = (None, false);
+        match picked_menu {
+            Some(Act::Save) => v.save_all(),
+            Some(Act::Reveal) => v.reveal = v.export,
+            Some(Act::Close) => menu_close = true,
+            Some(Act::Side) => toggle_side = true,
+            Some(Act::Panel) => toggle_panel = true,
+            Some(Act::Tab(k)) => menu_tab = Some(k),
+            Some(Act::Run) => v.asked = Some(Ask::Run),
+            Some(Act::Stop) => v.asked = Some(Ask::Stop),
+            Some(Act::Find) => find = true,
+            Some(Act::Keys) => *help = true,
+            Some(Act::Guide) => {
+                v.guide = Some(match was {
+                    1 | 2 => "call.md#declarations",
+                    3 => "scripts.md",
+                    _ => "call.md",
+                })
+            }
+            None => {}
+        }
         if toggle_side {
             layout.side_shown = !layout.side_shown;
         }
@@ -197,12 +313,6 @@ pub fn show(
             format!("scripts\\{file}.lua: call {file}'s exports from LuaJIT"),
         ];
         let tips: Vec<&str> = tips.iter().map(String::as_str).collect();
-        let was = match (v.tab, v.decls_common) {
-            (1, false) => 1,
-            (1, true) => 2,
-            (2, _) => 3,
-            _ => 0,
-        };
         let mut active = was;
         // ctrl+1 to 4 picks one, ctrl+tab goes round them.
         let (picked, next, back) = ctx.input_mut(|i| {
@@ -214,7 +324,7 @@ pub fn show(
                 i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Tab),
             )
         });
-        if let Some(k) = picked {
+        if let Some(k) = picked.or(menu_tab) {
             active = k;
         }
         if next {
@@ -224,7 +334,7 @@ pub fn show(
             active = (active + labels.len() - 1) % labels.len();
         }
         // Before the editors see it: TextEdit takes ctrl+w for "delete a word".
-        let close_key = ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::W));
+        let close_key = menu_close || ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::W));
         tabs(
             ui,
             tabs_r,
@@ -260,6 +370,8 @@ pub fn show(
             2 => script::ui(ui, body, v, doc),
             _ => form::ui(ui, body, v, doc, generation, demangle),
         };
+        // A Run or Stop the tab had no use for doesn't wait for the next.
+        v.asked = None;
         if let Some(r) = panel_r {
             match panel::ui(ui, r, v, doc, generation, room) {
                 Some(0) => layout.panel_shown = false,
@@ -268,7 +380,10 @@ pub fn show(
             }
         }
         hints.push(("ctrl+tab", "next tab"));
-        hints.push(("ctrl+p", "find export"));
+        // Unless the tab says it already (Simple Mode with no export).
+        if !hints.iter().any(|(k, _)| *k == "ctrl+p") {
+            hints.push(("ctrl+p", "find export"));
+        }
         if !layout.panel_shown {
             hints.push(("ctrl+j", "results and output"));
         }

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use egui::{Context, Id, Key, Modifiers, Pos2, Rect, Sense, Ui, Vec2};
 
-use super::{CallView, Hints};
+use super::{Ask, CallView, Hints};
 use crate::ctype::encode::{Pointer, Value};
 use crate::ctype::{Type, TypeDb, cdef, luameta};
 use crate::editor::lua::{self, LuaService};
@@ -732,6 +732,7 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
     }
     let editor_cmd = v.editor_cmd.clone();
     let add = v.to_script.take();
+    let asked = v.asked.take();
     let confirmed = &mut v.confirmed;
     let Some(s) = &mut v.script else {
         return Vec::new();
@@ -760,8 +761,8 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
         .editor
         .problems_badge(ui, Pos2::new(rect.max.x - 12.0 * CW, y))
         .unwrap_or(rect.max.x - 10.0 * CW);
-    let mut run = run_key || yes_key;
-    let mut stop = stop_key;
+    let mut run = run_key || yes_key || asked == Some(Ask::Run);
+    let mut stop = stop_key || asked == Some(Ask::Stop);
     let mut x;
     if s.confirm {
         let msg = format!(

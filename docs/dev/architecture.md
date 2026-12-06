@@ -90,7 +90,9 @@ instead, and the 32-bit build goes the other way to `dlli-x64.exe` or
   for the language server and a `---@overload` per name in `dlli.lua`,
   so `dlli.load_from("user32.dll")` is typed `dlli.lib.user32`.
 - **`call/`: the Call window.** It is a separate OS window (an egui
-  viewport), laid out as VS Code's workbench (`window.rs`): a side bar
+  viewport), laid out as VS Code's workbench (`window.rs`): menus in
+  its title bar (a Run or Stop picked there is left in `CallView::asked`
+  for the tab shown, beside its key), a side bar
   listing the exports, the open export's presets and the file's runs
   (`sidebar.rs`; the export rows are made on a thread), editor tabs
   named for what they're for (Simple Mode, the export's form;
@@ -127,7 +129,7 @@ instead, and the 32-bit build goes the other way to `dlli-x64.exe` or
   (`win.rs`).
 - **`guide.rs`: the user guide.** `docs/user/*.md` is bundled into the
   exe with `include_str!` and shown in a window of its own (F1, or Help ›
-  User guide). It lays the pages out with the cards' Markdown
+  User guide in dlli's window or the Call window's). It lays the pages out with the cards' Markdown
   (`editor::card::page`), which also gives it tables, the links and where
   each heading is, so a link to another page goes to that heading.
 

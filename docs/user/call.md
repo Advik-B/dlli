@@ -11,6 +11,9 @@ dlli's Exports list to open it on that export. It is laid out like VS Code:
   `decls\common.h`, and Advanced (Scripting) is `scripts\<file>.lua`.
 - **The panel** underneath has the runs (RESULTS), a script's OUTPUT and
   the editors' PROBLEMS.
+- **The menus** in the title bar (File, View, Run, Help) do what the keys
+  do, and show them. Help › User guide opens this guide beside the
+  window; in dlli's own window it's F1.
 
 | Key | Does |
 |---|---|
