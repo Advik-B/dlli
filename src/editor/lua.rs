@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::service::{Answer, Diag, Item, ItemKind, Service, Severity, Signature, Target};
+use super::service::{Answer, Diag, Item, ItemKind, Replace, Service, Severity, Signature, Target};
 use super::text::{Lines, Pos};
 use crate::lsp::LUA_FLAG;
 use crate::lsp::client::{Client, Id, Incoming};
@@ -211,6 +211,49 @@ fn target(r: GotoDefinitionResponse) -> Option<Target> {
     })
 }
 
+/// The edits a rename's `WorkspaceEdit` makes to `uri`, and how many it
+/// would make to other files.
+fn rename_edits(v: &Value, uri: &str) -> (Vec<Replace>, usize) {
+    let mut mine = Vec::new();
+    let mut other = 0;
+    let mut take = |doc: &str, edits: &Value| {
+        for e in edits.as_array().into_iter().flatten() {
+            let at = |k: &str| {
+                e.get("range")
+                    .and_then(|r| r.get(k))
+                    .and_then(|x| typed::<lsp_types::Position>(x.clone()))
+                    .map(pos)
+            };
+            let text = e.get("newText").and_then(Value::as_str);
+            match (at("start"), at("end"), text) {
+                (Some(start), Some(end), Some(t)) if doc == uri => mine.push(Replace {
+                    start,
+                    end,
+                    text: t.to_owned(),
+                }),
+                (.., Some(_)) => other += 1,
+                _ => {}
+            }
+        }
+    };
+    if let Some(ch) = v.get("changes").and_then(Value::as_object) {
+        for (doc, edits) in ch {
+            take(doc, edits);
+        }
+    }
+    for d in v
+        .get("documentChanges")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(doc) = d.pointer("/textDocument/uri").and_then(Value::as_str) {
+            take(doc, &d["edits"]);
+        }
+    }
+    (mine, other)
+}
+
 fn diags(p: PublishDiagnosticsParams) -> Vec<Diag> {
     p.diagnostics
         .into_iter()
@@ -235,6 +278,7 @@ enum Want {
     Hover,
     Signature,
     Definition,
+    Rename,
 }
 
 /// A message held back until the server has answered `initialize`:
@@ -339,6 +383,7 @@ impl LuaService {
                                     "contextSupport": true,
                                 },
                                 "hover": {"contentFormat": ["markdown", "plaintext"]},
+                                "rename": {"prepareSupport": false},
                                 "signatureHelp": {"signatureInformation": {
                                     "documentationFormat": ["markdown", "plaintext"],
                                     "parameterInformation": {"labelOffsetSupport": true},
@@ -405,7 +450,10 @@ impl LuaService {
                     return;
                 };
                 let (_, req, want) = self.sent.remove(k);
-                let v = result.unwrap_or(Value::Null);
+                let (v, refused) = match result {
+                    Ok(v) => (v, None),
+                    Err(e) => (Value::Null, Some(e)),
+                };
                 self.out.push(match want {
                     Want::Completion => {
                         let (items, incomplete) = match typed(v) {
@@ -443,6 +491,21 @@ impl LuaService {
                         req,
                         target: typed(v).and_then(target),
                     },
+                    Want::Rename => {
+                        let (edits, elsewhere) = rename_edits(&v, &self.uri);
+                        let edits = match refused {
+                            Some(e) => Err(e),
+                            None if edits.is_empty() && elsewhere == 0 => {
+                                Err("there's nothing here to rename".into())
+                            }
+                            None => Ok(edits),
+                        };
+                        Answer::Rename {
+                            req,
+                            edits,
+                            elsewhere,
+                        }
+                    }
                 });
             }
             Incoming::Notify { method, params } if method == "textDocument/publishDiagnostics" => {
@@ -530,6 +593,12 @@ impl Service for LuaService {
 
     fn definition(&mut self, at: Pos) -> u64 {
         self.ask("textDocument/definition", self.at(at), Want::Definition)
+    }
+
+    fn rename(&mut self, at: Pos, to: &str) -> u64 {
+        let mut p = self.at(at);
+        p["newName"] = json!(to);
+        self.ask("textDocument/rename", p, Want::Rename)
     }
 
     fn poll(&mut self) -> Vec<Answer> {
@@ -688,6 +757,30 @@ mod tests {
             md.contains("declares everything to LuaJIT"),
             "dlli.load's doc: {md}"
         );
+
+        // Renaming a local: where it's declared and where it's used.
+        let text = "local sdl = dlli.load()\nlocal r = 1\nprint(r + r)\n";
+        s.change(text);
+        let req = s.rename(Pos { line: 1, col: 6 }, "rect");
+        let (edits, elsewhere) = wait(&mut s, |a| match a {
+            Answer::Rename {
+                req: r,
+                edits,
+                elsewhere,
+            } if r == req => Some((edits, elsewhere)),
+            _ => None,
+        });
+        let mut at: Vec<(u32, u32)> = edits
+            .unwrap()
+            .iter()
+            .map(|e| {
+                assert_eq!(e.text, "rect");
+                (e.start.line, e.start.col)
+            })
+            .collect();
+        at.sort();
+        assert_eq!(at, vec![(1, 6), (2, 6), (2, 10)]);
+        assert_eq!(elsewhere, 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

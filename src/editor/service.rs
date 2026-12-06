@@ -1,5 +1,5 @@
 //! What the editor asks of a language: diagnostics, completion, hover,
-//! signature help, go to definition. Lua's answers come from the embedded
+//! signature help, go to definition, rename. Lua's answers come from the embedded
 //! language server; C's from dlli's own parser. Requests return at once
 //! with a number, and answers come back from `poll` carrying it.
 
@@ -89,6 +89,14 @@ pub struct Target {
     pub pos: Pos,
 }
 
+/// Text to put in place of `start..end`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Replace {
+    pub start: Pos,
+    pub end: Pos,
+    pub text: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Answer {
     Diagnostics(Vec<Diag>),
@@ -116,6 +124,13 @@ pub enum Answer {
         req: u64,
         target: Option<Target>,
     },
+    /// The edits a rename makes to the open file, or why it can't be done;
+    /// `elsewhere`: places in other files it would change, not made.
+    Rename {
+        req: u64,
+        edits: Result<Vec<Replace>, String>,
+        elsewhere: usize,
+    },
 }
 
 pub trait Service {
@@ -130,6 +145,8 @@ pub trait Service {
     fn hover(&mut self, at: Pos) -> u64;
     fn signature(&mut self, at: Pos) -> u64;
     fn definition(&mut self, at: Pos) -> u64;
+    /// Renames what's at `at` to `to`.
+    fn rename(&mut self, at: Pos, to: &str) -> u64;
     fn poll(&mut self) -> Vec<Answer>;
     /// Characters that open completion as they're typed.
     fn triggers(&self) -> &'static [char];

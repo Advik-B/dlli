@@ -1,11 +1,14 @@
 //! C declarations, answered by dlli itself: its parser's errors as
-//! diagnostics, and completion, hover and go to definition from what the
-//! declarations (with the Windows prelude and `common.h`) define. This is
+//! diagnostics, and completion, hover, go to definition and rename from
+//! what the declarations (with the Windows prelude and `common.h`) define. This is
 //! the parser the Call form and scripts use, so what it says is what counts.
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use super::service::{Answer, Diag, Item, ItemKind, Service, Severity, Signature, Target};
+use super::edit::{FindOpts, find_all};
+use super::highlight::{self, Kind, Lang};
+use super::service::{Answer, Diag, Item, ItemKind, Replace, Service, Severity, Signature, Target};
 use super::text::{Lines, Pos};
 use crate::ctype::cparse::{self, Mode};
 use crate::ctype::{RecordKind, Type, TypeDb, doxy};
@@ -266,6 +269,133 @@ impl CService {
         None
     }
 
+    /// What renaming the name at `at` to `to` changes in this file: a type
+    /// everywhere, a parameter in its list (and its `@param` doc), a field
+    /// in its record. A function's name has to match its export, and
+    /// what's declared before this file isn't this file's to rename.
+    fn rename_edits(&self, at: Pos, to: &str) -> Result<Vec<Replace>, String> {
+        let lines = Lines::new(&self.text);
+        let idx = lines.index(at);
+        let w = lines.word_at(idx);
+        let word = lines.text(w.clone());
+        if word.is_empty() {
+            return Err("there's no name here to rename".into());
+        }
+        if !c_name(to) || KEYWORDS.contains(&to) {
+            return Err(format!("“{to}” isn't a name C allows"));
+        }
+        if to == word {
+            return Ok(Vec::new());
+        }
+        let db = &self.db;
+        let is_type = db.typedefs.contains_key(&word) || db.tags.contains_key(&word);
+        if KEYWORDS.contains(&word.as_str()) {
+            return Err(format!("{word} is a keyword"));
+        }
+        if db.funcs.contains_key(&word) && !is_type {
+            return Err(format!(
+                "{word} is a function: its name has to match the export, so it stays"
+            ));
+        }
+        if db.consts.contains_key(&word) && !is_type {
+            return Err("only types, fields and parameters can be renamed".into());
+        }
+        // Not in comments or strings.
+        let quiet: Vec<Range<usize>> = highlight::spans(Lang::C, &self.text)
+            .into_iter()
+            .filter(|(_, k)| matches!(k, Kind::Comment | Kind::String))
+            .map(|(r, _)| r)
+            .collect();
+        let whole = FindOpts {
+            case: true,
+            word: true,
+        };
+        let in_code = |within: &Range<usize>, name: &str| -> Vec<Range<usize>> {
+            find_all(&self.text, name, whole)
+                .into_iter()
+                .filter(|h| h.start >= within.start && h.end <= within.end)
+                .filter(|h| !quiet.iter().any(|q| q.start <= h.start && h.end <= q.end))
+                .collect()
+        };
+        let chars: Vec<char> = self.text.chars().collect();
+        let all = 0..chars.len();
+        let mut hits = if is_type {
+            if Self::find_decl(&self.text, &word).is_none() {
+                let place = if db.typedefs.contains_key(&word) || db.tags.contains_key(&word) {
+                    if self.before.len() > 1
+                        && Self::find_decl(&self.before[1].text, &word).is_some()
+                    {
+                        "common.h"
+                    } else {
+                        "the Windows prelude"
+                    }
+                } else {
+                    "another file"
+                };
+                return Err(format!("{word} is defined in {place}, not here"));
+            }
+            let taken = db.typedefs.contains_key(to)
+                || db.tags.contains_key(to)
+                || db.funcs.contains_key(to)
+                || db.consts.contains_key(to);
+            if taken {
+                return Err(format!("{to} is already a name here"));
+            }
+            in_code(&all, &word)
+        } else if let Some(params) = enclosing(&chars, idx, '(') {
+            if !in_code(&params, to).is_empty() {
+                return Err(format!("{to} is already a parameter there"));
+            }
+            let mut hits = in_code(&params, &word);
+            // `@param word` in the comment just above the declaration.
+            let mut l = lines.line_of(params.start);
+            while l > 0 {
+                l -= 1;
+                let t = lines.line_text(l);
+                let t = t.trim_start();
+                if !(t.starts_with("///") || t.starts_with('*') || t.starts_with("/*")) {
+                    break;
+                }
+                let r = lines.line_range(l);
+                for tag in ["@param", "\\param"] {
+                    for h in find_all(&self.text, &word, whole) {
+                        if h.start >= r.start && h.end <= r.end {
+                            let before = lines.text(r.start..h.start);
+                            let before = before.trim_end();
+                            let before = before
+                                .strip_suffix("[out]")
+                                .or_else(|| before.strip_suffix("[in]"))
+                                .or_else(|| before.strip_suffix("[in,out]"))
+                                .unwrap_or(before)
+                                .trim_end();
+                            if before.ends_with(tag) {
+                                hits.push(h);
+                            }
+                        }
+                    }
+                }
+            }
+            hits
+        } else if let Some(body) = enclosing(&chars, idx, '{') {
+            if !in_code(&body, to).is_empty() {
+                return Err(format!("{to} is already a field there"));
+            }
+            in_code(&body, &word)
+        } else {
+            return Err("only types, fields and parameters can be renamed".into());
+        };
+        hits.sort_by_key(|h| h.start);
+        hits.dedup();
+        Ok(hits
+            .into_iter()
+            .map(|h| Replace {
+                start: lines.pos(h.start),
+                end: lines.pos(h.end),
+                text: to.to_owned(),
+            })
+            .collect())
+    }
+
     /// Writes the prelude where the editor can show it.
     /// The prototype of `name` as signature help shows it, with argument
     /// `arg` (from 0) the one being written.
@@ -334,6 +464,48 @@ impl CService {
 
 /// The call or prototype whose parentheses `at` (a char index) is inside:
 /// the name before the `(` and which argument, from 0, the cursor is on.
+/// Inside the innermost `open` .. its closer around `at` (chars): the
+/// range between them. For `(`, a `;` or brace on the way out means `at`
+/// isn't in parentheses.
+fn enclosing(text: &[char], at: usize, open: char) -> Option<Range<usize>> {
+    let close = if open == '(' { ')' } else { '}' };
+    let mut depth = 0usize;
+    let mut start = None;
+    for i in (0..at.min(text.len())).rev() {
+        match text[i] {
+            c if c == close => depth += 1,
+            c if c == open && depth > 0 => depth -= 1,
+            c if c == open => {
+                start = Some(i + 1);
+                break;
+            }
+            ';' | '{' | '}' if open == '(' && depth == 0 => return None,
+            _ => {}
+        }
+    }
+    let start = start?;
+    let mut depth = 0usize;
+    for (i, &c) in text.iter().enumerate().skip(start) {
+        if c == open {
+            depth += 1;
+        } else if c == close {
+            if depth == 0 {
+                return Some(start..i);
+            }
+            depth -= 1;
+        }
+    }
+    None
+}
+
+/// A C name: a letter or `_`, then letters, digits and `_`.
+fn c_name(s: &str) -> bool {
+    let mut cs = s.chars();
+    cs.next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && cs.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 fn call_at(text: &str, at: usize) -> Option<(String, usize)> {
     let before: Vec<char> = text.chars().take(at).collect();
     let (mut depth, mut arg) = (0usize, 0usize);
@@ -502,6 +674,17 @@ impl Service for CService {
         req
     }
 
+    fn rename(&mut self, at: Pos, to: &str) -> u64 {
+        let req = self.id();
+        let edits = self.rename_edits(at, to);
+        self.out.push(Answer::Rename {
+            req,
+            edits,
+            elsewhere: 0,
+        });
+        req
+    }
+
     fn poll(&mut self) -> Vec<Answer> {
         std::mem::take(&mut self.out)
     }
@@ -584,6 +767,67 @@ mod tests {
             panic!()
         };
         assert_eq!(t.pos.line, 1);
+    }
+
+    /// The text after renaming what's at `at` to `to`, or why not.
+    fn renamed(text: &str, at: Pos, to: &str) -> Result<String, String> {
+        let mut s = CService::new(8, None, vec!["SDL_Init".into()]);
+        s.open(Path::new("x.h"), text);
+        s.poll();
+        s.rename(at, to);
+        let Answer::Rename { edits, .. } = s.poll().remove(0) else {
+            panic!()
+        };
+        let lines = Lines::new(text);
+        let mut out = text.to_owned();
+        for e in edits?.iter().rev() {
+            let (a, b) = (lines.index(e.start), lines.index(e.end));
+            let byte = |i: usize| out.char_indices().nth(i).map_or(out.len(), |(b, _)| b);
+            let (a, b) = (byte(a), byte(b));
+            out.replace_range(a..b, &e.text);
+        }
+        Ok(out)
+    }
+
+    #[test]
+    fn renames_types_fields_and_parameters() {
+        let h = "typedef struct Pt { int x; int y; } Pt;\n\
+                 /// @param p where\n\
+                 /// @param x across\n\
+                 int __cdecl SDL_Init(Pt* p, int x); // Pt\n";
+        // A type: everywhere but the comment.
+        assert_eq!(
+            renamed(h, Pos { line: 0, col: 16 }, "Point").unwrap(),
+            "typedef struct Point { int x; int y; } Point;\n\
+             /// @param p where\n/// @param x across\n\
+             int __cdecl SDL_Init(Point* p, int x); // Pt\n"
+        );
+        // A parameter: its list and its doc, not the field of that name.
+        assert_eq!(
+            renamed(h, Pos { line: 3, col: 33 }, "dx").unwrap(),
+            "typedef struct Pt { int x; int y; } Pt;\n\
+             /// @param p where\n/// @param dx across\n\
+             int __cdecl SDL_Init(Pt* p, int dx); // Pt\n"
+        );
+        // A field: its record only.
+        assert_eq!(
+            renamed(h, Pos { line: 0, col: 25 }, "left").unwrap(),
+            "typedef struct Pt { int left; int y; } Pt;\n\
+             /// @param p where\n/// @param x across\n\
+             int __cdecl SDL_Init(Pt* p, int x); // Pt\n"
+        );
+        assert!(
+            renamed(h, Pos { line: 3, col: 14 }, "Start")
+                .unwrap_err()
+                .contains("match the export")
+        );
+        assert!(renamed(h, Pos { line: 0, col: 25 }, "y").is_err(), "taken");
+        assert!(renamed(h, Pos { line: 0, col: 25 }, "2x").is_err());
+        assert!(
+            renamed("DWORD d;\n", Pos { line: 0, col: 1 }, "U32")
+                .unwrap_err()
+                .contains("prelude")
+        );
     }
 
     #[test]

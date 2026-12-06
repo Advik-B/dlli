@@ -40,6 +40,21 @@ impl Lines {
         self.rope.char_to_byte_idx(idx.min(self.len_chars()))
     }
 
+    /// The byte a char index starts at (the end, past the last char).
+    pub fn byte_of(&self, idx: usize) -> usize {
+        self.byte(idx)
+    }
+
+    /// Replaces a byte range (on char boundaries) with `s`.
+    pub fn replace_bytes(&mut self, r: Range<usize>, s: &str) {
+        if r.end > r.start {
+            self.rope.remove(r.clone());
+        }
+        if !s.is_empty() {
+            self.rope.insert(r.start, s);
+        }
+    }
+
     /// The char at `idx`, if there is one.
     pub fn char(&self, idx: usize) -> Option<char> {
         (idx < self.len_chars()).then(|| self.rope.char(self.byte(idx)))

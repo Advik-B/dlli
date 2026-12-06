@@ -203,7 +203,7 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
         } else {
             Ok(())
         };
-        let (line, col) = ed.cursor_line_col(ui.ctx());
+        let (line, col) = ed.cursor_line_col();
         let opened =
             saved.and_then(|()| crate::config::open_in_editor(&editor_cmd, ed.path(), line, col));
         if let Err(e) = opened {

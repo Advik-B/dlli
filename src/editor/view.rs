@@ -1,12 +1,17 @@
-//! The editor: one file in an egui TextEdit (which does the typing, the
-//! selection, undo and the clipboard), with highlighting, a gutter, the
-//! language service's diagnostics, completion as you type with a docs
-//! panel, hover cards, signature help, go to definition, find/replace and
-//! go to line.
+//! The editor: one file in dlli's own text widget (the text and its
+//! selections are a [`Buffer`]; this lays it out, paints it and feeds it
+//! keys and the mouse), with highlighting, a gutter, the language
+//! service's diagnostics, completion as you type with a docs panel, hover
+//! cards, signature help, go to definition, rename, find/replace and go
+//! to line.
 //!
 //! Keys: ctrl+s save, ctrl+space complete, ctrl+/ comment, F12 or
-//! ctrl+click definition, ctrl+f find, ctrl+h replace, ctrl+g go to line,
-//! Tab / shift+Tab indent, Esc closes whatever's open.
+//! ctrl+click definition, F2 rename, ctrl+f find, ctrl+h replace, ctrl+g
+//! go to line, Tab / shift+Tab indent, ctrl+z / ctrl+y undo and redo, Esc
+//! closes whatever's open. More than one caret: ctrl+d adds the next
+//! match, ctrl+shift+l selects every match, alt+click adds a caret,
+//! alt+shift+drag selects a column, ctrl+alt+↑↓ adds a caret above or
+//! below, Esc goes back to one.
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -14,10 +19,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use egui::text::{CCursor, CCursorRange, LayoutJob};
-use egui::text_edit::TextEditState;
+use egui::text_selection::text_cursor_state::cursor_rect;
+use egui::text_selection::visuals::{paint_cursor_end, paint_text_selection};
 use egui::{
-    Align, Color32, Context, Event, Frame, Id, Key, Margin, Order, Pos2, Rect, Sense, Shape,
-    Stroke, TextBuffer, Ui, UiBuilder, Vec2,
+    Align, Color32, Context, Event, EventFilter, Id, ImeEvent, Key, Order, Pos2, Rect, Sense,
+    Shape, Stroke, Ui, UiBuilder, Vec2,
 };
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
@@ -25,8 +31,9 @@ use nucleo_matcher::{Config, Matcher, Utf32Str};
 use super::card;
 use super::edit::{self, Change};
 use super::highlight::{self, Kind, Lang};
-use super::service::{Answer, Diag, Item, ItemKind, Service, Severity, Signature, Target};
+use super::service::{Answer, Diag, Item, ItemKind, Replace, Service, Severity, Signature, Target};
 use super::text::{Lines, Pos, is_ident};
+use super::widget::{Buffer, Move};
 use crate::tui::grid::{CH, CW, Ink, Term, truncate, width};
 use crate::tui::input::input;
 use crate::tui::theme::pal;
@@ -34,6 +41,8 @@ use crate::tui::tokens::Palette;
 
 /// Rows of completion shown at once.
 const ROWS: usize = 10;
+/// Room left of the text, inside the gutter's edge.
+const PAD: f32 = 4.0;
 /// How long after the last edit the file is saved.
 const AUTOSAVE: Duration = Duration::from_secs(1);
 
@@ -101,10 +110,33 @@ enum MenuAct {
     Find,
 }
 
-/// What the keys pressed this frame ask for, gathered before the TextEdit
-/// sees them.
+/// What the keys pressed this frame ask for.
 enum Act {
+    /// A pair's opener or closer, typed (see [`edit::typed`]).
     Type(char),
+    /// Other typing, and what an input method settles on.
+    Insert(String),
+    /// What an input method is putting together, shown at the caret.
+    Preedit(String),
+    /// A caret move; true: extending the selection.
+    Move(Move, bool),
+    Backspace,
+    Delete,
+    /// ctrl+Backspace (true) or ctrl+Delete.
+    DeleteWord(bool),
+    Undo,
+    Redo,
+    SelectAll,
+    /// ctrl+d.
+    NextMatch,
+    /// ctrl+shift+l.
+    AllMatches,
+    /// ctrl+alt+↓ (true) or ↑.
+    CaretVertical(bool),
+    /// Pasted text from the system (ctrl+v).
+    PasteText(String),
+    /// F2.
+    Rename,
     Newline,
     Tab,
     Untab,
@@ -117,8 +149,6 @@ enum Act {
     Signature,
     /// To the next problem (true) or the one before.
     Problem(bool),
-    /// Backspace between a pair: both go.
-    Unpair,
     Save,
     Comment,
     Definition,
@@ -136,7 +166,7 @@ pub struct Editor {
     id: Id,
     path: PathBuf,
     lang: Lang,
-    text: String,
+    buf: Buffer,
     saved: String,
     stamp: Option<SystemTime>,
     checked: f64,
@@ -150,7 +180,8 @@ pub struct Editor {
     service: Box<dyn Service>,
     diags: Vec<Diag>,
     version: u64,
-    lines: (u64, Lines),
+    /// The buffer's version `version` last caught up with.
+    seen: u64,
     spans: (u64, Vec<(Range<usize>, Kind)>),
     /// When the text last changed without the service hearing of it.
     unsent: Option<f64>,
@@ -176,11 +207,42 @@ pub struct Editor {
     /// than that takes.
     follow: Option<usize>,
     matcher: Matcher,
-    /// The TextEdit had the keys last frame.
+    /// The text had the keys last frame.
     had_focus: bool,
     pub problem: Option<String>,
     /// A definition in another file came back: `show` hands it on.
     open_target: Option<Target>,
+    /// What a drag that began on the text does.
+    drag: Option<Drag>,
+    /// An input method's text in the making, drawn at the caret.
+    preedit: Option<String>,
+    /// When the caret last moved or the text changed: it shows steadily
+    /// for a moment before blinking.
+    moved_at: f64,
+    rename: Option<Rename>,
+    /// Take the keys back next frame (a rename was made).
+    refocus: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Drag {
+    /// The primary selection's head follows the pointer.
+    Extend,
+    /// alt+shift: a column, from this line and column.
+    Column(usize, usize),
+}
+
+/// F2: the new name being typed, for the word at `at`.
+struct Rename {
+    at: usize,
+    word: Range<usize>,
+    name: String,
+    /// Asked the service; waiting for its answer.
+    req: Option<u64>,
+    /// Why the last try didn't work.
+    error: Option<String>,
+    /// Focus and select the field this frame.
+    focus: bool,
 }
 
 /// The file's text with `\n` line breaks, when it was last changed, and
@@ -188,7 +250,7 @@ pub struct Editor {
 fn read(path: &Path) -> (String, Option<SystemTime>, bool) {
     let text = std::fs::read_to_string(path).unwrap_or_default();
     let crlf = text.contains("\r\n");
-    // Keep it simple for the TextEdit: one kind of line break.
+    // One kind of line break in the editor.
     let text = text.replace("\r\n", "\n");
     (
         text,
@@ -207,7 +269,7 @@ impl Editor {
             path: path.to_path_buf(),
             lang: Lang::from_path(path),
             saved: text.clone(),
-            text,
+            buf: Buffer::new(&text),
             stamp,
             checked: 0.0,
             disk_changed: false,
@@ -216,7 +278,7 @@ impl Editor {
             service,
             diags: Vec::new(),
             version: 1,
-            lines: (0, Lines::default()),
+            seen: 0,
             spans: (0, Vec::new()),
             unsent: None,
             popup: None,
@@ -235,6 +297,11 @@ impl Editor {
             had_focus: false,
             problem: None,
             open_target: None,
+            drag: None,
+            preedit: None,
+            moved_at: 0.0,
+            rename: None,
+            refocus: false,
         }
     }
 
@@ -248,7 +315,8 @@ impl Editor {
         self.path = path.to_path_buf();
         self.lang = Lang::from_path(path);
         self.saved = text.clone();
-        self.text = text;
+        self.buf = Buffer::new(&text);
+        self.seen = 0;
         self.stamp = stamp;
         self.disk_changed = false;
         self.diags.clear();
@@ -256,12 +324,13 @@ impl Editor {
         (
             self.popup, self.hover, self.sig, self.def, self.bar, self.mark,
         ) = (None, None, None, None, None, None);
+        self.rename = None;
         self.version += 1;
     }
 
     /// Answers from `service` from now on.
     pub fn set_service(&mut self, mut service: Box<dyn Service>) {
-        service.open(&self.path, &self.text);
+        service.open(&self.path, self.buf.text());
         self.service = service;
         self.diags.clear();
         self.unsent = None;
@@ -272,11 +341,11 @@ impl Editor {
     }
 
     pub fn text(&self) -> &str {
-        &self.text
+        self.buf.text()
     }
 
     pub fn dirty(&self) -> bool {
-        self.text != self.saved
+        self.buf.text() != self.saved
     }
 
     pub fn service(&mut self) -> &mut dyn Service {
@@ -291,12 +360,13 @@ impl Editor {
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)?;
         }
+        let text = self.buf.text();
         if self.crlf {
-            std::fs::write(&self.path, self.text.replace('\n', "\r\n"))?;
+            std::fs::write(&self.path, text.replace('\n', "\r\n"))?;
         } else {
-            std::fs::write(&self.path, &self.text)?;
+            std::fs::write(&self.path, text)?;
         }
-        self.saved = self.text.clone();
+        self.saved = text.to_owned();
         self.edited = None;
         self.problem = None;
         self.stamp = std::fs::metadata(&self.path)
@@ -304,7 +374,7 @@ impl Editor {
             .ok();
         self.disk_changed = false;
         self.sync();
-        self.service.saved(&self.text);
+        self.service.saved(self.buf.text());
         Ok(())
     }
 
@@ -326,25 +396,32 @@ impl Editor {
         self.set_text(text);
     }
 
+    /// Starts the text again (nothing to undo past this).
     pub fn set_text(&mut self, text: String) {
-        self.text = text;
-        self.changed();
+        self.buf.set_text(&text);
+        self.catch_up();
     }
 
-    /// Adds `s` at the end, selects it and shows it.
+    /// Adds `s` at the end (which can be undone), selects it and shows it.
     pub fn append(&mut self, s: &str) {
-        let mut t = self.text.clone();
+        let t = self.buf.text();
+        let mut gap = String::new();
         if !t.is_empty() && !t.ends_with('\n') {
-            t.push('\n');
+            gap.push('\n');
         }
         if !t.is_empty() {
-            t.push('\n');
+            gap.push('\n');
         }
-        let start = t.chars().count();
-        t.push_str(s);
-        let end = t.chars().count();
-        self.set_text(t);
-        self.jump = Some(start..end);
+        let end = self.buf.len();
+        let start = end + gap.chars().count();
+        let added = s.chars().count();
+        self.buf.apply(vec![Change {
+            range: end..end,
+            text: format!("{gap}{s}"),
+            select: 0..0,
+        }]);
+        self.catch_up();
+        self.jump = Some(start..start + added);
     }
 
     /// Puts the cursor on `line` (from 0) and shows it.
@@ -468,16 +545,15 @@ impl Editor {
         self.mark = None;
     }
 
-    /// The selected text, if any.
-    pub fn selection(&self, ctx: &Context) -> Option<String> {
-        let r = self.cursor(ctx)?;
-        (!r.is_empty()).then(|| self.text.chars().skip(r.start).take(r.len()).collect())
+    /// The primary selection's text, if any.
+    fn selection(&self) -> Option<String> {
+        let r = self.cursor();
+        (!r.is_empty()).then(|| self.buf.slice(r))
     }
 
-    /// Where the cursor is, as line and column from 1 (for another editor).
-    pub fn cursor_line_col(&mut self, ctx: &Context) -> (u32, u32) {
-        let at = self.cursor(ctx).map(|r| r.end).unwrap_or(0);
-        let p = self.lines().pos(at);
+    /// Where the caret is, as line and column from 1 (for another editor).
+    pub fn cursor_line_col(&self) -> (u32, u32) {
+        let p = self.buf.lines().pos(self.buf.primary().head);
         (p.line + 1, p.col + 1)
     }
 
@@ -489,6 +565,14 @@ impl Editor {
         self.version += 1;
         self.unsent.get_or_insert(0.0);
         self.edited = Some(Instant::now());
+    }
+
+    /// Takes note of the buffer's edits since last time.
+    fn catch_up(&mut self) {
+        if self.buf.version() != self.seen {
+            self.seen = self.buf.version();
+            self.changed();
+        }
     }
 
     /// Keeps the edits here over the file that changed on disk: the next
@@ -531,44 +615,26 @@ impl Editor {
     /// Tells the service the text, if it doesn't have it yet.
     fn sync(&mut self) {
         if self.unsent.take().is_some() {
-            self.service.change(&self.text);
+            self.service.change(self.buf.text());
         }
     }
 
-    fn lines(&mut self) -> &Lines {
-        if self.lines.0 != self.version {
-            self.lines = (self.version, Lines::new(&self.text));
-        }
-        &self.lines.1
+    fn lines(&self) -> &Lines {
+        self.buf.lines()
     }
 
-    fn cursor(&self, ctx: &Context) -> Option<Range<usize>> {
-        let st = TextEditState::load(ctx, self.id)?;
-        let r = st.cursor.char_range()?;
-        let r = r.as_sorted_char_range();
-        Some(r.start.0..r.end.0)
+    /// The primary selection.
+    fn cursor(&self) -> Range<usize> {
+        self.buf.primary().range()
     }
 
-    fn set_cursor(&self, ctx: &Context, sel: Range<usize>) {
-        // After a reload or a replace the text may be shorter than it was.
-        let n = self.text.chars().count();
-        let sel = sel.start.min(n)..sel.end.min(n);
-        let mut st = TextEditState::load(ctx, self.id).unwrap_or_default();
-        st.cursor.set_char_range(Some(CCursorRange::two(
-            CCursor::new(sel.start),
-            CCursor::new(sel.end),
-        )));
-        st.store(ctx, self.id);
+    /// One selection, `sel` (clamped to the text).
+    fn set_cursor(&mut self, sel: Range<usize>) {
+        let n = self.buf.len();
+        self.buf.select(sel.start.min(n)..sel.end.min(n));
     }
 
-    fn apply(&mut self, ctx: &Context, c: &Change) {
-        edit::apply(&mut self.text, c);
-        self.set_cursor(ctx, c.select.clone());
-        self.follow = Some(c.select.end);
-        self.changed();
-    }
-
-    fn pos_of(&mut self, idx: usize) -> Pos {
+    fn pos_of(&self, idx: usize) -> Pos {
         self.lines().pos(idx)
     }
 
@@ -633,6 +699,32 @@ impl Editor {
                         self.sig = sig.map(|s| (req, Some(s)));
                     }
                 }
+                Answer::Rename {
+                    req,
+                    edits,
+                    elsewhere,
+                } => {
+                    if let Some(r) = &mut self.rename
+                        && r.req == Some(req)
+                    {
+                        r.req = None;
+                        match edits {
+                            Ok(_) if elsewhere > 0 => {
+                                r.error = Some(format!(
+                                    "it's in {elsewhere} other place{} outside this file: \
+                                     rename it there by hand",
+                                    if elsewhere == 1 { "" } else { "s" }
+                                ));
+                            }
+                            Ok(e) => {
+                                self.rename = None;
+                                self.refocus = true;
+                                self.apply_replaces(&e);
+                            }
+                            Err(e) => r.error = Some(e),
+                        }
+                    }
+                }
                 Answer::Definition { req, target } => {
                     if self.def == Some(req) {
                         self.def = None;
@@ -646,6 +738,133 @@ impl Editor {
             }
         }
         open
+    }
+
+    /// A language service's edits to this file, as one undo step.
+    fn apply_replaces(&mut self, edits: &[Replace]) {
+        let l = self.lines();
+        let changes = edits
+            .iter()
+            .map(|e| Change {
+                range: l.index(e.start)..l.index(e.end),
+                text: e.text.clone(),
+                select: 0..0,
+            })
+            .collect();
+        self.buf.apply(changes);
+        self.catch_up();
+        self.follow = Some(self.buf.primary().head);
+    }
+
+    /// F2: asks for the new name of what the caret is on.
+    fn start_rename(&mut self) {
+        let at = self.buf.primary().head;
+        let word = self.lines().word_at(at);
+        if word.is_empty() {
+            return;
+        }
+        self.popup = None;
+        self.sig = None;
+        self.hover = None;
+        self.rename = Some(Rename {
+            at,
+            name: self.buf.slice(word.clone()),
+            word,
+            req: None,
+            error: None,
+            focus: true,
+        });
+    }
+
+    /// The field F2 opens, under the name: Enter renames, Esc doesn't.
+    fn rename_box(&mut self, ctx: &Context, p: &Palette, galley: &egui::Galley, origin: Pos2) {
+        let Some(r) = &mut self.rename else { return };
+        let id = self.id.with("rename");
+        let word = galley
+            .pos_from_cursor(CCursor::new(r.word.start))
+            .translate(origin.to_vec2());
+        let cols = (r.name.chars().count() + 12)
+            .max(r.error.as_deref().map_or(0, width) + 2)
+            .clamp(28, 72);
+        let rows = if r.error.is_some() { 2.0 } else { 1.0 };
+        let size = Vec2::new(cols as f32 * CW, rows * CH + 6.0);
+        let screen = ctx.content_rect();
+        let min = Pos2::new(
+            (word.min.x - CW).min(screen.max.x - size.x - 1.0),
+            word.max.y + 2.0,
+        );
+        // Some(false): Esc, back to the text. None inside: clicked away.
+        let mut done: Option<Option<bool>> = None;
+        egui::Area::new(id.with("area"))
+            .order(Order::Foreground)
+            .fixed_pos(min)
+            .show(ctx, |ui| {
+                let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                ui.painter().rect(
+                    rect,
+                    3.0,
+                    p.bg_raised,
+                    Stroke::new(1.0, p.accent),
+                    egui::StrokeKind::Inside,
+                );
+                let field = Rect::from_min_size(
+                    rect.min + Vec2::new(CW, 3.0),
+                    Vec2::new(rect.width() - 2.0 * CW, CH),
+                );
+                if r.focus {
+                    crate::tui::input::select_all(ctx, id, &r.name);
+                }
+                let waiting = r.req.is_some();
+                let prompt = if waiting {
+                    "renaming… "
+                } else {
+                    "rename to "
+                };
+                let o = input(ui, field, id, &mut r.name, "new name", prompt, r.focus);
+                // An area's first frame only sizes it, disabled, and the
+                // field lets go of focus there: ask until it has it.
+                r.focus = !o.response.has_focus();
+                if o.changed {
+                    r.error = None;
+                }
+                if let Some(e) = &r.error {
+                    Term::new(ui.painter().clone()).text(
+                        field.min + Vec2::new(0.0, CH),
+                        &truncate(e, cols - 2),
+                        Ink::new(p.error),
+                    );
+                }
+                if o.cancelled {
+                    done = Some(Some(false));
+                } else if o.submitted && !waiting {
+                    done = Some(Some(true));
+                } else if o.response.lost_focus() && !o.submitted {
+                    done = Some(None);
+                }
+            });
+        match done {
+            Some(None) => self.rename = None,
+            Some(Some(false)) => {
+                self.rename = None;
+                self.focus(ctx);
+            }
+            Some(Some(true)) => {
+                let (at, name) = (r.at, r.name.trim().to_owned());
+                if name.is_empty() {
+                    r.focus = true;
+                    return;
+                }
+                // Enter takes the keys from the field: it keeps them.
+                r.focus = true;
+                self.sync();
+                let pos = self.pos_of(at);
+                let req = self.service.rename(pos, &name);
+                if let Some(r) = &mut self.rename {
+                    r.req = Some(req);
+                }
+            }
+            None => {}
+        }
     }
 
     fn open_popup(&mut self, start: usize, at: usize) {
@@ -678,7 +897,7 @@ impl Editor {
     /// it when the cursor has left the word.
     fn refilter(&mut self, cursor: usize) {
         let Some(p) = &mut self.popup else { return };
-        let chars: Vec<char> = self.text.chars().collect();
+        let chars: Vec<char> = self.buf.text().chars().collect();
         if cursor < p.start
             || chars[p.start..cursor.min(chars.len())]
                 .iter()
@@ -746,7 +965,9 @@ impl Editor {
         }
     }
 
-    fn accept(&mut self, ctx: &Context, cursor: usize) {
+    /// Writes the picked item over the word being completed, and over the
+    /// same word at any other caret.
+    fn accept(&mut self, cursor: usize) {
         let Some(p) = self.popup.take() else { return };
         let Some(&(i, _)) = p.shown.get(p.sel) else {
             return;
@@ -760,7 +981,7 @@ impl Editor {
         // they're there already.
         let call = it.kind == ItemKind::Function
             && !it.snippet
-            && self.text.chars().nth(cursor) != Some('(');
+            && self.buf.lines().char(cursor) != Some('(');
         let (text, select) = if it.snippet {
             edit::expand_snippet(&it.insert)
         } else if call {
@@ -770,27 +991,44 @@ impl Editor {
             let n = it.insert.chars().count();
             (it.insert.clone(), n..n)
         };
-        let c = Change {
-            range: start..cursor,
-            text,
-            select: start + select.start..start + select.end,
-        };
-        self.apply(ctx, &c);
+        // Each caret: where the same word ends there, it's replaced too.
+        let typed = self.buf.slice(start..cursor);
+        let n = typed.chars().count();
+        let changes = self
+            .buf
+            .sels()
+            .iter()
+            .map(|s| {
+                let h = s.head;
+                let here =
+                    h == cursor || (s.is_empty() && h >= n && self.buf.slice(h - n..h) == typed);
+                let a = if here { h - n } else { h };
+                Change {
+                    range: a..h,
+                    text: if here { text.clone() } else { String::new() },
+                    select: if here {
+                        a + select.start..a + select.end
+                    } else {
+                        h..h
+                    },
+                }
+            })
+            .collect();
+        self.buf.apply_each(changes);
+        self.catch_up();
+        let at = self.buf.primary().head;
+        self.follow = Some(at);
         self.sig = None;
         if call {
-            self.ask_signature(c.select.end);
+            self.ask_signature(at);
         }
     }
 
     /// The keys this frame, taken out of egui's input where they mean
-    /// something here.
-    fn keys(&self, ui: &Ui, focused: bool, bar_focused: bool) -> Vec<Act> {
+    /// something here. `rows`: how far Page Up and Page Down go.
+    fn keys(&self, ui: &Ui, focused: bool, bar_focused: bool, rows: usize) -> Vec<Act> {
         let popup = self.popup.as_ref().is_some_and(|p| !p.shown.is_empty());
-        let pair = self
-            .cursor(ui.ctx())
-            .filter(|r| r.is_empty())
-            .and_then(|r| edit::unpair(&self.text, r.start))
-            .is_some();
+        let mine = focused && !bar_focused;
         let mut acts = Vec::new();
         ui.input_mut(|i| {
             i.events.retain(|e| {
@@ -802,39 +1040,81 @@ impl Editor {
                         ..
                     } => {
                         let ctrl = m.command && !m.alt;
+                        let shift = m.shift;
                         match key {
                             Key::S if ctrl => Some(Act::Save),
                             Key::F if ctrl => Some(Act::Bar(BarMode::Find)),
                             Key::H if ctrl => Some(Act::Bar(BarMode::Replace)),
                             Key::G if ctrl => Some(Act::Bar(BarMode::Line)),
-                            _ if bar_focused => None,
-                            _ if !focused => None,
-                            Key::Space if ctrl && m.shift => Some(Act::Signature),
+                            _ if !mine => None,
+                            Key::Space if ctrl && shift => Some(Act::Signature),
                             Key::Space if ctrl => Some(Act::Complete),
                             Key::Slash if ctrl => Some(Act::Comment),
                             Key::F12 => Some(Act::Definition),
                             Key::F1 => Some(Act::Hover),
-                            Key::F8 => Some(Act::Problem(!m.shift)),
-                            Key::Backspace if pair && m.is_none() => Some(Act::Unpair),
+                            Key::F2 if m.is_none() => Some(Act::Rename),
+                            Key::F8 => Some(Act::Problem(!shift)),
                             Key::ArrowUp if popup && m.is_none() => Some(Act::Up),
                             Key::ArrowDown if popup && m.is_none() => Some(Act::Down),
                             Key::PageUp if popup => Some(Act::PageUp),
                             Key::PageDown if popup => Some(Act::PageDown),
                             Key::Enter | Key::Tab if popup && m.is_none() => Some(Act::Accept),
-                            Key::Enter if m.is_none() => Some(Act::Newline),
-                            Key::Tab if m.shift => Some(Act::Untab),
+                            Key::Enter if !m.command && !m.alt => Some(Act::Newline),
+                            Key::Tab if shift => Some(Act::Untab),
                             Key::Tab if m.is_none() => Some(Act::Tab),
-                            _ => None,
+                            Key::Z if ctrl && shift => Some(Act::Redo),
+                            Key::Z if ctrl => Some(Act::Undo),
+                            Key::Y if ctrl => Some(Act::Redo),
+                            Key::A if ctrl => Some(Act::SelectAll),
+                            Key::D if ctrl && !shift => Some(Act::NextMatch),
+                            Key::L if ctrl && shift => Some(Act::AllMatches),
+                            Key::ArrowUp | Key::ArrowDown if m.command && m.alt => {
+                                Some(Act::CaretVertical(*key == Key::ArrowDown))
+                            }
+                            Key::Backspace if ctrl => Some(Act::DeleteWord(true)),
+                            Key::Delete if ctrl => Some(Act::DeleteWord(false)),
+                            Key::Backspace if !m.alt => Some(Act::Backspace),
+                            Key::Delete if !m.alt => Some(Act::Delete),
+                            _ if m.alt => None,
+                            _ => {
+                                let to = match key {
+                                    Key::ArrowLeft if m.command => Some(Move::WordLeft),
+                                    Key::ArrowRight if m.command => Some(Move::WordRight),
+                                    Key::ArrowLeft => Some(Move::Left),
+                                    Key::ArrowRight => Some(Move::Right),
+                                    Key::ArrowUp if !m.command => Some(Move::Up(1)),
+                                    Key::ArrowDown if !m.command => Some(Move::Down(1)),
+                                    Key::Home if m.command => Some(Move::Top),
+                                    Key::End if m.command => Some(Move::Bottom),
+                                    Key::Home => Some(Move::Home),
+                                    Key::End => Some(Move::End),
+                                    Key::PageUp => Some(Move::Up(rows)),
+                                    Key::PageDown => Some(Move::Down(rows)),
+                                    _ => None,
+                                };
+                                to.map(|to| Act::Move(to, shift))
+                            }
                         }
                     }
-                    // Pairs and closers; other typing goes to the TextEdit.
-                    Event::Text(t) if focused && !bar_focused => {
+                    // Pairs and closers have rules of their own.
+                    Event::Text(t) if mine => {
                         let mut cs = t.chars();
                         match (cs.next(), cs.next()) {
                             (Some(c), None) if "([{\"')]}".contains(c) => Some(Act::Type(c)),
-                            _ => None,
+                            _ => {
+                                let t: String = t.chars().filter(|c| !c.is_control()).collect();
+                                (!t.is_empty()).then_some(Act::Insert(t))
+                            }
                         }
                     }
+                    Event::Copy if mine => Some(Act::Copy),
+                    Event::Cut if mine => Some(Act::Cut),
+                    Event::Paste(t) if mine => Some(Act::PasteText(t.clone())),
+                    Event::Ime(ev) if mine => match ev {
+                        ImeEvent::Preedit { text, .. } => Some(Act::Preedit(text.clone())),
+                        ImeEvent::Commit(t) => Some(Act::Insert(t.clone())),
+                        _ => None,
+                    },
                     _ => None,
                 };
                 match act {
@@ -884,11 +1164,9 @@ impl Editor {
                 if self.dirty() {
                     self.disk_changed = true;
                 } else {
-                    let keep = self.cursor(&ctx);
+                    let keep = self.cursor();
                     self.reload();
-                    if let Some(k) = keep {
-                        self.set_cursor(&ctx, k);
-                    }
+                    self.set_cursor(keep);
                 }
             }
             ctx.request_repaint_after_secs(1.0);
@@ -898,7 +1176,7 @@ impl Editor {
         let mut area = rect;
         let mut bar_focused = false;
         let mut bar_act: Option<(bool, bool, bool)> = None; // (submitted, shift, alt)
-        let cur = self.cursor(&ctx).unwrap_or(0..0);
+        let cur = self.cursor();
         // The match to show while the query is typed: the first at or after the cursor.
         let mut peek: Option<Range<usize>> = None;
         if let Some(bar) = &mut self.bar {
@@ -911,7 +1189,7 @@ impl Editor {
             let finding = bar.mode != BarMode::Line;
             let opts_before = bar.opts;
             let hits = if finding {
-                edit::find_all(&self.text, &bar.query, bar.opts)
+                edit::find_all(self.buf.text(), &bar.query, bar.opts)
             } else {
                 Vec::new()
             };
@@ -1079,7 +1357,7 @@ impl Editor {
             bar.focus = None;
             // Typing in Find goes to the first match from where the cursor was.
             if finding && (q.changed || bar.opts != opts_before) {
-                let hits = edit::find_all(&self.text, &bar.query, bar.opts);
+                let hits = edit::find_all(self.buf.text(), &bar.query, bar.opts);
                 peek = hits
                     .iter()
                     .find(|h| h.start >= bar.current.as_ref().unwrap_or(&cur).start)
@@ -1108,7 +1386,7 @@ impl Editor {
             }
         }
         if let Some(h) = peek {
-            self.set_cursor(&ctx, h.clone());
+            self.set_cursor(h.clone());
             self.jump = Some(h);
             self.jump_quiet = true;
             // The count and the lit match read the cursor: show them again.
@@ -1118,7 +1396,7 @@ impl Editor {
             Some((false, ..)) => {
                 // The editor picks up where Find was.
                 if let Some(h) = self.bar.take().and_then(|b| b.current) {
-                    self.set_cursor(&ctx, h);
+                    self.set_cursor(h);
                 }
                 self.focus(&ctx);
             }
@@ -1127,36 +1405,47 @@ impl Editor {
         }
 
         // egui lets go of focus on Escape before anything here runs: Escape
-        // closes what's open and the editor keeps the keys.
+        // closes what's open (then goes back to one caret) and the editor
+        // keeps the keys.
         let escaped = self.had_focus && !bar_focused && ctx.input(|i| i.key_pressed(Key::Escape));
         if escaped {
             self.focus(&ctx);
             if self.popup.take().is_none()
                 && self.sig.take().is_none()
                 && self.hover.take().is_none()
+                && !self.buf.single()
             {
                 self.bar = None;
             }
         }
+        if std::mem::take(&mut self.refocus) {
+            self.focus(&ctx);
+        }
         let focused = escaped || ctx.memory(|m| m.has_focus(self.id));
+        if focused {
+            // Tab and the arrows are the text's, not for moving focus.
+            let keep = EventFilter {
+                tab: true,
+                horizontal_arrows: true,
+                vertical_arrows: true,
+                escape: false,
+            };
+            ctx.memory_mut(|m| m.set_focus_lock_filter(self.id, keep));
+        }
         let before = self.version;
-        let mut acts = self.keys(ui, focused, bar_focused);
+        let sels_before = self.buf.sels().to_vec();
+        let rows = ((area.height() / CH).floor() as usize)
+            .saturating_sub(1)
+            .max(1);
+        let mut acts = self.keys(ui, focused, bar_focused, rows);
         if let Some(a) = self.queued.take() {
             acts.insert(0, a);
             self.focus(&ctx);
         }
-        let mut typed: Vec<char> = ui.input(|i| {
-            i.events
-                .iter()
-                .filter_map(|e| match e {
-                    Event::Text(t) if focused => Some(t.chars().collect::<Vec<_>>()),
-                    _ => None,
-                })
-                .flatten()
-                .collect()
-        });
+        // What was typed, for completion and signature help.
+        let mut typed: Vec<char> = Vec::new();
         for act in acts {
-            let sel = self.cursor(&ctx).unwrap_or(0..0);
+            let sel = self.cursor();
             match act {
                 Act::Save => match self.save() {
                     Ok(()) => {
@@ -1168,7 +1457,7 @@ impl Editor {
                     }
                 },
                 Act::Bar(mode) => {
-                    let pick = self.selection(&ctx).filter(|s| !s.contains('\n'));
+                    let pick = self.selection().filter(|s| !s.contains('\n'));
                     let bar = self.bar.get_or_insert(Bar {
                         mode,
                         query: String::new(),
@@ -1197,50 +1486,27 @@ impl Editor {
                     self.open_popup(start, at);
                 }
                 Act::Signature => self.ask_signature(sel.end),
-                Act::Unpair => {
-                    if let Some(c) = edit::unpair(&self.text, sel.start) {
-                        self.apply(&ctx, &c);
-                    }
-                }
                 Act::Problem(forward) => {
                     let at = self.pos_of(sel.end);
                     self.next_problem(at, forward);
                 }
-                Act::Comment => {
-                    let c = edit::toggle_comment(&self.text, sel, self.lang.line_comment());
-                    self.apply(&ctx, &c);
+                Act::Comment => self.buf.comment(self.lang.line_comment()),
+                Act::Copy => {
+                    if let Some(t) = self.buf.copy_text() {
+                        ctx.copy_text(t);
+                    }
                 }
-                Act::Cut | Act::Copy => {
-                    if !sel.is_empty() {
-                        let s: String = self.text.chars().skip(sel.start).take(sel.len()).collect();
-                        ctx.copy_text(s);
-                        if matches!(act, Act::Cut) {
-                            let c = Change {
-                                range: sel.clone(),
-                                text: String::new(),
-                                select: sel.start..sel.start,
-                            };
-                            self.apply(&ctx, &c);
-                        }
+                Act::Cut => {
+                    if let Some(t) = self.buf.cut() {
+                        ctx.copy_text(t);
                     }
                 }
                 Act::Paste => match arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
-                    Ok(t) => {
-                        let t = t.replace("\r\n", "\n");
-                        let end = sel.start + t.chars().count();
-                        let c = Change {
-                            range: sel.clone(),
-                            text: t,
-                            select: end..end,
-                        };
-                        self.apply(&ctx, &c);
-                    }
+                    Ok(t) => self.buf.paste(&t),
                     Err(e) => self.problem = Some(format!("can't paste: {e}")),
                 },
-                Act::Shift(out) => {
-                    let c = edit::shift_lines(&self.text, sel, out);
-                    self.apply(&ctx, &c);
-                }
+                Act::PasteText(t) => self.buf.paste(&t),
+                Act::Shift(out) => self.buf.shift(out),
                 Act::Hover => {
                     self.sync();
                     let at = sel.end;
@@ -1276,41 +1542,53 @@ impl Editor {
                         }
                     }
                 }
-                Act::Accept => self.accept(&ctx, sel.end),
+                Act::Accept => self.accept(self.buf.primary().head),
                 Act::Newline => {
-                    let c = edit::newline(self.lang, &self.text, sel);
-                    self.apply(&ctx, &c);
+                    self.buf.newline(self.lang);
                     self.popup = None;
                 }
-                Act::Tab | Act::Untab => {
-                    let multi = self
-                        .text
-                        .chars()
-                        .skip(sel.start)
-                        .take(sel.len())
-                        .any(|c| c == '\n');
-                    let c = if matches!(act, Act::Untab) || multi {
-                        edit::shift_lines(&self.text, sel, matches!(act, Act::Untab))
-                    } else {
-                        edit::tab(&self.text, sel.start)
-                    };
-                    self.apply(&ctx, &c);
-                }
+                Act::Tab => self.buf.tab(),
+                Act::Untab => self.buf.shift(true),
                 Act::Type(ch) => {
-                    let c = edit::typed(&self.text, sel.clone(), ch).unwrap_or(Change {
-                        range: sel.clone(),
-                        text: ch.to_string(),
-                        select: sel.start + 1..sel.start + 1,
-                    });
-                    self.apply(&ctx, &c);
+                    self.buf.type_char(ch);
                     typed.push(ch);
                 }
+                Act::Insert(t) => {
+                    self.preedit = None;
+                    if !t.is_empty() {
+                        self.buf.insert(&t);
+                        typed.extend(t.chars());
+                    }
+                }
+                Act::Preedit(t) => self.preedit = (!t.is_empty()).then_some(t),
+                Act::Move(to, extend) => self.buf.move_to(to, extend),
+                Act::Backspace => self.buf.backspace(),
+                Act::Delete => self.buf.delete(),
+                Act::DeleteWord(back) => self.buf.delete_word(back),
+                Act::Undo => {
+                    self.buf.undo();
+                }
+                Act::Redo => {
+                    self.buf.redo();
+                }
+                Act::SelectAll => self.buf.select_all(),
+                Act::NextMatch => {
+                    self.buf.next_match();
+                }
+                Act::AllMatches => self.buf.all_matches(),
+                Act::CaretVertical(down) => self.buf.add_caret_vertical(down),
+                Act::Rename => self.start_rename(),
             }
+            self.catch_up();
+        }
+        if self.buf.sels() != sels_before.as_slice() {
+            self.follow = Some(self.buf.primary().head);
+            self.moved_at = now;
         }
 
         // Highlighting, kept until the text changes.
         if self.spans.0 != self.version {
-            self.spans = (self.version, highlight::spans(self.lang, &self.text));
+            self.spans = (self.version, highlight::spans(self.lang, self.buf.text()));
         }
         let lines = self.lines().clone();
         let digits = lines.count().to_string().len().max(3);
@@ -1321,18 +1599,14 @@ impl Editor {
         );
         let body = Rect::from_min_max(Pos2::new(gutter.max.x, area.min.y), area.max);
         ui.painter().rect_filled(area, 0.0, p.bg);
-
-        // The layouter colours from the cached spans.
-        let spans = self.spans.1.clone();
-        let mut layouter = move |ui: &Ui, buf: &dyn TextBuffer, _wrap: f32| -> Arc<egui::Galley> {
-            ui.fonts_mut(|f| f.layout_job(job(buf.as_str(), &spans, &p)))
-        };
+        let galley = ui.fonts_mut(|f| f.layout_job(job(self.buf.text(), &self.spans.1, &p)));
 
         let jump = self.jump.take();
         let quiet = std::mem::take(&mut self.jump_quiet);
         let follow = self.follow.take();
         if let Some(j) = &jump {
-            self.set_cursor(&ctx, j.clone());
+            self.set_cursor(j.clone());
+            self.moved_at = now;
             if !quiet {
                 self.focus(&ctx);
             }
@@ -1344,56 +1618,48 @@ impl Editor {
                 .max_rect(body)
                 .id_salt(self.id.with("body")),
         );
-        let rows = (body.height() / CH).floor().max(1.0) as usize;
-        let mut bg_idx = None;
-        let mut te_out = None;
+        let mut placed = None;
         egui::ScrollArea::both()
             .id_salt(self.id.with("scroll"))
             .auto_shrink([false, false])
             .show(&mut child, |ui| {
-                bg_idx = Some(ui.painter().add(Shape::Noop));
-                let o = egui::TextEdit::multiline(&mut self.text)
-                    .id(self.id)
-                    .code_editor()
-                    .lock_focus(true)
-                    .frame(Frame::NONE)
-                    .margin(Margin::symmetric(4, 0))
-                    .desired_width(f32::INFINITY)
-                    .desired_rows(rows)
-                    .layouter(&mut layouter)
-                    .show(ui);
+                let size = Vec2::new(
+                    (galley.size().x + 2.0 * PAD + 2.0 * CW).max(ui.available_width()),
+                    galley.size().y.max(ui.available_height()),
+                );
+                let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                let resp = ui.interact(rect, self.id, Sense::click_and_drag());
+                let origin = rect.min + Vec2::new(PAD, 0.0);
+                self.pointer(ui, &resp, &galley, origin);
+                let at = |i: usize| {
+                    galley
+                        .pos_from_cursor(CCursor::new(i))
+                        .translate(origin.to_vec2())
+                };
                 if let Some(j) = &jump {
-                    let r = o
-                        .galley
-                        .pos_from_cursor(CCursor::new(j.start))
-                        .translate(o.galley_pos.to_vec2());
                     ui.scroll_to_rect(
-                        r.expand2(Vec2::new(4.0 * CW, 2.0 * CH)),
+                        at(j.start).expand2(Vec2::new(4.0 * CW, 2.0 * CH)),
                         Some(Align::Center),
                     );
                 }
-                if let Some(at) = follow {
-                    let r = o
-                        .galley
-                        .pos_from_cursor(CCursor::new(at))
-                        .translate(o.galley_pos.to_vec2());
-                    ui.scroll_to_rect(r.expand2(Vec2::new(2.0 * CW, 0.0)), None);
+                if let Some(i) = follow {
+                    ui.scroll_to_rect(at(i).expand2(Vec2::new(2.0 * CW, 0.0)), None);
                 }
-                te_out = Some(o);
+                // Dragging past the edge scrolls along.
+                if self.drag.is_some() && resp.dragged() {
+                    ui.scroll_to_rect(at(self.buf.primary().head), None);
+                }
+                placed = Some((resp, origin, ui.painter().clone()));
             });
-        let Some(o) = te_out else { return out };
-        let resp = o.response.response.clone();
+        let Some((resp, origin, text_painter)) = placed else {
+            return out;
+        };
         self.had_focus = resp.has_focus();
-        if resp.changed() {
-            self.changed();
-        }
         let edited = self.version != before;
         if edited {
             self.mark = None;
         }
-        let cursor = o.cursor_range.map(|r| r.primary.index.0).unwrap_or(0);
-        let galley = o.galley.clone();
-        let origin = o.galley_pos;
+        let cursor = self.buf.primary().head;
         let clip = body;
         let at = |idx: usize| {
             galley
@@ -1408,7 +1674,7 @@ impl Editor {
         let last = ((((clip.max.y - origin.y) / row_h).ceil()) as usize).min(lines.count());
         let line_y = |l: usize| origin.y + l as f32 * row_h;
 
-        // Behind the text: the cursor's line, the marked line, find hits.
+        // Behind the text: the caret's line, the marked line, find hits.
         let mut bg: Vec<Shape> = Vec::new();
         let full = |l: usize, c: Color32| {
             Shape::rect_filled(
@@ -1429,7 +1695,7 @@ impl Editor {
         if let Some(bar) = &self.bar
             && bar.mode != BarMode::Line
         {
-            for h in edit::find_all(&self.text, &bar.query, bar.opts) {
+            for h in edit::find_all(self.buf.text(), &bar.query, bar.opts) {
                 let l = lines.line_of(h.start);
                 if l >= first && l <= last {
                     let r = at(h.start).union(at(h.end));
@@ -1447,13 +1713,71 @@ impl Editor {
                 }
             }
         }
-        if let Some(i) = bg_idx {
-            child.painter().set(i, Shape::Vec(bg));
+        text_painter.extend(bg);
+
+        // The text, with the selections painted into a copy of it.
+        let visuals = ui.visuals().clone();
+        let mut shown = galley.clone();
+        for s in self.buf.sels().iter().filter(|s| !s.is_empty()) {
+            let r = s.range();
+            let range = CCursorRange::two(CCursor::new(r.start), CCursor::new(r.end));
+            paint_text_selection(&mut shown, &visuals, &range, None);
         }
+        text_painter.galley(origin, shown, p.fg);
+
+        // The carets, blinking together, steady for a moment after a move.
+        let caret_rect =
+            |i: usize| cursor_rect(&galley, &CCursor::new(i), row_h).translate(origin.to_vec2());
+        let primary_rect = caret_rect(cursor);
+        if focused && self.preedit.is_none() {
+            let c = &visuals.text_cursor;
+            let on = if c.blink {
+                let total = (c.on_duration + c.off_duration) as f64;
+                let t = (now - self.moved_at) % total;
+                let wake = if t < c.on_duration as f64 {
+                    c.on_duration as f64 - t
+                } else {
+                    total - t
+                };
+                ctx.request_repaint_after_secs(wake as f32);
+                t < c.on_duration as f64
+            } else {
+                true
+            };
+            if on {
+                for s in self.buf.sels() {
+                    paint_cursor_end(&text_painter, &visuals, caret_rect(s.head));
+                }
+            }
+        }
+        // An input method's text in the making, over the text at the caret.
+        if let Some(pre) = &self.preedit {
+            let r = Rect::from_min_size(
+                primary_rect.min + Vec2::new(1.5, 1.5),
+                Vec2::new(width(pre) as f32 * CW, row_h),
+            );
+            let term = Term::new(text_painter.clone());
+            term.fill(r, p.bg_raised);
+            term.text(r.min, pre, Ink::new(p.fg).underline());
+        }
+        if focused {
+            let to_global = ctx
+                .layer_transform_to_global(text_painter.layer_id())
+                .unwrap_or_default();
+            ctx.output_mut(|o| {
+                o.ime = Some(egui::output::IMEOutput {
+                    purpose: egui::IMEPurpose::Normal,
+                    rect: to_global * clip,
+                    cursor_rect: to_global * primary_rect,
+                    should_interrupt_composition: false,
+                });
+            });
+        }
+        self.accessibility(&ctx, &resp, &galley, origin);
 
         let painter = ui.painter_at(clip);
         // The bracket matching the one by the cursor.
-        if focused && let Some((a, b)) = edit::matching_bracket(&self.text, cursor) {
+        if focused && let Some((a, b)) = edit::matching_bracket(self.buf.text(), cursor) {
             for i in [a, b] {
                 let r = at(i);
                 let r = Rect::from_min_size(r.min, Vec2::new(CW, CH));
@@ -1520,7 +1844,7 @@ impl Editor {
         }
 
         // ctrl+click: go to definition.
-        if resp.clicked() && ui.input(|i| i.modifiers.command) {
+        if resp.clicked() && ui.input(|i| i.modifiers.command && !i.modifiers.alt) {
             self.sync();
             let pos = self.pos_of(cursor);
             self.def = Some(self.service.definition(pos));
@@ -1591,14 +1915,103 @@ impl Editor {
         }
         self.hover_card(&ctx, &p, &resp, &galley, origin, &lines, screen);
         self.context_menu(&ctx, &resp, &galley, origin);
+        self.rename_box(&ctx, &p, &galley, origin);
         out
+    }
+
+    /// The mouse on the text: a press places the caret (alt adds one,
+    /// shift extends the selection), double and triple clicks take a word
+    /// and a line, and a drag selects (with alt+shift, a column).
+    fn pointer(&mut self, ui: &Ui, resp: &egui::Response, galley: &egui::Galley, origin: Pos2) {
+        if resp.hovered() || self.drag.is_some() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+        }
+        let (pressed, down, m, now) = ui.input(|i| {
+            (
+                i.pointer.primary_pressed(),
+                i.pointer.primary_down(),
+                i.modifiers,
+                i.time,
+            )
+        });
+        if !down {
+            self.drag = None;
+        }
+        let Some(pos) = ui.input(|i| i.pointer.interact_pos()) else {
+            return;
+        };
+        let idx = galley
+            .cursor_from_pos(pos - origin)
+            .index
+            .0
+            .min(self.buf.len());
+        let line = self.lines().line_of(idx);
+        let col = ((pos.x - origin.x) / CW).round().max(0.0) as usize;
+        if resp.double_clicked() && !m.alt {
+            let w = self.buf.word_range(idx);
+            self.buf.select(w);
+            self.drag = None;
+        } else if resp.triple_clicked() && !m.alt {
+            let r = self.buf.line_full(idx);
+            self.buf.select(r);
+            self.drag = None;
+        } else if pressed && resp.hovered() {
+            resp.request_focus();
+            if m.alt && m.shift {
+                self.buf.column((line, col), (line, col));
+                self.drag = Some(Drag::Column(line, col));
+            } else {
+                if m.alt {
+                    self.buf.add_caret(idx);
+                } else if m.shift {
+                    self.buf.extend_to(idx);
+                } else {
+                    self.buf.select(idx..idx);
+                }
+                self.drag = Some(Drag::Extend);
+            }
+        } else if down && resp.dragged() {
+            match self.drag {
+                Some(Drag::Extend) => self.buf.extend_to(idx),
+                Some(Drag::Column(l, c)) => self.buf.column((l, c), (line, col)),
+                None => return,
+            }
+        } else {
+            return;
+        }
+        self.moved_at = now;
+    }
+
+    /// What a screen reader is told: a text field, its text and where the
+    /// caret is.
+    fn accessibility(
+        &self,
+        ctx: &Context,
+        resp: &egui::Response,
+        galley: &Arc<egui::Galley>,
+        origin: Pos2,
+    ) {
+        resp.widget_info(|| egui::WidgetInfo::text_edit(true, "", self.buf.text(), ""));
+        ctx.accesskit_node_builder(self.id, |b| {
+            b.set_role(egui::accesskit::Role::MultilineTextInput);
+        });
+        let s = self.buf.primary();
+        egui::text_selection::accesskit_text::update_accesskit_for_text_widget(
+            ctx,
+            self.id,
+            Some(CCursorRange::two(
+                CCursor::new(s.anchor),
+                CCursor::new(s.head),
+            )),
+            egui::emath::TSTransform::from_translation(origin.to_vec2()),
+            galley,
+        );
     }
 
     fn bar_submit(&mut self, ctx: &Context, back: bool, all: bool) {
         let Some(bar) = &self.bar else { return };
         let (mode, query, with, opts) = (bar.mode, bar.query.clone(), bar.with.clone(), bar.opts);
-        let cursor = self.cursor(ctx).unwrap_or(0..0);
-        let sel = bar.current.clone().unwrap_or(cursor);
+        let sel = bar.current.clone().unwrap_or(self.cursor());
         // Enter takes focus from a one-line field: give it back, whatever happens.
         if let Some(b) = &mut self.bar {
             b.focus = Some(mode == BarMode::Replace);
@@ -1620,24 +2033,23 @@ impl Editor {
                 }
             }
             BarMode::Find | BarMode::Replace => {
-                let hits = edit::find_all(&self.text, &query, opts);
+                let hits = edit::find_all(self.buf.text(), &query, opts);
                 if hits.is_empty() {
                     return;
                 }
                 if mode == BarMode::Replace && all {
-                    for h in hits.iter().rev() {
-                        edit::apply(
-                            &mut self.text,
-                            &Change {
-                                range: h.clone(),
-                                text: with.clone(),
-                                select: 0..0,
-                            },
-                        );
-                    }
-                    self.changed();
-                    // The cursor stays near where it was, inside the new text.
-                    self.set_cursor(ctx, sel.start..sel.start);
+                    self.buf.select(sel.start..sel.start);
+                    let changes = hits
+                        .iter()
+                        .map(|h| Change {
+                            range: h.clone(),
+                            text: with.clone(),
+                            select: 0..0,
+                        })
+                        .collect();
+                    // One undo step; the caret stays near where it was.
+                    self.buf.apply(changes);
+                    self.catch_up();
                     if let Some(b) = &mut self.bar {
                         b.current = None;
                     }
@@ -1650,12 +2062,12 @@ impl Editor {
                         text: with.clone(),
                         select: 0..0,
                     };
-                    edit::apply(&mut self.text, &c);
-                    self.changed();
+                    self.buf.apply(vec![c]);
+                    self.catch_up();
                     let n = with.chars().count();
                     from = sel.start + n..sel.start + n;
                 }
-                let hits = edit::find_all(&self.text, &query, opts);
+                let hits = edit::find_all(self.buf.text(), &query, opts);
                 let next = if back {
                     hits.iter()
                         .rev()
@@ -1666,7 +2078,7 @@ impl Editor {
                 };
                 if let Some(h) = next {
                     let h = h.clone();
-                    self.set_cursor(ctx, h.clone());
+                    self.set_cursor(h.clone());
                     self.jump = Some(h.clone());
                     // Quietly: the Enter that got here is still in this frame's input,
                     // and a focused editor would type it over the match.
@@ -1874,7 +2286,7 @@ impl Editor {
             if let Some(pp) = &mut self.popup {
                 pp.sel = k;
             }
-            self.accept(ctx, cursor);
+            self.accept(cursor);
             self.focus(ctx);
         }
     }
@@ -1894,10 +2306,10 @@ impl Editor {
             && let Some(ptr) = resp.interact_pointer_pos()
         {
             let idx = galley.cursor_from_pos(ptr - origin).index.0;
-            let sel = self.cursor(ctx).unwrap_or(idx..idx);
+            let sel = self.cursor();
             let inside = !sel.is_empty() && (sel.start..=sel.end).contains(&idx);
             if !inside {
-                self.set_cursor(ctx, idx..idx);
+                self.set_cursor(idx..idx);
             }
             ctx.memory_mut(|m| m.surrender_focus(self.id));
             self.menu_open = true;
@@ -1955,6 +2367,11 @@ impl Editor {
         lines: &Lines,
         screen: Rect,
     ) {
+        // Not over the rename field.
+        if self.rename.is_some() {
+            self.hover = None;
+            return;
+        }
         let pointer = ctx.pointer_hover_pos();
         // The pointer on a card that scrolls keeps it, to scroll it.
         let on_card = pointer.is_some_and(|p| card::over_card(ctx, p));
@@ -1965,8 +2382,8 @@ impl Editor {
             .map(|h| (h.word.clone(), h.pinned));
         let (idx, near) = if let Some((word, pinned)) = held {
             // F1's card goes when the cursor leaves its word.
-            let cursor = self.cursor(ctx).map(|r| r.end);
-            if pinned && !on_card && cursor.is_none_or(|c| !(word.start..=word.end).contains(&c)) {
+            let cursor = self.buf.primary().head;
+            if pinned && !on_card && !(word.start..=word.end).contains(&cursor) {
                 self.hover = None;
                 return;
             }

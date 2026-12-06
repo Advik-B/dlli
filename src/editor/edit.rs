@@ -1,5 +1,5 @@
-//! The editor's text rules, apart from any drawing: what Enter, Tab,
-//! ctrl+/ and the pairs do, snippet text, bracket matching and finding.
+//! The editor's text rules, apart from any drawing: what Enter, Tab and
+//! the pairs do, snippet text, bracket matching and finding.
 //! Positions are char indices.
 
 use std::ops::Range;
@@ -21,30 +21,12 @@ pub fn chars(s: &str) -> Vec<char> {
     s.chars().collect()
 }
 
-/// A char index -> byte index in `s`.
-pub fn byte_of(s: &str, idx: usize) -> usize {
-    s.char_indices().nth(idx).map(|(b, _)| b).unwrap_or(s.len())
-}
-
-/// Applies a change to `s`.
-pub fn apply(s: &mut String, c: &Change) {
-    let (a, b) = (byte_of(s, c.range.start), byte_of(s, c.range.end));
-    s.replace_range(a..b, &c.text);
-}
-
 /// Where line `idx` is in starts at (its first char).
 fn line_start(c: &[char], idx: usize) -> usize {
     c[..idx.min(c.len())]
         .iter()
         .rposition(|&ch| ch == '\n')
         .map_or(0, |p| p + 1)
-}
-
-fn line_end(c: &[char], idx: usize) -> usize {
-    c[idx.min(c.len())..]
-        .iter()
-        .position(|&ch| ch == '\n')
-        .map_or(c.len(), |p| idx + p)
 }
 
 /// Snippet text (`${1:x}`, `$1`, `$0`) as plain text, and what to select:
@@ -118,93 +100,6 @@ pub fn expand_snippet(s: &str) -> (String, Range<usize>) {
     stops.sort_by_key(|(k, _)| if *k == 0 { u32::MAX } else { *k });
     let select = stops.into_iter().next().map_or(n..n, |(_, r)| r);
     (out, select)
-}
-
-/// ctrl+/: comments out the lines `sel` touches, or uncomments them when
-/// they all already are.
-pub fn toggle_comment(text: &str, sel: Range<usize>, prefix: &str) -> Change {
-    let c = chars(text);
-    let start = line_start(&c, sel.start);
-    // A selection ending at a line's start leaves that line alone.
-    let last = if sel.end > sel.start && sel.end > 0 && c.get(sel.end - 1) == Some(&'\n') {
-        sel.end - 1
-    } else {
-        sel.end
-    };
-    let end = line_end(&c, last.max(start));
-    let block: String = c[start..end].iter().collect();
-    let lines: Vec<&str> = block.split('\n').collect();
-    fn code(l: &&&str) -> bool {
-        !l.trim().is_empty()
-    }
-    let all = lines
-        .iter()
-        .filter(code)
-        .all(|l| l.trim_start().starts_with(prefix));
-    let indent = lines
-        .iter()
-        .filter(code)
-        .map(|l| l.chars().take_while(|c| *c == ' ' || *c == '\t').count())
-        .min()
-        .unwrap_or(0);
-    let out: Vec<String> = lines
-        .iter()
-        .map(|l| {
-            if l.trim().is_empty() {
-                return (*l).to_owned();
-            }
-            if all {
-                let lead = l.len() - l.trim_start().len();
-                let rest = &l[lead + prefix.len()..];
-                format!("{}{}", &l[..lead], rest.strip_prefix(' ').unwrap_or(rest))
-            } else {
-                let at = byte_of(l, indent);
-                format!("{}{prefix} {}", &l[..at], &l[at..])
-            }
-        })
-        .collect();
-    let text = out.join("\n");
-    let len = text.chars().count();
-    Change {
-        range: start..end,
-        select: start..start + len,
-        text,
-    }
-}
-
-/// Tab / shift+Tab over a selection of lines: indents or outdents each.
-pub fn shift_lines(text: &str, sel: Range<usize>, out: bool) -> Change {
-    let c = chars(text);
-    let start = line_start(&c, sel.start);
-    let last = if sel.end > sel.start && c.get(sel.end - 1) == Some(&'\n') {
-        sel.end - 1
-    } else {
-        sel.end
-    };
-    let end = line_end(&c, last.max(start));
-    let block: String = c[start..end].iter().collect();
-    let pad = " ".repeat(TAB);
-    let lines: Vec<String> = block
-        .split('\n')
-        .map(|l| {
-            if out {
-                let n = l.chars().take(TAB).take_while(|c| *c == ' ').count();
-                let n = if n == 0 && l.starts_with('\t') { 1 } else { n };
-                l[n..].to_owned()
-            } else if l.is_empty() {
-                String::new()
-            } else {
-                format!("{pad}{l}")
-            }
-        })
-        .collect();
-    let text = lines.join("\n");
-    let len = text.chars().count();
-    Change {
-        range: start..end,
-        select: start..start + len,
-        text,
-    }
 }
 
 /// Tab with no selection: spaces to the next tab stop.
@@ -440,8 +335,9 @@ mod tests {
     use super::*;
 
     fn run(text: &str, c: &Change) -> String {
+        let at = |i: usize| text.char_indices().nth(i).map_or(text.len(), |(b, _)| b);
         let mut s = text.to_owned();
-        apply(&mut s, c);
+        s.replace_range(at(c.range.start)..at(c.range.end), &c.text);
         s
     }
 
@@ -460,16 +356,6 @@ mod tests {
     }
 
     #[test]
-    fn comments() {
-        let t = "a = 1\n  b = 2\n\nc";
-        let c = toggle_comment(t, 0..9, "--");
-        assert_eq!(run(t, &c), "-- a = 1\n--   b = 2\n\nc");
-        let t2 = run(t, &c);
-        let c2 = toggle_comment(&t2, 0..12, "--");
-        assert_eq!(run(&t2, &c2), t);
-    }
-
-    #[test]
     fn indents() {
         let lua = "if x then";
         let c = newline(Lang::Lua, lua, 9..9);
@@ -481,11 +367,7 @@ mod tests {
         let c = newline(Lang::C, "struct S {}", 10..10);
         assert_eq!(run("struct S {}", &c), "struct S {\n    \n}");
         assert_eq!(c.select, 15..15);
-        assert_eq!(
-            run("ab\ncd", &shift_lines("ab\ncd", 0..4, false)),
-            "    ab\n    cd"
-        );
-        assert_eq!(run("    ab", &shift_lines("    ab", 0..1, true)), "ab");
+        // Indenting lines is the buffer's now (widget.rs tests it).
         assert_eq!(tab("ab", 2).text, "  ");
     }
 

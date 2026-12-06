@@ -9,3 +9,4 @@ pub mod lua;
 pub mod service;
 pub mod text;
 pub mod view;
+pub mod widget;
