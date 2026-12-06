@@ -781,6 +781,11 @@ mod tests {
         at.sort();
         assert_eq!(at, vec![(1, 6), (2, 6), (2, 10)]);
         assert_eq!(elsewhere, 0);
-        let _ = std::fs::remove_dir_all(&dir);
+        // The server works in `dir`: the folder goes once the server has.
+        drop(s);
+        let until = Instant::now() + Duration::from_secs(5);
+        while std::fs::remove_dir_all(&dir).is_err() && dir.exists() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 }

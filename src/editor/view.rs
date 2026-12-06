@@ -2620,10 +2620,20 @@ mod tests {
     use super::*;
     use crate::editor::c::CService;
 
-    fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("dlli-editor-{}", std::process::id()));
+    /// A test's own folder in %TEMP%, gone when this is dropped.
+    struct Scratch(PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn scratch(name: &str) -> (Scratch, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("dlli-editor-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        dir.join(name)
+        let path = dir.join(name);
+        (Scratch(dir), path)
     }
 
     fn editor(path: &Path) -> Editor {
@@ -2632,7 +2642,7 @@ mod tests {
 
     #[test]
     fn autosave_waits_then_keeps_crlf() {
-        let path = scratch("crlf.h");
+        let (_dir, path) = scratch("crlf.h");
         std::fs::write(&path, "int a;\r\nint b;\r\n").unwrap();
         let mut e = editor(&path);
         assert_eq!(e.text(), "int a;\nint b;\n");
@@ -2648,7 +2658,7 @@ mod tests {
 
     #[test]
     fn disk_change_holds_autosave_until_keep_mine() {
-        let path = scratch("keep.h");
+        let (_dir, path) = scratch("keep.h");
         std::fs::write(&path, "int a;\n").unwrap();
         let mut e = editor(&path);
         e.set_text("int mine;\n".into());
