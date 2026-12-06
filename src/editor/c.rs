@@ -5,6 +5,8 @@
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, Sender};
 
 use super::edit::{FindOpts, find_all};
 use super::highlight::{self, Kind, Lang};
@@ -47,16 +49,85 @@ struct Source {
 }
 
 pub struct CService {
-    ptr: u32,
     path: PathBuf,
     text: String,
     /// The prelude and, for a module's own file, `common.h`: read before it.
     before: Vec<Source>,
     /// The module's exports, offered while they aren't declared.
     exports: Vec<String>,
+    /// What `before` declares, read once.
+    base: Arc<TypeDb>,
     db: TypeDb,
     next: u64,
     out: Vec<Answer>,
+    /// Big files are read on a thread, so typing doesn't wait for it.
+    worker: Option<Worker>,
+}
+
+/// Text past this many bytes is read on the worker thread.
+const INLINE: usize = 64 * 1024;
+
+/// A thread that reads the newest text it's sent, skipping any it has
+/// fallen behind on.
+struct Worker {
+    tx: Sender<(u64, String)>,
+    rx: Receiver<(u64, TypeDb, Vec<Diag>)>,
+    /// The last text sent, and the last one answered, by number.
+    sent: u64,
+    answered: u64,
+}
+
+impl Worker {
+    fn new(base: Arc<TypeDb>) -> Self {
+        let (tx, jobs) = mpsc::channel::<(u64, String)>();
+        let (done, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("dlli-c-service".into())
+            .spawn(move || {
+                while let Ok(mut job) = jobs.recv() {
+                    while let Ok(newer) = jobs.try_recv() {
+                        job = newer;
+                    }
+                    let (db, diags) = read(&base, &job.1);
+                    if done.send((job.0, db, diags)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .expect("a thread starts");
+        Self {
+            tx,
+            rx,
+            sent: 0,
+            answered: 0,
+        }
+    }
+}
+
+/// `text` read after `base`, and its errors as diagnostics.
+fn read(base: &TypeDb, text: &str) -> (TypeDb, Vec<Diag>) {
+    let mut db = base.clone();
+    let lines = Lines::new(text);
+    let diags = match cparse::parse(&mut db, text, Mode::C) {
+        Ok(()) => Vec::new(),
+        Err(es) => es
+            .into_iter()
+            .map(|e| {
+                let l = e.line.saturating_sub(1) as usize;
+                let r = lines.line_range(l);
+                // The whole line, from its first non-space.
+                let indent = lines.indent(l).chars().count();
+                let start = lines.pos(r.start + indent.min(r.len()));
+                Diag {
+                    start,
+                    end: lines.pos(r.end),
+                    severity: Severity::Error,
+                    message: e.msg,
+                }
+            })
+            .collect(),
+    };
+    (db, diags)
 }
 
 impl CService {
@@ -70,15 +141,20 @@ impl CService {
         if let Some((path, text)) = common {
             before.push(Source { path, text });
         }
+        let mut base = TypeDb::new(ptr);
+        for s in &before {
+            let _ = cparse::parse(&mut base, &s.text, Mode::C);
+        }
         Self {
-            ptr,
             path: PathBuf::new(),
             text: String::new(),
             before,
             exports,
-            db: TypeDb::new(ptr),
+            db: base.clone(),
+            base: Arc::new(base),
             next: 1,
             out: Vec::new(),
+            worker: None,
         }
     }
 
@@ -88,32 +164,18 @@ impl CService {
         id
     }
 
-    /// Parses everything again and reports the file's errors.
+    /// Reads the file again and reports its errors: at once when it's
+    /// small, from the worker (see `poll`) when it's big.
     fn reparse(&mut self) {
-        let mut db = TypeDb::new(self.ptr);
-        for s in &self.before {
-            let _ = cparse::parse(&mut db, &s.text, Mode::C);
+        if self.text.len() > INLINE {
+            let base = self.base.clone();
+            let w = self.worker.get_or_insert_with(|| Worker::new(base));
+            if w.tx.send((w.sent + 1, self.text.clone())).is_ok() {
+                w.sent += 1;
+            }
+            return;
         }
-        let lines = Lines::new(&self.text);
-        let diags = match cparse::parse(&mut db, &self.text, Mode::C) {
-            Ok(()) => Vec::new(),
-            Err(es) => es
-                .into_iter()
-                .map(|e| {
-                    let l = e.line.saturating_sub(1) as usize;
-                    let r = lines.line_range(l);
-                    // The whole line, from its first non-space.
-                    let indent = lines.indent(l).chars().count();
-                    let start = lines.pos(r.start + indent.min(r.len()));
-                    Diag {
-                        start,
-                        end: lines.pos(r.end),
-                        severity: Severity::Error,
-                        message: e.msg,
-                    }
-                })
-                .collect(),
-        };
+        let (db, diags) = read(&self.base, &self.text);
         self.db = db;
         self.out.push(Answer::Diagnostics(diags));
     }
@@ -686,11 +748,23 @@ impl Service for CService {
     }
 
     fn poll(&mut self) -> Vec<Answer> {
+        if let Some(w) = &mut self.worker {
+            // The newest reading; older ones are already out of date.
+            if let Some((n, db, diags)) = w.rx.try_iter().last() {
+                self.db = db;
+                self.out.push(Answer::Diagnostics(diags));
+                w.answered = n;
+            }
+        }
         std::mem::take(&mut self.out)
     }
 
     fn triggers(&self) -> &'static [char] {
         &[]
+    }
+
+    fn waiting(&self) -> bool {
+        self.worker.as_ref().is_some_and(|w| w.answered < w.sent)
     }
 
     fn status(&self) -> Option<String> {
@@ -701,6 +775,38 @@ impl Service for CService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A big file is read on the worker: its answer comes through `poll`.
+    #[test]
+    fn big_files_are_read_on_a_thread() {
+        let mut s = CService::new(8, None, Vec::new());
+        let mut text = String::new();
+        for i in 0..4000 {
+            text.push_str(&format!(
+                "int __cdecl F{i}(int a, LPCWSTR b);
+"
+            ));
+        }
+        text.push_str(
+            "struct broken(;
+",
+        );
+        assert!(text.len() > INLINE);
+        s.open(Path::new("big.h"), &text);
+        assert!(s.waiting());
+        let start = std::time::Instant::now();
+        let diags = loop {
+            if let Some(Answer::Diagnostics(d)) = s.poll().into_iter().next() {
+                break d;
+            }
+            assert!(start.elapsed().as_secs() < 30, "no answer");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        assert!(!s.waiting());
+        assert_eq!(diags.len(), 1);
+        assert_eq!(diags[0].start.line, 4000);
+        assert!(s.db.funcs.contains_key("F3999"));
+    }
 
     const H: &str = "/// A rectangle.\ntypedef struct SDL_Rect { int x, y; int w, h; } SDL_Rect;\n\
                      #define SDL_INIT_VIDEO 0x20 /**< video */\n\

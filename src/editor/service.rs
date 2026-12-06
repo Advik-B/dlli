@@ -157,4 +157,9 @@ pub trait Service {
     fn saved(&mut self, _text: &str) {}
     /// Files it reads besides the open one changed on disk.
     fn files_changed(&mut self, _paths: &[PathBuf]) {}
+    /// It's working on something it'll answer through `poll`, so the
+    /// editor should keep looking.
+    fn waiting(&self) -> bool {
+        false
+    }
 }

@@ -16,11 +16,11 @@
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant, SystemTime};
 
-use egui::text::{CCursor, CCursorRange, LayoutJob};
-use egui::text_selection::text_cursor_state::cursor_rect;
-use egui::text_selection::visuals::{paint_cursor_end, paint_text_selection};
+use egui::text::{CCursor, CCursorRange};
+use egui::text_selection::visuals::paint_cursor_end;
 use egui::{
     Align, Color32, Context, Event, EventFilter, Id, ImeEvent, Key, Order, Pos2, Rect, Sense,
     Shape, Stroke, Ui, UiBuilder, Vec2,
@@ -31,6 +31,7 @@ use nucleo_matcher::{Config, Matcher, Utf32Str};
 use super::card;
 use super::edit::{self, Change};
 use super::highlight::{self, Kind, Lang};
+use super::layout::{self, Laid, SpanList, Spans};
 use super::service::{Answer, Diag, Item, ItemKind, Replace, Service, Severity, Signature, Target};
 use super::text::{Lines, Pos, is_ident};
 use super::widget::{Buffer, Move};
@@ -45,6 +46,8 @@ const ROWS: usize = 10;
 const PAD: f32 = 4.0;
 /// How long after the last edit the file is saved.
 const AUTOSAVE: Duration = Duration::from_secs(1);
+/// Text up to this many bytes is highlighted as it changes; more, on a thread.
+const HIGHLIGHT_INLINE: usize = 64 * 1024;
 
 struct Popup {
     req: u64,
@@ -242,7 +245,11 @@ pub struct Editor {
     version: u64,
     /// The buffer's version `version` last caught up with.
     seen: u64,
-    spans: (u64, Vec<(Range<usize>, Kind)>),
+    spans: (u64, Spans),
+    /// Highlighting on a thread: (for version, answer).
+    hl: Option<(u64, Receiver<SpanList>)>,
+    /// The widest line, in cells, at a version.
+    widest: (u64, usize),
     /// When the text last changed without the service hearing of it.
     unsent: Option<f64>,
     popup: Option<Popup>,
@@ -341,7 +348,9 @@ impl Editor {
             diags: Vec::new(),
             version: 1,
             seen: 0,
-            spans: (0, Vec::new()),
+            spans: (0, Spans::default()),
+            hl: None,
+            widest: (0, 0),
             unsent: None,
             popup: None,
             hover: None,
@@ -840,12 +849,10 @@ impl Editor {
     }
 
     /// The field F2 opens, under the name: Enter renames, Esc doesn't.
-    fn rename_box(&mut self, ctx: &Context, p: &Palette, galley: &egui::Galley, origin: Pos2) {
+    fn rename_box(&mut self, ctx: &Context, p: &Palette, laid: &Laid, origin: Pos2) {
         let Some(r) = &mut self.rename else { return };
         let id = self.id.with("rename");
-        let word = galley
-            .pos_from_cursor(CCursor::new(r.word.start))
-            .translate(origin.to_vec2());
+        let word = laid.pos(r.word.start).translate(origin.to_vec2());
         let cols = (r.name.chars().count() + 12)
             .max(r.error.as_deref().map_or(0, width) + 2)
             .clamp(28, 72);
@@ -1192,6 +1199,47 @@ impl Editor {
         acts
     }
 
+    /// Brings the highlighting up to the text: at once for a small file,
+    /// on a thread for a big one (seconds of work in a debug build), with
+    /// the last colours up until it's done.
+    fn highlight(&mut self, ctx: &Context) {
+        if let Some((v, rx)) = &self.hl {
+            match rx.try_recv() {
+                Ok(spans) => {
+                    self.spans = (*v, Arc::new(spans));
+                    self.hl = None;
+                }
+                Err(TryRecvError::Empty) => {
+                    ctx.request_repaint_after_secs(0.05);
+                    return;
+                }
+                Err(TryRecvError::Disconnected) => {
+                    // It panicked: not again for this version.
+                    self.spans.0 = *v;
+                    self.hl = None;
+                }
+            }
+        }
+        if self.spans.0 == self.version {
+            return;
+        }
+        if self.buf.text().len() <= HIGHLIGHT_INLINE {
+            let spans = highlight::spans(self.lang, self.buf.text());
+            self.spans = (self.version, Arc::new(spans));
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let (lang, text) = (self.lang, self.buf.text().to_owned());
+        std::thread::Builder::new()
+            .name("dlli-highlight".into())
+            .spawn(move || {
+                let _ = tx.send(highlight::spans(lang, &text));
+            })
+            .expect("a thread starts");
+        self.hl = Some((self.version, rx));
+        ctx.request_repaint_after_secs(0.05);
+    }
+
     /// Draws the editor in `rect`.
     pub fn show(&mut self, ui: &mut Ui, rect: Rect) -> EditorOut {
         let ctx = ui.ctx().clone();
@@ -1204,6 +1252,10 @@ impl Editor {
         };
         if self.save_pending() {
             ctx.request_repaint_after(AUTOSAVE);
+        }
+        if self.service.waiting() {
+            // Its answer comes from another thread.
+            ctx.request_repaint_after_secs(0.05);
         }
 
         // The service hears of edits once typing pauses.
@@ -1648,8 +1700,9 @@ impl Editor {
         }
 
         // Highlighting, kept until the text changes.
-        if self.spans.0 != self.version {
-            self.spans = (self.version, highlight::spans(self.lang, self.buf.text()));
+        self.highlight(&ctx);
+        if self.widest.0 != self.version {
+            self.widest = (self.version, layout::widest(self.buf.text()));
         }
         let lines = self.lines().clone();
         let digits = lines.count().to_string().len().max(3);
@@ -1660,7 +1713,8 @@ impl Editor {
         );
         let body = Rect::from_min_max(Pos2::new(gutter.max.x, area.min.y), area.max);
         ui.painter().rect_filled(area, 0.0, p.bg);
-        let galley = ui.fonts_mut(|f| f.layout_job(job(self.buf.text(), &self.spans.1, &p)));
+        // Laid out a line at a time, as the lines are wanted.
+        let laid = Laid::new(&ctx, &lines, self.spans.1.clone(), &p, self.widest.1);
 
         let jump = self.jump.take();
         let quiet = std::mem::take(&mut self.jump_quiet);
@@ -1685,18 +1739,14 @@ impl Editor {
             .auto_shrink([false, false])
             .show(&mut child, |ui| {
                 let size = Vec2::new(
-                    (galley.size().x + 2.0 * PAD + 2.0 * CW).max(ui.available_width()),
-                    galley.size().y.max(ui.available_height()),
+                    (laid.size().x + 2.0 * PAD + 2.0 * CW).max(ui.available_width()),
+                    laid.size().y.max(ui.available_height()),
                 );
                 let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
                 let resp = ui.interact(rect, self.id, Sense::click_and_drag());
                 let origin = rect.min + Vec2::new(PAD, 0.0);
-                self.pointer(ui, &resp, &galley, origin);
-                let at = |i: usize| {
-                    galley
-                        .pos_from_cursor(CCursor::new(i))
-                        .translate(origin.to_vec2())
-                };
+                self.pointer(ui, &resp, &laid, origin);
+                let at = |i: usize| laid.pos(i).translate(origin.to_vec2());
                 if let Some(j) = &jump {
                     ui.scroll_to_rect(
                         at(j.start).expand2(Vec2::new(4.0 * CW, 2.0 * CH)),
@@ -1722,15 +1772,11 @@ impl Editor {
         }
         let cursor = self.buf.primary().head;
         let clip = body;
-        let at = |idx: usize| {
-            galley
-                .pos_from_cursor(CCursor::new(idx))
-                .translate(origin.to_vec2())
-        };
+        let at = |idx: usize| laid.pos(idx).translate(origin.to_vec2());
         let cursor_line = lines.line_of(cursor.min(lines.len_chars()));
         // A row is CH rounded to whole pixels, so not quite CH: going by CH,
         // the numbers drift from their lines further down a long file.
-        let row_h = galley.size().y / galley.rows.len().max(1) as f32;
+        let row_h = laid.row_h;
         let first = (((clip.min.y - origin.y) / row_h).floor().max(0.0)) as usize;
         let last = ((((clip.max.y - origin.y) / row_h).ceil()) as usize).min(lines.count());
         let line_y = |l: usize| origin.y + l as f32 * row_h;
@@ -1741,7 +1787,7 @@ impl Editor {
             Shape::rect_filled(
                 Rect::from_min_size(
                     Pos2::new(clip.min.x, line_y(l)),
-                    Vec2::new(clip.width().max(galley.size().x + 8.0), row_h),
+                    Vec2::new(clip.width().max(laid.size().x + 8.0), row_h),
                 ),
                 0.0,
                 c,
@@ -1778,17 +1824,11 @@ impl Editor {
 
         // The text, with the selections painted into a copy of it.
         let visuals = ui.visuals().clone();
-        let mut shown = galley.clone();
-        for s in self.buf.sels().iter().filter(|s| !s.is_empty()) {
-            let r = s.range();
-            let range = CCursorRange::two(CCursor::new(r.start), CCursor::new(r.end));
-            paint_text_selection(&mut shown, &visuals, &range, None);
-        }
-        text_painter.galley(origin, shown, p.fg);
+        let sels: Vec<Range<usize>> = self.buf.sels().iter().map(|s| s.range()).collect();
+        laid.paint(&text_painter, origin, first..last + 1, &sels, &visuals);
 
         // The carets, blinking together, steady for a moment after a move.
-        let caret_rect =
-            |i: usize| cursor_rect(&galley, &CCursor::new(i), row_h).translate(origin.to_vec2());
+        let caret_rect = |i: usize| laid.caret(i).translate(origin.to_vec2());
         let primary_rect = caret_rect(cursor);
         if focused && self.preedit.is_none() {
             let c = &visuals.text_cursor;
@@ -1834,7 +1874,7 @@ impl Editor {
                 });
             });
         }
-        self.accessibility(&ctx, &resp, &galley, origin);
+        self.accessibility(&ctx, &resp, &laid, origin);
 
         let painter = ui.painter_at(clip);
         // The bracket matching the one by the cursor.
@@ -1974,16 +2014,16 @@ impl Editor {
                 screen,
             );
         }
-        self.hover_card(&ctx, &p, &resp, &galley, origin, &lines, screen);
-        self.context_menu(&ctx, &resp, &galley, origin);
-        self.rename_box(&ctx, &p, &galley, origin);
+        self.hover_card(&ctx, &p, &resp, &laid, origin, &lines, screen);
+        self.context_menu(&ctx, &resp, &laid, origin);
+        self.rename_box(&ctx, &p, &laid, origin);
         out
     }
 
     /// The mouse on the text: a press places the caret (alt adds one,
     /// shift extends the selection), double and triple clicks take a word
     /// and a line, and a drag selects (with alt+shift, a column).
-    fn pointer(&mut self, ui: &Ui, resp: &egui::Response, galley: &egui::Galley, origin: Pos2) {
+    fn pointer(&mut self, ui: &Ui, resp: &egui::Response, laid: &Laid, origin: Pos2) {
         if resp.hovered() || self.drag.is_some() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
         }
@@ -2001,11 +2041,7 @@ impl Editor {
         let Some(pos) = ui.input(|i| i.pointer.interact_pos()) else {
             return;
         };
-        let idx = galley
-            .cursor_from_pos(pos - origin)
-            .index
-            .0
-            .min(self.buf.len());
+        let idx = laid.index_at(pos - origin).min(self.buf.len());
         let line = self.lines().line_of(idx);
         let col = ((pos.x - origin.x) / CW).round().max(0.0) as usize;
         if resp.double_clicked() && !m.alt {
@@ -2045,27 +2081,26 @@ impl Editor {
 
     /// What a screen reader is told: a text field, its text and where the
     /// caret is.
-    fn accessibility(
-        &self,
-        ctx: &Context,
-        resp: &egui::Response,
-        galley: &Arc<egui::Galley>,
-        origin: Pos2,
-    ) {
+    fn accessibility(&self, ctx: &Context, resp: &egui::Response, laid: &Laid, origin: Pos2) {
         resp.widget_info(|| egui::WidgetInfo::text_edit(true, "", self.buf.text(), ""));
         ctx.accesskit_node_builder(self.id, |b| {
             b.set_role(egui::accesskit::Role::MultilineTextInput);
         });
+        // The caret's line, where it is: a whole file's runs would be
+        // thousands of nodes a frame.
         let s = self.buf.primary();
+        let lines = self.lines();
+        let l = lines.line_of(s.head);
+        let r = lines.line_range(l);
+        let col = |i: usize| CCursor::new(i.clamp(r.start, r.end) - r.start);
         egui::text_selection::accesskit_text::update_accesskit_for_text_widget(
             ctx,
             self.id,
-            Some(CCursorRange::two(
-                CCursor::new(s.anchor),
-                CCursor::new(s.head),
-            )),
-            egui::emath::TSTransform::from_translation(origin.to_vec2()),
-            galley,
+            Some(CCursorRange::two(col(s.anchor), col(s.head))),
+            egui::emath::TSTransform::from_translation(
+                origin.to_vec2() + Vec2::new(0.0, l as f32 * laid.row_h),
+            ),
+            &laid.line(l),
         );
     }
 
@@ -2354,19 +2389,13 @@ impl Editor {
 
     /// The right-click menu. A right click outside the selection moves the
     /// cursor there first, as a left click would.
-    fn context_menu(
-        &mut self,
-        ctx: &Context,
-        resp: &egui::Response,
-        galley: &egui::Galley,
-        origin: Pos2,
-    ) {
+    fn context_menu(&mut self, ctx: &Context, resp: &egui::Response, laid: &Laid, origin: Pos2) {
         use crate::tui::menubar::{Item as MItem, context_menu};
         let mut open = None;
         if resp.secondary_clicked()
             && let Some(ptr) = resp.interact_pointer_pos()
         {
-            let idx = galley.cursor_from_pos(ptr - origin).index.0;
+            let idx = laid.index_at(ptr - origin);
             let sel = self.cursor();
             let inside = !sel.is_empty() && (sel.start..=sel.end).contains(&idx);
             if !inside {
@@ -2429,7 +2458,7 @@ impl Editor {
         ctx: &Context,
         p: &Palette,
         resp: &egui::Response,
-        galley: &egui::Galley,
+        laid: &Laid,
         origin: Pos2,
         lines: &Lines,
         screen: Rect,
@@ -2484,9 +2513,9 @@ impl Editor {
             .filter(|_| resp.hovered() && self.popup.as_ref().is_none_or(|p| p.shown.is_empty()))
             .and_then(|ptr| {
                 let rel = ptr - origin;
-                let idx = galley.cursor_from_pos(rel).index.0;
+                let idx = laid.index_at(rel);
                 // Only over text, not the space past a line's end.
-                let over = galley.pos_from_cursor(CCursor::new(idx));
+                let over = laid.pos(idx);
                 let near = (over.min.x - rel.x).abs() <= CW * 1.2
                     && rel.y >= over.min.y
                     && rel.y <= over.max.y;
@@ -2602,9 +2631,7 @@ impl Editor {
             return;
         }
         let card = card::layout(&md, 72, p);
-        let r = galley
-            .pos_from_cursor(CCursor::new(h.word.start.min(idx)))
-            .translate(origin.to_vec2());
+        let r = laid.pos(h.word.start.min(idx)).translate(origin.to_vec2());
         // Touching its word's row, so the pointer can go straight onto it.
         let shown = card::show(
             ctx,
@@ -2621,36 +2648,6 @@ impl Editor {
         }
         h.selection = shown.selection;
     }
-}
-
-/// The text as a layout job, coloured by `spans`.
-fn job(text: &str, spans: &[(Range<usize>, Kind)], p: &Palette) -> LayoutJob {
-    let mut job = LayoutJob::default();
-    let plain = Ink::new(p.fg).format(1.0);
-    let mut chars = text
-        .char_indices()
-        .map(|(b, _)| b)
-        .chain(std::iter::once(text.len()));
-    let mut byte_at = Vec::with_capacity(text.len() + 1);
-    byte_at.extend(&mut chars);
-    let b = |i: usize| byte_at[i.min(byte_at.len() - 1)];
-    let mut done = 0;
-    for (r, k) in spans {
-        if r.start > done {
-            job.append(&text[b(done)..b(r.start)], 0.0, plain.clone());
-        }
-        let mut ink = Ink::new(k.color(p));
-        if k.italic() {
-            ink = ink.italic();
-        }
-        job.append(&text[b(r.start)..b(r.end)], 0.0, ink.format(1.0));
-        done = r.end;
-    }
-    if b(done) < text.len() {
-        job.append(&text[b(done)..], 0.0, plain);
-    }
-    job.wrap.max_width = f32::INFINITY;
-    job
 }
 
 /// The mark for a severity, so it isn't told by colour alone.

@@ -62,7 +62,9 @@ instead, and the 32-bit build goes the other way to `dlli-x64.exe` or
   widget on ropey 2, not egui's TextEdit. Its language services are
   emmylua_ls for Lua, run through `dlli --lua-ls`, and an in-house service
   on `ctype` for C (`editor/c.rs`). Both are compiled into dlli, so nothing
-  needs installing.
+  needs installing. A header dlli writes can run to thousands of lines, so
+  the editor lays out only the lines on screen (`editor/layout.rs`), and a
+  big file is highlighted and parsed for the C service on threads.
 - **`panels/`: one view of the `PeDoc` each.** The views are overview,
   headers, sections, imports, exports, resources and so on. `preview/`
   draws dialog wireframes, menus and string tables. `dlgrender.rs` makes
