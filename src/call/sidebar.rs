@@ -1,16 +1,19 @@
 //! The Call window's side bar, as VS Code's: EXPORTS lists what the file
 //! exports, filtered as you type. Each row has a dot for where its
 //! declaration comes from and a mark for how its last run went. Picking
-//! one opens it in the Form.
+//! one opens it in the Form. Under it, PRESETS has the open export's kept
+//! arguments and HISTORY the file's runs, newest first; either folds away.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
-use egui::{Color32, Id, Key, Modifiers, Pos2, Rect, Ui, Vec2};
+use egui::{Color32, CursorIcon, Id, Key, Modifiers, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 
 use super::CallView;
+use super::runs::when;
+use super::store::Preset;
 use crate::panels::{shown_name, thousands};
 use crate::pe::PeDoc;
 use crate::sigs::Source;
@@ -21,7 +24,7 @@ use crate::tui::list::{ListOpts, ListState, list};
 use crate::tui::palette::score;
 use crate::tui::theme::pal;
 use crate::tui::tokens::Palette;
-use crate::tui::widgets::{Level, spinner};
+use crate::tui::widgets::{Level, spinner, tooltip};
 
 /// An export as the list shows it.
 struct Row {
@@ -53,7 +56,16 @@ pub struct Sidebar {
     focus: bool,
     /// The export the selection last followed.
     followed: Option<usize>,
+    /// PRESETS and HISTORY are folded.
+    presets_shut: bool,
+    history_shut: bool,
+    presets: ListState,
+    history: ListState,
 }
+
+/// Rows a pane shows at most, open.
+const PRESET_ROWS: usize = 5;
+const HISTORY_ROWS: usize = 8;
 
 impl Sidebar {
     /// Puts the cursor in the filter (ctrl+p).
@@ -131,6 +143,291 @@ fn dot(source: Option<Source>, p: &Palette) -> (&'static str, Color32) {
 
 /// Draws the side bar in `rect`. Returns the export picked.
 pub fn ui(
+    ui: &mut Ui,
+    rect: Rect,
+    v: &mut CallView,
+    doc: Option<&PeDoc>,
+    demangle: bool,
+    generation: u64,
+) -> Option<usize> {
+    let presets = doc.map(|d| v.presets(d)).unwrap_or_default();
+    let runs = doc.and_then(|d| v.history.get(&d.path)).map_or(0, Vec::len);
+    // Each pane is its title, and when open its rows (one for a note when
+    // it has none).
+    let pane = |shut: bool, n: usize, most: usize| {
+        CH * if shut {
+            1.0
+        } else {
+            1.0 + n.clamp(1, most) as f32
+        } + 4.0
+    };
+    let below = pane(v.side.presets_shut, presets.len(), PRESET_ROWS)
+        + pane(v.side.history_shut, runs, HISTORY_ROWS);
+    // Exports keep at least a few rows.
+    let split = (rect.max.y - below).max(rect.min.y + 6.0 * CH);
+    let picked = exports(
+        ui,
+        Rect::from_min_max(rect.min, Pos2::new(rect.max.x, split)),
+        v,
+        doc,
+        demangle,
+    );
+    if let Some(doc) = doc {
+        panes(
+            ui,
+            Rect::from_min_max(Pos2::new(rect.min.x, split), rect.max),
+            v,
+            doc,
+            generation,
+            &presets,
+        );
+    }
+    picked
+}
+
+/// A pane's title row: ▾ or ▸, the name, and a count on the right that
+/// makes way for actions while the pointer is on it.
+fn title(ui: &mut Ui, r: Rect, name: &str, shut: bool, count: usize) -> egui::Response {
+    let ctx = ui.ctx().clone();
+    let p = pal(&ctx);
+    let t = Term::new(ui.painter_at(r));
+    ui.painter().hline(
+        r.x_range(),
+        r.min.y.round() + 0.5,
+        Stroke::new(1.0, p.border),
+    );
+    let resp = ui.interact(r, Id::unique(("call-side-pane", name)), Sense::click());
+    let ink = if resp.hovered() { p.fg } else { p.fg_muted };
+    let x = t.text(
+        Pos2::new(r.min.x + CW, r.min.y + 2.0),
+        if shut { "▸ " } else { "▾ " },
+        Ink::new(ink),
+    );
+    t.text(Pos2::new(x, r.min.y + 2.0), name, Ink::new(ink).bold());
+    if count > 0 && !resp.hovered() {
+        t.text_right(
+            Pos2::new(r.max.x - CW, r.min.y + 2.0),
+            &thousands(count),
+            Ink::new(p.fg_faint),
+        );
+    }
+    if resp.hovered() {
+        ctx.set_cursor_icon(CursorIcon::PointingHand);
+    }
+    resp
+}
+
+/// A link on the right of a hovered row or title; true when clicked.
+fn action(ui: &mut Ui, right: Pos2, id: Id, label: &str, tip: &str) -> bool {
+    let ctx = ui.ctx().clone();
+    let p = pal(&ctx);
+    let w = width(label) as f32 * CW;
+    let r = Rect::from_min_size(Pos2::new(right.x - w, right.y), Vec2::new(w, CH));
+    let resp = ui.interact(r, id, Sense::click());
+    Term::new(ui.painter().clone()).text(
+        r.min,
+        label,
+        Ink::new(if resp.hovered() { p.accent } else { p.fg_muted }),
+    );
+    if resp.hovered() {
+        ctx.set_cursor_icon(CursorIcon::PointingHand);
+    }
+    tooltip(&ctx, &resp, tip);
+    resp.clicked()
+}
+
+/// PRESETS and HISTORY, in `rect`.
+fn panes(
+    ui: &mut Ui,
+    rect: Rect,
+    v: &mut CallView,
+    doc: &PeDoc,
+    generation: u64,
+    presets: &[Preset],
+) {
+    let ctx = ui.ctx().clone();
+    let p = pal(&ctx);
+    let x0 = rect.min.x + CW;
+    let row = |y: f32| Rect::from_min_size(Pos2::new(rect.min.x, y), Vec2::new(rect.width(), CH));
+    let hover_in = |r: Rect| ctx.pointer_hover_pos().is_some_and(|at| r.contains(at));
+
+    // PRESETS: the open export's.
+    let mut y = rect.min.y + 2.0;
+    let head = row(y);
+    let t = title(ui, head, "PRESETS", v.side.presets_shut, presets.len());
+    if t.clicked() {
+        v.side.presets_shut = !v.side.presets_shut;
+    }
+    tooltip(
+        &ctx,
+        &t,
+        "the open export's kept arguments; click one to fill the form in",
+    );
+    y += CH;
+    if !v.side.presets_shut {
+        let n = presets.len().clamp(1, PRESET_ROWS);
+        let body = Rect::from_min_size(
+            Pos2::new(rect.min.x, y),
+            Vec2::new(rect.width(), n as f32 * CH),
+        );
+        if presets.is_empty() {
+            let note = if v.target.is_some() {
+                "none yet"
+            } else {
+                "no export picked"
+            };
+            Term::new(ui.painter_at(body)).text(
+                Pos2::new(x0 + 2.0 * CW, y),
+                note,
+                Ink::new(p.fg_faint),
+            );
+        } else {
+            let mut side = std::mem::take(&mut v.side);
+            let mut forget = None;
+            let out = list(
+                ui,
+                body,
+                presets.len(),
+                &mut side.presets,
+                ListOpts::new(ui, Id::unique("call-side-presets"))
+                    .no_stagger()
+                    .bar(p.selection_bg, Color32::TRANSPARENT),
+                |t, r, st| {
+                    let pr = &presets[st.index];
+                    let fg = if st.lit { p.selection_fg } else { p.fg };
+                    t.text(
+                        Pos2::new(r.min.x + 3.0 * CW, r.min.y),
+                        &pr.name,
+                        Ink::new(fg),
+                    );
+                    if !st.hovered {
+                        let n = pr.args.len();
+                        let s = format!("{n} arg{}", if n == 1 { "" } else { "s" });
+                        t.text_right(Pos2::new(r.max.x - CW, r.min.y), &s, Ink::new(p.fg_faint));
+                    }
+                },
+            );
+            // The row under the pointer gets ✕ to forget it.
+            for k in 0..presets.len() {
+                let r = row(body.min.y + (k as f32 - side.presets.top as f32) * CH);
+                if r.min.y >= body.min.y - 1.0
+                    && r.max.y <= body.max.y + 1.0
+                    && hover_in(r)
+                    && action(
+                        ui,
+                        Pos2::new(r.max.x - CW, r.min.y),
+                        Id::unique(("call-side-forget", k)),
+                        "✕",
+                        "forget this preset",
+                    )
+                {
+                    forget = Some(k);
+                }
+            }
+            v.side = side;
+            if let Some(k) = forget {
+                v.forget_preset(doc, &presets[k].name);
+            } else if let Some(k) = out.clicked.or(out.activated) {
+                v.apply_saved(&presets[k].args);
+                v.tab = 0;
+            }
+        }
+        y += n as f32 * CH;
+    }
+
+    // HISTORY: the file's runs, newest first.
+    y += 4.0;
+    let runs = v.history.get(&doc.path).map_or(0, Vec::len);
+    let head = row(y);
+    let t = title(ui, head, "HISTORY", v.side.history_shut, runs);
+    if t.clicked() {
+        v.side.history_shut = !v.side.history_shut;
+    }
+    if runs > 0
+        && hover_in(head)
+        && action(
+            ui,
+            Pos2::new(head.max.x - CW, head.min.y + 2.0),
+            Id::unique("call-side-clear"),
+            "Clear",
+            "forget the runs of this file, here and in calls\\<file>.toml (presets stay)",
+        )
+    {
+        v.clear_history(&doc.path);
+        return;
+    }
+    y += CH;
+    if v.side.history_shut {
+        return;
+    }
+    let n = runs.clamp(1, HISTORY_ROWS);
+    let body = Rect::from_min_size(
+        Pos2::new(rect.min.x, y),
+        Vec2::new(rect.width(), n as f32 * CH),
+    );
+    if runs == 0 {
+        Term::new(ui.painter_at(body)).text(
+            Pos2::new(x0 + 2.0 * CW, y),
+            "no runs yet",
+            Ink::new(p.fg_faint),
+        );
+        return;
+    }
+    let mut side = std::mem::take(&mut v.side);
+    let out = {
+        let h = &v.history[&doc.path];
+        list(
+            ui,
+            body,
+            runs,
+            &mut side.history,
+            ListOpts::new(ui, Id::unique("call-side-history"))
+                .no_stagger()
+                .bar(p.selection_bg, Color32::TRANSPARENT),
+            |t, r, st| {
+                let run = &h[st.index];
+                let fg = if st.lit { p.selection_fg } else { p.fg };
+                t.text(
+                    Pos2::new(r.min.x + CW, r.min.y),
+                    run.level.mark(),
+                    Ink::new(run.level.color(&ctx)),
+                );
+                // The time, when there's room for it beside what it gave.
+                let right = if r.width() >= 44.0 * CW {
+                    t.text_right(
+                        Pos2::new(r.max.x - CW, r.min.y),
+                        &when(run.at),
+                        Ink::new(p.fg_faint),
+                    )
+                } else {
+                    r.max.x
+                };
+                // The run's first line without its time: the export and
+                // what it gave back.
+                let summary: String = run
+                    .lines
+                    .first()
+                    .map(|l| l.iter().skip(1).map(|(s, _)| s.as_str()).collect())
+                    .unwrap_or_default();
+                let summary = summary.split_whitespace().collect::<Vec<_>>().join(" ");
+                let room = (((right - r.min.x) / CW) as usize).saturating_sub(4);
+                t.text(
+                    Pos2::new(r.min.x + 3.0 * CW, r.min.y),
+                    &truncate(&summary, room),
+                    Ink::new(fg),
+                );
+            },
+        )
+    };
+    v.side = side;
+    if let Some(k) = out.clicked.or(out.activated) {
+        v.reuse(doc, generation, k);
+        v.tab = 0;
+    }
+}
+
+/// EXPORTS, in `rect`. Returns the export picked.
+fn exports(
     ui: &mut Ui,
     rect: Rect,
     v: &mut CallView,

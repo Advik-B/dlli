@@ -123,7 +123,7 @@ pub fn show(
             let most = ((work.width() / CW) as u16).saturating_sub(48).max(16);
             let cols = layout.side.clamp(16, most);
             let side_r = Rect::from_min_size(work.min, Vec2::new(cols as f32 * CW, work.height()));
-            if let Some(i) = sidebar::ui(ui, side_r, v, doc, demangle) {
+            if let Some(i) = sidebar::ui(ui, side_r, v, doc, demangle, generation) {
                 v.save_all();
                 v.pick_export(i);
                 v.tab = 0;

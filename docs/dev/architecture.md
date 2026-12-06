@@ -64,7 +64,8 @@ instead, and the 32-bit build goes the other way to `dlli-x64.exe` or
   `ffi.typeinfo`, and without that falls back to plain `tostring`.
 - **`call/`: the Call window.** It is a separate OS window (an egui
   viewport), laid out as VS Code's workbench (`window.rs`): a side bar
-  listing the exports (`sidebar.rs`, filled on a thread), editor tabs
+  listing the exports, the open export's presets and the file's runs
+  (`sidebar.rs`; the export rows are made on a thread), editor tabs
   named for what they hold (the export's form, `<file>.h`, `common.h`
   and `<file>.lua`), the panel under them with the runs,
   the script's output and the editors' problems (`panel.rs`), and the
