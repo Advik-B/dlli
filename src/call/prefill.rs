@@ -112,9 +112,10 @@ impl Job {
                 return Some(Done::Nothing);
             }
             let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
-            let mut lines: Vec<&str> = text.lines().collect();
+            let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
             for (k, line) in &changes {
-                lines[*k] = line;
+                // A doc comment can come with it, in lines of its own.
+                lines[*k] = line.replace('\n', nl);
             }
             let mut out = lines.join(nl);
             if text.ends_with('\n') {
@@ -123,7 +124,7 @@ impl Job {
             let n = changes.len();
             let msg = format!(
                 "updated {n} declaration{} dlli wrote in decls\\{file}.h to what its \
-                 PDB or Windows metadata says now",
+                 PDB or Windows metadata (and its docs) say now",
                 if n == 1 { "" } else { "s" }
             );
             Some(Done::Write { text: out, msg })

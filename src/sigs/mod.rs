@@ -16,6 +16,7 @@ use crate::ctype::cparse::{self, Mode};
 use crate::ctype::{Conv, Param, Sig, Type, TypeDb};
 use crate::pe::{Export, PeDoc};
 
+pub mod apidocs;
 pub mod generate;
 mod mangled;
 pub mod pdb;

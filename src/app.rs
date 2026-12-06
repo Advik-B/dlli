@@ -1050,7 +1050,7 @@ impl App {
     /// File › Settings: every setting in one list. Enter, space or a click changes
     /// the row; ←/→ step the theme. Changes apply and save straight away.
     fn settings_dialog(&mut self, ctx: &Context) {
-        const ROWS: usize = 15;
+        const ROWS: usize = 16;
         // Rows that step through values with ←/→ (and Enter).
         const STEPPED: [usize; 3] = [0, 7, 8];
         const EDITOR_ROW: usize = 9;
@@ -1068,12 +1068,15 @@ impl App {
         // bitness, or on ARM64 both.
         let (other_helper, other_about) = helpers_row();
         // Windows API metadata: the one in use, and a newer one on NuGet.
+        // And Microsoft's docs for it.
         crate::sigs::winmd::check_for_update();
+        crate::sigs::apidocs::check_for_update();
         let (winmd_value, winmd_about, winmd_update) = winmd_row();
-        if matches!(
-            crate::sigs::winmd::download_state(),
-            crate::sigs::winmd::Download::Running(..)
-        ) {
+        let (docs_value, docs_about, docs_update) = docs_row();
+        let running = |d| matches!(d, crate::sigs::winmd::Download::Running(..));
+        if running(crate::sigs::winmd::download_state())
+            || running(crate::sigs::apidocs::download_state())
+        {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
         let theme_step = |t: Theme, d: i32| {
@@ -1094,7 +1097,7 @@ impl App {
             egui::Id::unique("settings"),
             "Settings",
             78,
-            22,
+            23,
             |ui, r| {
                 let p = pal(ui.ctx());
                 let list_r = Rect::from_min_size(r.min, Vec2::new(r.width(), ROWS as f32 * CH));
@@ -1184,7 +1187,8 @@ impl App {
                             winmd_value.clone(),
                             winmd_about.as_str(),
                         ),
-                        12 => (
+                        12 => ("Windows docs", docs_value.clone(), docs_about.as_str()),
+                        13 => (
                             "Recent files",
                             format!("{} kept", s.recent.len()),
                             if armed_here {
@@ -1193,7 +1197,7 @@ impl App {
                                 "enter clears them"
                             },
                         ),
-                        13 => (
+                        14 => (
                             "Layout",
                             "reset".into(),
                             if armed_here {
@@ -1271,9 +1275,14 @@ impl App {
                             crate::sigs::winmd::download(v);
                         }
                     }
-                    12 | 13 if changed => {
+                    12 if changed => {
+                        if let Some(v) = docs_update.clone() {
+                            crate::sigs::apidocs::download(v);
+                        }
+                    }
+                    13 | 14 if changed => {
                         if armed == Some(row) {
-                            let c = if row == 12 {
+                            let c = if row == 13 {
                                 Cmd::ClearRecent
                             } else {
                                 Cmd::ResetLayout
@@ -1284,7 +1293,7 @@ impl App {
                             armed = Some(row);
                         }
                     }
-                    14 if changed => run.push(Cmd::ShowConfig),
+                    15 if changed => run.push(Cmd::ShowConfig),
                     _ => {}
                 }
 
@@ -1493,9 +1502,31 @@ fn helpers_row() -> (String, &'static str) {
 /// The Settings row for Windows API metadata: (value, about, a newer version
 /// Enter would download).
 fn winmd_row() -> (String, String, Option<String>) {
-    use crate::sigs::winmd::{self, Download};
+    use crate::sigs::winmd;
+    update_row(winmd::version(), winmd::update(), winmd::download_state())
+}
+
+/// The same for Microsoft's docs for the Windows API.
+fn docs_row() -> (String, String, Option<String>) {
+    use crate::sigs::apidocs;
+    update_row(
+        apidocs::version(),
+        apidocs::update(),
+        apidocs::download_state(),
+    )
+}
+
+/// A Settings row for something built in that NuGet may have newer:
+/// `version` in use (`71.0.45-preview (built in)`), the newer `update`, and
+/// how downloading it is going.
+fn update_row(
+    version: Option<String>,
+    update: Option<String>,
+    state: crate::sigs::winmd::Download,
+) -> (String, String, Option<String>) {
+    use crate::sigs::winmd::Download;
     // `71.0.45-preview (built in)` → `71.0.45`, `built in`.
-    let (value, from) = match winmd::version() {
+    let (value, from) = match version {
         Some(v) => {
             let (num, from) = v.split_once(' ').unwrap_or((&v, ""));
             let num = num.split('-').next().unwrap_or(num).to_owned();
@@ -1503,8 +1534,8 @@ fn winmd_row() -> (String, String, Option<String>) {
         }
         None => ("none".to_owned(), String::new()),
     };
-    let update = winmd::update();
-    let about = match (winmd::download_state(), &update) {
+    let running = matches!(state, Download::Running(..));
+    let about = match (state, &update) {
         (Download::Running(got, Some(total)), _) if total > 0 => {
             format!("downloading {}%", got * 100 / total)
         }
@@ -1518,7 +1549,7 @@ fn winmd_row() -> (String, String, Option<String>) {
         (Download::Idle, None) if from.is_empty() => "not built in".into(),
         (Download::Idle, None) => format!("{from}, newest known"),
     };
-    let update = update.filter(|_| !matches!(winmd::download_state(), Download::Running(..)));
+    let update = update.filter(|_| !running);
     // The about column is 30 cells wide.
     (value, crate::tui::grid::truncate(&about, 30), update)
 }

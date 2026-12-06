@@ -29,6 +29,110 @@ const THEMES: &[(&str, &str)] = &[
 /// of the exact size keeps the pixels square; scaled, they smear.
 const ICON_SIZES: &[usize] = &[16, 20, 24, 28, 32, 36, 40, 48, 56, 64, 72, 80, 96, 128, 256];
 
+/// Microsoft's docs for the Win32 API, built in beside the metadata.
+///
+/// The newest `Microsoft.Windows.SDK.Win32Docs` package is fetched from
+/// NuGet once, its `apidocs.msgpack` converted as dlli reads it
+/// (`src/sigs/apidocs/convert.rs`) and kept in OUT_DIR as `apidocs.bin`,
+/// with its version in `apidocs.version`. Set `DLLI_WIN32DOCS` to an
+/// `apidocs.msgpack` or the `.nupkg` to build offline. When neither works
+/// dlli builds without the docs and can download them at run time.
+mod win32docs {
+    use std::io::Read;
+    use std::path::Path;
+    use std::{env, fs};
+
+    #[path = "../src/sigs/apidocs/convert.rs"]
+    #[allow(dead_code)]
+    mod convert;
+
+    const PACKAGE: &str = "microsoft.windows.sdk.win32docs";
+    const FLAT: &str = "https://api.nuget.org/v3-flatcontainer";
+
+    pub fn bundle(out: &Path) {
+        println!("cargo:rerun-if-env-changed=DLLI_WIN32DOCS");
+        println!("cargo:rerun-if-changed=src/sigs/apidocs/convert.rs");
+        let bin = out.join("apidocs.bin");
+        let ver = out.join("apidocs.version");
+        let local = env::var_os("DLLI_WIN32DOCS");
+        // The converter is part of the cache: a change to it converts again.
+        let stamp = out.join("apidocs.stamp");
+        let conv = fs::read("src/sigs/apidocs/convert.rs").unwrap_or_default();
+        let sum = format!(
+            "{:x}",
+            conv.iter()
+                .fold(0u64, |h, b| h.rotate_left(5) ^ u64::from(*b))
+        );
+        let fresh = fs::read_to_string(&stamp).is_ok_and(|s| s == sum);
+        let have = fs::metadata(&bin).is_ok_and(|m| m.len() > 0) && ver.is_file() && fresh;
+        if local.is_none() && have {
+            return;
+        }
+        let got = match local {
+            Some(p) => fs::read(&p)
+                .map_err(|e| format!("DLLI_WIN32DOCS {}: {e}", Path::new(&p).display()))
+                .and_then(|b| {
+                    if b.starts_with(b"PK") {
+                        msgpack_of(b)
+                    } else {
+                        Ok(b)
+                    }
+                })
+                .map(|b| (b, "local".to_owned())),
+            None => fetch(),
+        }
+        .and_then(|(b, v)| convert::convert(&b).map(|c| (c, v)));
+        let (data, version) = got.unwrap_or_else(|e| {
+            println!("cargo:warning=building without Win32 API docs: {e}");
+            (Vec::new(), String::new())
+        });
+        fs::write(&bin, data).unwrap();
+        fs::write(&ver, version).unwrap();
+        fs::write(&stamp, sum).unwrap();
+    }
+
+    fn msgpack_of(pkg: Vec<u8>) -> Result<Vec<u8>, String> {
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(pkg)).map_err(|e| e.to_string())?;
+        let mut raw = Vec::new();
+        zip.by_name("apidocs.msgpack")
+            .map_err(|e| e.to_string())?
+            .read_to_end(&mut raw)
+            .map_err(|e| e.to_string())?;
+        Ok(raw)
+    }
+
+    fn fetch() -> Result<(Vec<u8>, String), String> {
+        let agent = super::winmd::agent();
+        let index: serde_json::Value = agent
+            .get(format!("{FLAT}/{PACKAGE}/index.json"))
+            .call()
+            .and_then(|mut r| r.body_mut().read_to_string())
+            .map_err(|e| e.to_string())
+            .and_then(|s| serde_json::from_str(&s).map_err(|e| e.to_string()))?;
+        let version = index["versions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str())
+            .max_by_key(|v| super::winmd::key(v))
+            .ok_or("NuGet lists no versions")?
+            .to_owned();
+        let url = format!("{FLAT}/{PACKAGE}/{version}/{PACKAGE}.{version}.nupkg");
+        let mut pkg = Vec::new();
+        agent
+            .get(&url)
+            .call()
+            .map_err(|e| e.to_string())?
+            .body_mut()
+            .with_config()
+            .limit(200 << 20)
+            .reader()
+            .read_to_end(&mut pkg)
+            .map_err(|e| e.to_string())?;
+        Ok((msgpack_of(pkg)?, version))
+    }
+}
+
 fn main() {
     let out = env::var("OUT_DIR").unwrap();
     let out = Path::new(&out);
@@ -77,6 +181,7 @@ fn main() {
     fs::write(out.join("tokens.rs"), tokens_rs(&json)).unwrap();
 
     winmd::bundle(out);
+    win32docs::bundle(out);
 }
 
 /// Windows' API metadata, built into dlli so the Call panel knows the
@@ -127,7 +232,7 @@ mod winmd {
         b
     }
 
-    fn agent() -> ureq::Agent {
+    pub fn agent() -> ureq::Agent {
         let tls = ureq::tls::TlsConfig::builder()
             .provider(ureq::tls::TlsProvider::NativeTls)
             .root_certs(ureq::tls::RootCerts::PlatformVerifier)
@@ -140,7 +245,7 @@ mod winmd {
     }
 
     /// Numbers of `71.0.45-preview`, for comparing.
-    fn key(v: &str) -> Vec<u64> {
+    pub fn key(v: &str) -> Vec<u64> {
         v.split(['.', '-']).map_while(|p| p.parse().ok()).collect()
     }
 

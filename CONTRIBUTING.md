@@ -22,6 +22,12 @@ cargo build                     # x64 debug: target\debug\dlli.exe
 .\build-helpers.ps1 -Dist       # release, then dist\dlli\ and dist\dlli.7z
 ```
 
+The first build downloads two NuGet packages into `OUT_DIR`: Windows' API
+metadata and Microsoft's docs for it. Without the network, set `DLLI_WINMD`
+to a `Windows.Win32.winmd` and `DLLI_WIN32DOCS` to the Win32Docs `.nupkg`
+(or its `apidocs.msgpack`). Without either, the build warns and dlli goes
+without them until Settings downloads them.
+
 dlli is two executables. `dlli.exe` (x64) calls 32-bit modules through
 `dlli-x86.exe` beside it, and the other way round. Use `build-helpers.ps1`
 when you need calls or scripts to work in both bitnesses.

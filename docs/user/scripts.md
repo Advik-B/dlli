@@ -25,7 +25,10 @@ types (`DWORD`, `HANDLE`, `LPCWSTR`, ...).
 The first time the Call window sees a DLL, dlli writes `decls\<file>.h`
 with every export it can declare: from the DLL's PDB, from Windows
 metadata, or from C++ name mangling. When none of those know an export,
-the line is only a guess and ends in `// dlli:guess`. Scripts aren't given
+the line is only a guess and ends in `// dlli:guess`. Functions from
+Windows metadata get Microsoft's docs in a comment above them, which the
+editor's hovers and the Call window show; Settings › Windows docs gets a
+newer copy when NuGet has one. Scripts aren't given
 guessed functions. Calling one stops the script and says so, because a
 wrong declaration makes LuaJIT pass junk arguments. Write the real
 declaration on that line, or take the mark off if the guess is right.

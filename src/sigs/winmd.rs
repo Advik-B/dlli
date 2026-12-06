@@ -558,15 +558,16 @@ fn agent() -> ureq::Agent {
 pub fn check_for_update() {
     ASKED.call_once(|| {
         std::thread::spawn(|| {
-            let r = latest();
+            let r = latest_of(PACKAGE);
             *LATEST.lock().unwrap() = Some(r);
         });
     });
 }
 
-fn latest() -> Result<String, String> {
+/// The newest version of NuGet package `package`.
+pub(super) fn latest_of(package: &str) -> Result<String, String> {
     let text = agent()
-        .get(format!("{FLAT}/{PACKAGE}/index.json"))
+        .get(format!("{FLAT}/{package}/index.json"))
         .call()
         .and_then(|mut r| r.body_mut().read_to_string())
         .map_err(|e| e.to_string())?;
@@ -613,10 +614,9 @@ pub fn download(version: String) {
     });
 }
 
-fn fetch(version: &str) -> Result<(), String> {
-    let dest = path().ok_or("can't tell where dlli.exe is")?;
-    let url = format!("{FLAT}/{PACKAGE}/{version}/{PACKAGE}.{version}.nupkg");
-    let mut res = agent().get(&url).call().map_err(|e| e.to_string())?;
+/// `url`'s body, counting the bytes in `state` as they come.
+pub(super) fn get_counted(url: &str, state: &Mutex<Download>) -> Result<Vec<u8>, String> {
+    let mut res = agent().get(url).call().map_err(|e| e.to_string())?;
     let total = res.body().content_length();
     let mut reader = res.body_mut().with_config().limit(200 << 20).reader();
     let mut pkg = Vec::with_capacity(total.unwrap_or(0) as usize);
@@ -627,8 +627,15 @@ fn fetch(version: &str) -> Result<(), String> {
             break;
         }
         pkg.extend_from_slice(&buf[..n]);
-        *DOWNLOAD.lock().unwrap() = Download::Running(pkg.len() as u64, total);
+        *state.lock().unwrap() = Download::Running(pkg.len() as u64, total);
     }
+    Ok(pkg)
+}
+
+fn fetch(version: &str) -> Result<(), String> {
+    let dest = path().ok_or("can't tell where dlli.exe is")?;
+    let url = format!("{FLAT}/{PACKAGE}/{version}/{PACKAGE}.{version}.nupkg");
+    let pkg = get_counted(&url, &DOWNLOAD)?;
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(pkg)).map_err(|e| e.to_string())?;
     let name = zip
         .file_names()

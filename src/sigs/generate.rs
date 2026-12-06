@@ -180,7 +180,10 @@ fn body(
             ..sig
         };
         adopt_aliases(&mut db, &Type::Fn(Box::new(sig.clone())));
-        let line = marked(&format!("{};", db.prototype(&sig)), source);
+        let mut line = marked(&format!("{};", db.prototype(&sig)), source);
+        if source == Source::Winmd {
+            line = docs_for(&sig) + &line;
+        }
         let k = match source {
             Source::Pdb => 0,
             Source::Winmd => 1,
@@ -211,6 +214,15 @@ fn body(
         }
     }
     Some(out)
+}
+
+/// Microsoft's docs for a function Windows metadata declared, as a doc
+/// comment to go above it after a blank line; empty when they don't know it.
+fn docs_for(sig: &Sig) -> String {
+    let params: Vec<Option<String>> = sig.params.iter().map(|p| p.name.clone()).collect();
+    super::apidocs::comment(&sig.name, &params)
+        .map(|c| format!("\n{c}"))
+        .unwrap_or_default()
 }
 
 /// Puts the typedefs `t` is spelled with into `db`, so they're written out
@@ -305,9 +317,10 @@ pub fn add_undeclared(
 }
 
 /// The lines of `text` dlli wrote and nobody changed whose source now says
-/// something else (a PDB that turned up, newer metadata): (line index, the
-/// new line). Only those whose types are known already: a new type would
-/// need writing out too. None when cancelled.
+/// something else (a PDB that turned up, newer metadata), or that came from
+/// Windows metadata and have no doc comment yet: (line index, what goes in
+/// its place, which may be several lines). Only those whose types are known
+/// already: a new type would need writing out too. None when cancelled.
 pub fn refresh(
     text: &str,
     doc: &PeDoc,
@@ -319,8 +332,9 @@ pub fn refresh(
         .iter()
         .filter_map(|e| declared_as(e).map(|n| (n, e)))
         .collect();
-    let lines: Vec<(usize, &str, &str, Source)> = text
-        .lines()
+    let all: Vec<&str> = text.lines().collect();
+    let lines: Vec<(usize, &str, &str, Source)> = all
+        .iter()
         .enumerate()
         .filter_map(|(k, l)| unedited_line(l).map(|(p, n, s)| (k, p, n, s)))
         .collect();
@@ -346,8 +360,19 @@ pub fn refresh(
             ..sig
         };
         let now = format!("{};", db.prototype(&sig));
-        if (now != proto || source != was) && sizes(&db) == before {
-            out.push((k, marked(&now, source)));
+        if sizes(&db) != before {
+            continue;
+        }
+        // Headers written before dlli had the docs: a doc comment ends
+        // just above a line that has one.
+        let documented = k > 0 && all[k - 1].trim_end().ends_with("*/");
+        let docs = if source == Source::Winmd && !documented {
+            docs_for(&sig)
+        } else {
+            String::new()
+        };
+        if now != proto || source != was || !docs.is_empty() {
+            out.push((k, docs + &marked(&now, source)));
         }
     }
     Some(out)
@@ -405,6 +430,14 @@ mod tests {
         assert!(marks.len() > 1000, "only {} declared", marks.len());
         assert_eq!(marks.get("CloseHandle"), Some(&Source::Winmd));
         assert!(text.contains("/* From Windows metadata */"));
+        // Microsoft's docs come along, when the build had them.
+        if crate::sigs::apidocs::version().is_some() {
+            let d = db.docs.get("CreateFileW").expect("CreateFileW's docs");
+            assert!(d.starts_with("Creates or opens a file"), "{d}");
+            let documented = db.docs.keys().filter(|n| db.funcs.contains_key(*n)).count();
+            eprintln!("{documented} of {} functions documented", marks.len());
+            assert!(documented > 1000, "only {documented} documented");
+        }
         let mut checked = 0;
         let mut spelled = Vec::new();
         for e in &doc.exports {
