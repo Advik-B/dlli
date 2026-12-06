@@ -180,7 +180,11 @@ owner stops drawing it, so `tui/presence.rs` gives popups their exits: a
 surface calls `presence::keep` with its layer each pass. When a kept layer
 goes missing, its last shapes are painted again on a ghost layer, fading
 and sliding out over `DURATION_FAST`. The ghost has no `Area`, so clicks
-go straight through it. Set `DLLI_SLOW_MOTION=10` to run every tween,
+go straight through it. A theme change cross-fades (`tui/crossfade.rs`):
+lerping the palette would lay text out again every frame, since galleys
+bake their colours in. So each window screenshots its last frame in the
+old theme, the new theme goes on once the shots are in (at most 150 ms
+later), and the shot fades out over it. Set `DLLI_SLOW_MOTION=10` to run every tween,
 entrance and ghost ten times slower, so you can watch motion closely or
 catch it mid-way in a screenshot.
 

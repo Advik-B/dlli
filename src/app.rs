@@ -128,6 +128,7 @@ impl App {
         theme::apply(ctx, s.theme);
         motion::set_reduced(ctx, s.reduced_motion);
         crate::tui::presence::install(ctx);
+        crate::tui::crossfade::install(ctx);
         icons::set_menu_icons(ctx, s.menu_icons);
         icons::set_powerline(ctx, s.powerline);
         if let Some(h) = crate::win::hwnd(cc) {
@@ -186,7 +187,7 @@ impl App {
             ctx.set_fonts(fonts::definitions(self.s.ligatures));
         }
         if old.theme != self.s.theme {
-            theme::apply(ctx, self.s.theme);
+            crate::tui::crossfade::switch(ctx, self.s.theme);
         }
         motion::set_reduced(ctx, self.s.reduced_motion);
         icons::set_menu_icons(ctx, self.s.menu_icons);
@@ -669,7 +670,7 @@ impl App {
             Cmd::Show(p) => self.show(p),
             Cmd::Theme(t) => {
                 self.s.theme = t;
-                theme::apply(ctx, t);
+                crate::tui::crossfade::switch(ctx, t);
             }
             Cmd::Ligatures => {
                 self.s.ligatures = !self.s.ligatures;

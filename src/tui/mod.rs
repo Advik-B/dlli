@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 pub mod codeblock;
+pub mod crossfade;
 pub mod dock;
 pub mod fonts;
 pub mod frame;
