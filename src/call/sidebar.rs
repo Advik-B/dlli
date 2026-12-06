@@ -593,6 +593,10 @@ fn exports(
     );
     // Enter in the filter picks the one selected.
     let entered = (typed.submitted && !shown.is_empty()).then_some(side.list.selected);
+    if entered.is_some() {
+        // Or the Form's list, drawn after, takes it as Enter on a row.
+        ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+    }
     let picked = out
         .clicked
         .or(out.activated)

@@ -1907,6 +1907,11 @@ impl eframe::App for App {
             self.generation,
             &mut self.s,
         );
+        // "Show in dlli" in the Call window.
+        if let Some(i) = self.call.reveal.take() {
+            self.navigate(Nav::Reveal(Sel::Export(i)), visible);
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+        }
         // A drop target while files hover over the window.
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
             let painter = ctx.layer_painter(egui::LayerId::new(

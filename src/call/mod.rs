@@ -107,11 +107,11 @@ pub struct CallView {
     side: sidebar::Sidebar,
     /// The bottom panel's state.
     panel: panel::Panel,
+    /// An export to show in dlli's Exports, for the app to take.
+    pub reveal: Option<usize>,
 }
 
 enum Pick {
-    /// The export picker.
-    Export(PickState),
     /// The choices of the value at this path, dropped from that rect.
     Choice(Vec<usize>, Rect, PickState),
     /// The export's presets, dropped from the Presets button.

@@ -288,6 +288,9 @@ pub struct Editor {
     jump: Option<Range<usize>>,
     /// The jump leaves the keys where they are (Find shows a match as it's typed).
     jump_quiet: bool,
+    /// The last jump, and when: lenses that come in just after it move the
+    /// text under it, so it's brought into view again.
+    jumped: Option<(Range<usize>, Instant)>,
     /// An edit made here moved the cursor: keep it in view, scrolling no more
     /// than that takes.
     follow: Option<usize>,
@@ -381,6 +384,7 @@ impl Editor {
             mark: None,
             jump: None,
             jump_quiet: false,
+            jumped: None,
             queued: None,
             menu_open: false,
             follow: None,
@@ -535,6 +539,14 @@ impl Editor {
         if lenses != self.lenses {
             self.lens_lines = Arc::new(lenses.iter().map(|l| l.line).collect());
             self.lenses = lenses;
+            // While the cursor is still where a jump just left it.
+            if let Some((r, at)) = &self.jumped
+                && at.elapsed() < Duration::from_secs(3)
+                && self.buf.primary().head == r.end
+            {
+                self.jump = Some(r.clone());
+                self.jump_quiet = true;
+            }
         }
     }
 
@@ -1807,6 +1819,7 @@ impl Editor {
         let follow = self.follow.take();
         if let Some(j) = &jump {
             self.set_cursor(j.clone());
+            self.jumped = Some((j.clone(), Instant::now()));
             self.moved_at = now;
             if !quiet {
                 self.focus(&ctx);

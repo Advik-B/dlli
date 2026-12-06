@@ -11,16 +11,16 @@ use egui::{
 use super::args::{self, Row};
 use super::runs::{Line, Role};
 use super::{CallView, Edit, FieldError, Pick, Target, arg_names, extra_type};
-use crate::ctype::Type;
 use crate::ctype::encode::default_value;
+use crate::ctype::{Type, doxy};
+use crate::editor::highlight;
 use crate::panels::shown_name;
 use crate::pe::{Kind, PeDoc};
 use crate::runner;
-use crate::sigs::{self, Source};
+use crate::sigs::Source;
 use crate::tui::grid::{CH, CW, Ink, STROKE_HEAVY, STROKE_LIGHT, Term, truncate, width};
 use crate::tui::input::{input, select_all};
 use crate::tui::list::{ListOpts, list};
-use crate::tui::palette::score;
 use crate::tui::pick::{PickItem, PickOut, PickState, pick};
 use crate::tui::select::Select;
 use crate::tui::theme::pal;
@@ -125,55 +125,7 @@ pub(super) fn ui(
     }
     v.sync(doc, generation);
 
-    // --- the export picker ---------------------------------------------------
-    let mut y = rect.min.y;
-    let fx = term.text(Pos2::new(x0, y), "export", Ink::new(p.fg_muted)) + CW;
-    let field_cols = (cols / 2).clamp(24, 56).min(cols.saturating_sub(8));
-    let field = Rect::from_min_size(Pos2::new(fx, y), Vec2::new(field_cols as f32 * CW, CH));
-    let current = v.export.filter(|&i| i < doc.exports.len());
-    let name_of = |i: usize| {
-        let e = &doc.exports[i];
-        let n = shown_name(e.name.as_deref(), e.demangled.as_deref(), demangle);
-        if n.is_empty() {
-            format!("#{}", e.ordinal)
-        } else {
-            n.to_owned()
-        }
-    };
-    let picking_export = matches!(v.pick, Some(Pick::Export(_)));
-    let fr = ui.interact(field, id.with("export"), Sense::click());
-    term.fill(
-        field,
-        if fr.hovered() || picking_export {
-            p.bg_raised
-        } else {
-            p.bg_control
-        },
-    );
-    let (shown, ink) = match current {
-        Some(i) => (name_of(i), Ink::new(p.fg).bold()),
-        None => ("pick an export".to_owned(), Ink::new(p.fg_faint)),
-    };
-    term.text(
-        field.min + Vec2::new(CW, 0.0),
-        &truncate(&shown, field_cols.saturating_sub(4)),
-        ink,
-    );
-    term.text(
-        Pos2::new(field.max.x - 2.0 * CW, y),
-        "▾",
-        Ink::new(p.accent),
-    );
-    if fr.hovered() {
-        ctx.set_cursor_icon(CursorIcon::PointingHand);
-    }
-    if fr.clicked() {
-        v.pick = (!picking_export).then(|| Pick::Export(PickState::default()));
-        v.edit = None;
-    }
-
     // An open dropdown takes the keys before anything else here.
-    let mut picked_export = None;
     let mut picked_choice = None;
     let mut picked_preset = None;
     let mut close_pick = false;
@@ -215,38 +167,6 @@ pub(super) fn ui(
                 12,
             ) {
                 PickOut::Chose(k) => picked_preset = Some(k),
-                PickOut::Close => close_pick = true,
-                PickOut::Stay => {}
-            }
-        }
-        Some(Pick::Export(st)) => {
-            let q = st.filter.trim().to_owned();
-            let mut found: Vec<(i32, usize, Vec<usize>)> = (0..doc.exports.len())
-                .filter_map(|i| score(&q, &name_of(i)).map(|(s, m)| (s, i, m)))
-                .collect();
-            if !q.is_empty() {
-                found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-            }
-            let items: Vec<PickItem> = found
-                .iter()
-                .map(|(_, i, m)| PickItem {
-                    label: name_of(*i),
-                    hint: format!("@{}", doc.exports[*i].ordinal),
-                    marks: m.clone(),
-                })
-                .collect();
-            let at = current.and_then(|c| found.iter().position(|f| f.1 == c));
-            match pick(
-                &ctx,
-                id.with("export-pick"),
-                field,
-                &items,
-                at,
-                st,
-                true,
-                16,
-            ) {
-                PickOut::Chose(k) => picked_export = Some(found[k].1),
                 PickOut::Close => close_pick = true,
                 PickOut::Stay => {}
             }
@@ -293,11 +213,6 @@ pub(super) fn ui(
             v.forget_preset(doc, &presets[m].name);
         }
     }
-    if let Some(i) = picked_export {
-        v.pick = None;
-        v.pick_export(i);
-        v.sync(doc, generation);
-    }
     if let Some((path, k)) = picked_choice {
         v.pick = None;
         if let Some(t) = &mut v.target
@@ -308,44 +223,170 @@ pub(super) fn ui(
         }
     }
 
+    let mut y = rect.min.y;
     let Some(t) = &mut v.target else {
-        y += 2.0 * CH;
         term.text(
             Pos2::new(x0, y),
-            "Pick the export to call above, or press r on one in dlli's Exports.",
+            &truncate(
+                "Pick an export in the side bar (ctrl+p finds one), or press r on one in dlli's Exports.",
+                cols,
+            ),
             Ink::new(p.fg_muted),
         );
-        return vec![("click", "pick an export")];
+        return vec![("ctrl+p", "find an export")];
     };
 
-    // The rest of the header: where its declaration came from, the convention.
+    // --- the signature card --------------------------------------------------
+    // Its name and what's known of it, with links to its declaration and to
+    // it in dlli's own Exports.
     let e = &doc.exports[t.export];
-    let mut x = field.max.x + CW;
+    let name = match shown_name(e.name.as_deref(), e.demangled.as_deref(), demangle) {
+        "" => format!("#{}", e.ordinal),
+        n => n.to_owned(),
+    };
+    let mut x = term.text(
+        Pos2::new(x0, y),
+        &truncate(&name, cols.saturating_sub(24)),
+        Ink::new(p.fg).bold(),
+    ) + 2.0 * CW;
     let tone = match t.res.source {
         Source::Guess => Tone::Muted,
         _ => Tone::Badge,
     };
     x = badge(&term, &ctx, Pos2::new(x, y), t.res.source.label(), tone) + CW;
-    let conv = if t.res.db.ptr == 8 {
-        "x64"
-    } else {
-        t.res.sig.conv.keyword().trim_start_matches('_')
+    // On the right, links; the chips have what room is left between, the
+    // declaration's link going first and the one to dlli's Exports last.
+    let mut right = rect.max.x - CW;
+    let link = |right: &mut f32, label: &str, tip: &str, k: u8, left: f32| -> bool {
+        let w = width(label) as f32 * CW;
+        if *right - w < left + CW {
+            return false;
+        }
+        let r = Rect::from_min_size(Pos2::new(*right - w, y), Vec2::new(w, CH));
+        let resp = ui.interact(r, id.with(("card-link", k)), Sense::click());
+        let ink = Ink::new(if resp.hovered() { p.accent } else { p.fg_muted });
+        term.text(
+            r.min,
+            label,
+            if resp.hovered() { ink.underline() } else { ink },
+        );
+        if resp.hovered() {
+            ctx.set_cursor_icon(CursorIcon::PointingHand);
+        }
+        tooltip(&ctx, &resp, tip);
+        *right = r.min.x - 2.0 * CW;
+        resp.clicked()
     };
-    x = badge(&term, &ctx, Pos2::new(x, y), conv, Tone::Muted) + CW;
-    let warn = "runs this module's code";
-    if x + (width(warn) + 1) as f32 * CW < rect.max.x {
-        term.text_right(Pos2::new(rect.max.x - CW, y), warn, Ink::new(p.warning));
-    }
-    y += CH;
-
-    // The declaration, then anything worth knowing about it.
-    let proto = t.res.db.prototype(&t.res.sig);
-    term.text(
-        Pos2::new(x0, y),
-        &truncate(&proto, cols),
-        Ink::new(p.fg_muted).plain(),
+    let declare = link(
+        &mut right,
+        "Edit declaration ↗",
+        "open its declaration (added if it isn't there) to fix it up",
+        1,
+        x,
     );
-    y += CH;
+    let conv = if t.res.db.ptr == 8 {
+        "x64".to_owned()
+    } else {
+        t.res.sig.conv.keyword().trim_start_matches('_').to_owned()
+    };
+    let mut chips = vec![conv, format!("@{}", e.ordinal)];
+    if let Some(rva) = e.rva {
+        chips.push(format!("RVA {rva:X}"));
+    }
+    let mut chips_end = x;
+    for c in &chips {
+        let w = (width(c) + 3) as f32 * CW;
+        if chips_end + w < right - 16.0 * CW {
+            chips_end = badge(&term, &ctx, Pos2::new(chips_end, y), c, Tone::Muted) + CW;
+        }
+    }
+    let reveal = link(
+        &mut right,
+        "Show in dlli ↗",
+        "show it in dlli's Exports",
+        0,
+        chips_end,
+    );
+    y += CH + 4.0;
+
+    // The prototype, coloured as C, wrapped between its parameters.
+    let proto = t.res.db.prototype(&t.res.sig);
+    let spans = highlight::spans(highlight::Lang::C, &proto);
+    let lines = wrap_prototype(&proto, cols);
+    let most = 4;
+    for (k, (from, to)) in lines.iter().enumerate().take(most) {
+        let indent = if k == 0 { 0 } else { 4 };
+        let mut at = Pos2::new(x0 + indent as f32 * CW, y);
+        let last = k + 1 == most && lines.len() > most;
+        let to = if last {
+            (*from..*to).len().min(cols.saturating_sub(indent + 2)) + from
+        } else {
+            *to
+        };
+        let mut i = *from;
+        while i < to {
+            let (kind, end) = spans
+                .iter()
+                .find(|(r, _)| r.start <= i && i < r.end)
+                .map_or((highlight::Kind::Plain, to), |(r, k)| (*k, r.end.min(to)));
+            // Up to the next span when this char is outside them all.
+            let end = if kind == highlight::Kind::Plain {
+                spans
+                    .iter()
+                    .map(|(r, _)| r.start)
+                    .filter(|&s0| s0 > i)
+                    .min()
+                    .map_or(end, |s0| s0.min(end))
+            } else {
+                end
+            };
+            let piece = &proto[i..end];
+            at.x = term.text(at, piece, Ink::new(kind.color(&p)).plain());
+            i = end;
+        }
+        if last {
+            term.text(at, " …", Ink::new(p.fg_faint));
+        }
+        y += CH;
+    }
+    if lines.len() > most {
+        let r = Rect::from_min_size(
+            Pos2::new(x0, y - most as f32 * CH),
+            Vec2::new(cols as f32 * CW, most as f32 * CH),
+        );
+        let resp = ui.interact(r, id.with("proto"), Sense::hover());
+        tooltip(&ctx, &resp, &proto);
+    }
+
+    // What its doc comment says of it, in two lines at most.
+    let docs = t.res.db.docs.get(&t.res.sig.name).map(|d| doxy::split(d));
+    if let Some(d) = &docs {
+        let summary = d.text.split("\n\n").next().unwrap_or("").replace('\n', " ");
+        let summary = summary.trim();
+        if !summary.is_empty() {
+            let wrapped = wrap_words(summary, cols);
+            for (k, l) in wrapped.iter().take(2).enumerate() {
+                let l = if k == 1 && wrapped.len() > 2 {
+                    truncate(&format!("{l} …"), cols)
+                } else {
+                    l.clone()
+                };
+                term.text(Pos2::new(x0, y), &l, Ink::new(p.fg_muted));
+                y += CH;
+            }
+            if wrapped.len() > 2 {
+                let r = Rect::from_min_size(
+                    Pos2::new(x0, y - 2.0 * CH),
+                    Vec2::new(cols as f32 * CW, 2.0 * CH),
+                );
+                let resp = ui.interact(r, id.with("doc"), Sense::hover());
+                tooltip(&ctx, &resp, &d.text);
+            }
+        }
+    }
+    y += 4.0;
+
+    // Anything else worth knowing about it.
     let mut notes: Vec<(String, egui::Color32)> = Vec::new();
     if let Some(r) = &t.refusal {
         notes.push((r.clone(), p.error));
@@ -360,7 +401,7 @@ pub(super) fn ui(
         && let Some(first) = s.errors.first()
     {
         let more = if s.errors.len() > 1 {
-            format!(" (+{} more in the Log)", s.errors.len() - 1)
+            format!(" (+{} more in PROBLEMS)", s.errors.len() - 1)
         } else {
             String::new()
         };
@@ -490,7 +531,7 @@ pub(super) fn ui(
     let arg_rows = if rows.is_empty() {
         1
     } else {
-        rows.len().min(room.saturating_sub(10).max(3))
+        rows.len().min(room.saturating_sub(6).max(3))
     };
     let args_r = Rect::from_min_size(
         Pos2::new(rect.min.x, y),
@@ -875,6 +916,23 @@ pub(super) fn ui(
     }
     y = args_r.max.y;
 
+    // What the doc comment says of the selected argument.
+    if let Some(d) = &docs
+        && let Some(r) = rows.get(t.list.selected)
+        && let Some(name) = r.path.first().and_then(|&k| t.names.get(k))
+        && let Some((_, text)) = d.params.iter().find(|(n, _)| n == name)
+    {
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let line = format!("{name}: {text}");
+        let r = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(cols as f32 * CW, CH));
+        term.text(r.min, &truncate(&line, cols), Ink::new(p.fg_faint));
+        if width(&line) > cols {
+            let resp = ui.interact(r, id.with("param-doc"), Sense::hover());
+            tooltip(&ctx, &resp, &text);
+        }
+        y += CH;
+    }
+
     if variadic {
         let b = button(ui, Pos2::new(x0, y), "+ argument", false);
         tooltip(&ctx, &b, "pass one more value to `...`");
@@ -899,7 +957,6 @@ pub(super) fn ui(
     y += CH;
     let mut start = false;
     let mut stop = false;
-    let mut declare = false;
     let mut to_script = false;
     if v.confirm {
         let msg = format!(
@@ -943,21 +1000,7 @@ pub(super) fn ui(
             };
             v.edit = None;
         }
-        let d = button(ui, pr.rect.max + Vec2::new(CW, -CH), "Declare", false);
-        if let Some(path) = sigs::decl_path(doc) {
-            // From the folder dlli is in: `decls\user32.dll.h`.
-            let short = match (path.parent().and_then(|d| d.file_name()), path.file_name()) {
-                (Some(d), Some(f)) => format!("{}\\{}", d.to_string_lossy(), f.to_string_lossy()),
-                _ => path.display().to_string(),
-            };
-            tooltip(
-                &ctx,
-                &d,
-                &format!("add its declaration to {short} in its tab"),
-            );
-        }
-        declare = d.clicked();
-        let sc = button(ui, d.rect.max + Vec2::new(CW, -CH), "→ Script", false);
+        let sc = button(ui, pr.rect.max + Vec2::new(CW, -CH), "→ Script", false);
         tooltip(
             &ctx,
             &sc,
@@ -1019,6 +1062,9 @@ pub(super) fn ui(
     if declare {
         v.declare(doc);
     }
+    if reveal {
+        v.reveal = Some(v.export.unwrap_or(0));
+    }
     if to_script && let Some(line) = v.script_line(doc) {
         v.to_script = Some(line);
         v.tab = 2;
@@ -1032,9 +1078,6 @@ pub(super) fn ui(
 
     let mut hints: Hints = Vec::new();
     if v.pick.is_some() {
-        if matches!(v.pick, Some(Pick::Export(_))) {
-            hints.push(("type", "filter"));
-        }
         hints.extend([("↑↓", "move"), ("enter", "choose"), ("esc", "cancel")]);
         return hints;
     }
@@ -1215,3 +1258,101 @@ pub(super) fn clear_results(ui: &Ui, v: &mut CallView, doc: &PeDoc) {
 }
 
 static BLANK: Line = Vec::new();
+
+/// Where to break a prototype to fit `cols`: after the `(` and after each
+/// `, ` that would run past the edge. Byte ranges into it.
+fn wrap_prototype(proto: &str, cols: usize) -> Vec<(usize, usize)> {
+    let cols = cols.max(20);
+    if width(proto) <= cols {
+        return vec![(0, proto.len())];
+    }
+    // The places it may break: after the `(` and after each `, `.
+    let mut breaks: Vec<usize> = Vec::new();
+    if let Some(i) = proto.find('(') {
+        breaks.push(i + 1);
+    }
+    let mut depth = 0;
+    for (i, c) in proto.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ',' if depth == 1 => breaks.push(i + 2),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    let mut from = 0;
+    let mut last = None;
+    for &b in &breaks {
+        let room = if out.is_empty() { cols } else { cols - 4 };
+        if b > proto.len() {
+            break;
+        }
+        if width(&proto[from..b]) > room
+            && let Some(l) = last
+        {
+            out.push((from, l));
+            from = l;
+        }
+        last = Some(b);
+    }
+    let room = if out.is_empty() { cols } else { cols - 4 };
+    if width(&proto[from..]) > room
+        && let Some(l) = last.filter(|&l| l > from)
+    {
+        out.push((from, l));
+        from = l;
+    }
+    out.push((from, proto.len()));
+    out
+}
+
+/// Text in lines of `cols` at most, broken between words.
+fn wrap_words(text: &str, cols: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut line = String::new();
+    for w in text.split_whitespace() {
+        if !line.is_empty() && width(&line) + 1 + width(w) > cols {
+            out.push(std::mem::take(&mut line));
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(w);
+    }
+    if !line.is_empty() {
+        out.push(line);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_prototype_breaks_between_parameters() {
+        let p = "HANDLE CreateFileW(LPCWSTR lpFileName, DWORD dwDesiredAccess, DWORD dwShareMode)";
+        let lines: Vec<&str> = wrap_prototype(p, 40)
+            .iter()
+            .map(|&(a, b)| &p[a..b])
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "HANDLE CreateFileW(LPCWSTR lpFileName, ",
+                "DWORD dwDesiredAccess, ",
+                "DWORD dwShareMode)"
+            ]
+        );
+        assert_eq!(wrap_prototype("int f(void)", 40), [(0, 11)]);
+    }
+
+    #[test]
+    fn words_wrap() {
+        assert_eq!(
+            wrap_words("one two three four", 9),
+            ["one two", "three", "four"]
+        );
+    }
+}
