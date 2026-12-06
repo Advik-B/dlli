@@ -240,6 +240,7 @@ pub(super) fn ui(
     // Its name and what's known of it, with links to its declaration and to
     // it in dlli's own Exports.
     let e = &doc.exports[t.export];
+    let key = super::export_key(doc, t.export);
     let name = match shown_name(e.name.as_deref(), e.demangled.as_deref(), demangle) {
         "" => format!("#{}", e.ordinal),
         n => n.to_owned(),
@@ -1056,6 +1057,93 @@ pub(super) fn ui(
             &truncate(&format!("error: {err}"), cols),
             Ink::new(p.error),
         );
+        y += CH;
+    }
+
+    // --- the last run, as a notebook shows a cell's output ---------------------
+    y += CH * 0.5;
+    let runs: Vec<&super::runs::Run> = v
+        .history
+        .get(&doc.path)
+        .map(|h| h.iter().filter(|r| r.export == key).collect())
+        .unwrap_or_default();
+    let running_this = v.running.as_ref().is_some_and(|r| r.export == key);
+    let n = runs.len();
+    let mut x = term.text(
+        Pos2::new(x0, y),
+        &if n == 0 && !running_this {
+            "[ ]".to_owned()
+        } else {
+            format!("[{}]", n + usize::from(running_this))
+        },
+        Ink::new(p.fg_faint).plain(),
+    ) + CW;
+    if running_this {
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        let secs = v
+            .running
+            .as_ref()
+            .map_or(0.0, |r| r.running.started.elapsed().as_secs_f32());
+        term.text(
+            Pos2::new(x, y),
+            &format!("{} running … {}", spinner(&ctx), elapsed(secs)),
+            Ink::new(p.info),
+        );
+    } else if let Some(run) = runs.first() {
+        x = term.text(
+            Pos2::new(x, y),
+            run.level.mark(),
+            Ink::new(run.level.color(&ctx)),
+        ) + CW;
+        // Its first line without the time, which goes on the right.
+        let at = super::runs::when(run.at);
+        let right = term.text_right(Pos2::new(rect.max.x - CW, y), &at, Ink::new(p.fg_faint));
+        let mut room = (((right - x) / CW) as usize).saturating_sub(2);
+        if let Some(head) = run.lines.first() {
+            for (s, role) in head.iter().skip(1) {
+                if room == 0 {
+                    break;
+                }
+                let s = truncate(s.trim_start(), room);
+                room = room.saturating_sub(width(&s) + 1);
+                x = term.text(Pos2::new(x, y), &s, role_ink(*role, &p)) + CW;
+            }
+        }
+        y += CH;
+        // Then what else it gave back, as much as fits.
+        let fit = ((rect.max.y - y) / CH).floor().max(0.0) as usize;
+        let rest = &run.lines[1.min(run.lines.len())..];
+        let shown = if rest.len() > fit {
+            fit.saturating_sub(1)
+        } else {
+            rest.len()
+        };
+        for line in &rest[..shown] {
+            let mut x = x0 + 4.0 * CW;
+            let mut room = cols.saturating_sub(4);
+            for (s, role) in line {
+                if room == 0 {
+                    break;
+                }
+                let s = truncate(s, room);
+                room -= width(&s);
+                x = term.text(Pos2::new(x, y), &s, role_ink(*role, &p));
+            }
+            y += CH;
+        }
+        if shown < rest.len() {
+            term.text(
+                Pos2::new(x0 + 4.0 * CW, y),
+                &format!("… {} more lines in RESULTS", rest.len() - shown),
+                Ink::new(p.fg_faint),
+            );
+        }
+    } else {
+        term.text(
+            Pos2::new(x, y),
+            "not run yet: F5 runs it, and what it gives back shows here",
+            Ink::new(p.fg_faint),
+        );
     }
 
     // --- what the buttons and keys asked for -------------------------------------
@@ -1139,16 +1227,7 @@ pub(super) fn results(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: &PeDoc, ge
         };
         term.text(Pos2::new(x0, rect.min.y), hint, Ink::new(p.fg_faint));
     } else {
-        let ink = |r: Role| match r {
-            Role::Fg => Ink::new(p.fg),
-            Role::Muted => Ink::new(p.fg_muted),
-            Role::Faint => Ink::new(p.fg_faint),
-            Role::Accent => Ink::new(p.accent).bold(),
-            Role::Good => Ink::new(p.success).bold(),
-            Role::Warn => Ink::new(p.warning),
-            Role::Bad => Ink::new(p.error).bold(),
-            Role::Changed => Ink::new(p.highlight),
-        };
+        let ink = |r: Role| role_ink(r, &p);
         let opts = ListOpts::new(ui, id.with("results"))
             .focused(false)
             .no_stagger()
@@ -1251,6 +1330,29 @@ pub(super) fn results(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: &PeDoc, ge
     }
 }
 
+/// How a part of a run's line is drawn.
+fn role_ink(r: Role, p: &crate::tui::tokens::Palette) -> Ink {
+    match r {
+        Role::Fg => Ink::new(p.fg),
+        Role::Muted => Ink::new(p.fg_muted),
+        Role::Faint => Ink::new(p.fg_faint),
+        Role::Accent => Ink::new(p.accent).bold(),
+        Role::Good => Ink::new(p.success).bold(),
+        Role::Warn => Ink::new(p.warning),
+        Role::Bad => Ink::new(p.error).bold(),
+        Role::Changed => Ink::new(p.highlight),
+    }
+}
+
+/// A running time as VS Code's notebooks show it: `0.4s`, `12.1s`, `2m 3.4s`.
+fn elapsed(secs: f32) -> String {
+    if secs < 60.0 {
+        format!("{secs:.1}s")
+    } else {
+        format!("{}m {:.1}s", (secs / 60.0) as u32, secs % 60.0)
+    }
+}
+
 /// Forgets the file's runs (RESULTS' Clear).
 pub(super) fn clear_results(ui: &Ui, v: &mut CallView, doc: &PeDoc) {
     v.clear_history(&doc.path);
@@ -1346,6 +1448,12 @@ mod tests {
             ]
         );
         assert_eq!(wrap_prototype("int f(void)", 40), [(0, 11)]);
+    }
+
+    #[test]
+    fn times_read_as_notebooks_write_them() {
+        assert_eq!(elapsed(0.42), "0.4s");
+        assert_eq!(elapsed(123.4), "2m 3.4s");
     }
 
     #[test]

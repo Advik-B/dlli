@@ -68,7 +68,8 @@ instead, and the 32-bit build goes the other way to `dlli-x64.exe` or
   (`sidebar.rs`; the export rows are made on a thread), editor tabs
   named for what they hold (the export's form, `<file>.h`, `common.h`
   and `<file>.lua`; the form opens on a card with the export's
-  prototype, coloured and wrapped, and its doc comment), the panel under
+  prototype, coloured and wrapped, and its doc comment, and shows the
+  export's last run under its Run button as a notebook cell), the panel under
   them with the runs,
   the script's output and the editors' problems (`panel.rs`), and the
   key hints with the status on their right. The side bar's width and the panel's height are kept in
