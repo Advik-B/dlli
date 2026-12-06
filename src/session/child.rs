@@ -151,6 +151,40 @@ fn set_up(lua: &Lua, hello: &Hello) -> mlua::Result<()> {
             }
         })?,
     )?;
+    g.set(
+        "__dlli_last_error",
+        lua.create_function(|_, code: Option<u32>| {
+            // SAFETY: a plain call. LuaJIT keeps the code a C call left
+            // through its own work, so it's the script's call's.
+            let code = code.unwrap_or_else(|| unsafe { GetLastError() });
+            Ok((code, crate::runner::error_text(code)))
+        })?,
+    )?;
+    g.set(
+        "__dlli_to16",
+        lua.create_function(|lua, s: mlua::LuaString| {
+            let s = s.to_string_lossy();
+            let bytes: Vec<u8> = s
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .flat_map(u16::to_le_bytes)
+                .collect();
+            lua.create_string(bytes)
+        })?,
+    )?;
+    g.set(
+        "__dlli_from16",
+        lua.create_function(|_, b: mlua::LuaString| {
+            let bytes = b.as_bytes();
+            let units: Vec<u16> = bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_le_bytes(*c))
+                .collect();
+            Ok(String::from_utf16_lossy(&units))
+        })?,
+    )?;
     lua.load(include_str!("runtime.lua"))
         .set_name("@dlli/runtime.lua")
         .exec()?;

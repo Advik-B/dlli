@@ -57,7 +57,11 @@ instead, and the 32-bit build goes the other way to `dlli-x64.exe` or
 - **`runner/`, `session/` and `dlglive/`: the child sides.** Each has a
   `parent` half and a `child` half that talk over a pipe with a small wire
   format (`wire.rs`). The runner encodes arguments and calls through a thunk
-  (`thunk.rs`). `session/runtime.lua` is the Lua side of a script run.
+  (`thunk.rs`). `session/runtime.lua` is the Lua side of a script run,
+  with the `dlli` helpers scripts use (listed in `docs/user/scripts.md`,
+  and stubbed for the language server in `dlli.meta.lua`). To show a
+  struct's fields it walks the type with LuaJIT's internal
+  `ffi.typeinfo`, and without that falls back to plain `tostring`.
 - **`call/`: the Call window.** It is a separate OS window (an egui
   viewport) with Form, Declarations and Script tabs. It drives `runner` and
   `session`, and keeps presets and history in `calls\<file>.toml`

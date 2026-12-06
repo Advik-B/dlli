@@ -177,9 +177,25 @@ mod tests {
                 "SysWOW64"
             };
             let module = PathBuf::from(format!(r"C:\Windows\{dir}\kernel32.dll"));
-            let cdef =
-                "unsigned int __stdcall GetTickCount(void);\nstatic const int SIXTEEN = 16;\n";
-            let consts = vec![("SIXTEEN".to_owned(), 16), ("WIDE".to_owned(), 1 << 40)];
+            let cdef = "unsigned int __stdcall GetTickCount(void);
+                static const int SIXTEEN = 16;
+                typedef struct PT { int x, y; } PT;
+                typedef enum { RED = 1, GREEN = 2 } COLOR;
+                typedef struct BOX { PT a; const char *s; char name[8]; int n[3];
+                    COLOR c; unsigned char raw[2]; long long big; } BOX;
+                unsigned long __stdcall GetModuleFileNameW(void *m, wchar_t *name, unsigned long n);
+                int __stdcall SetCurrentDirectoryW(const wchar_t *path);
+            ";
+            let consts = [
+                ("SIXTEEN", 16),
+                ("WIDE", 1 << 40),
+                ("F_A", 1),
+                ("F_B", 2),
+                ("F_AB", 3),
+                ("F_C", 4),
+            ]
+            .map(|(n, v)| (n.to_owned(), v))
+            .to_vec();
             let script = std::env::temp_dir().join("dlli-test").join("t.lua");
             let exe = std::env::current_exe().unwrap();
             let mut r = Run::start(
@@ -284,6 +300,71 @@ return k.Nope",
                 "{message}"
             );
             assert_eq!(*line, Some(2));
+        }
+
+        /// What the run returned, as dlli shows it.
+        fn values(events: &[Event]) -> Vec<String> {
+            match end(events) {
+                Event::Done { values, .. } => values.clone(),
+                e => panic!("{e:?}"),
+            }
+        }
+
+        #[test]
+        fn helpers_for_text_flags_and_errors() {
+            let v = values(&run(
+                r#"local k = dlli.load()
+local buf, n = dlli.buffer(260, true)
+local got = k.GetModuleFileNameW(nil, buf, n)
+local path = dlli.string(buf)
+assert(#path == got and path:lower():find("%.exe$"), path)
+assert(dlli.string(dlli.wstr("héllo €")) == "héllo €")
+assert(dlli.string(nil) == nil)
+assert(k.SetCurrentDirectoryW(dlli.wstr([[Z:\dlli\nowhere]])) == 0)
+local code, msg = dlli.last_error()
+local two = dlli.out("int", 2)
+two[1] = 5
+return code ~= 0 and #msg > 0, dlli.flags(7, "F_"), dlli.flags(9, "F_"),
+    dlli.name(3, "F_"), dlli.flags(0, "F_"), two[1], dlli.hex("AB\0")"#,
+                None,
+            ));
+            assert_eq!(
+                v[..6],
+                [
+                    "true",
+                    r#""F_A | F_B | F_C""#,
+                    r#""F_A | 0x8""#,
+                    r#""F_AB""#,
+                    r#""0""#,
+                    "5"
+                ]
+            );
+            assert!(v[6].starts_with(r#""00000000  41 42 00 "#), "{}", v[6]);
+            assert!(v[6].ends_with(r#" AB.""#), "{}", v[6]);
+        }
+
+        #[test]
+        fn structs_show_their_fields() {
+            let v = values(&run(
+                r#"dlli.load()
+local b = ffi.new("BOX")
+b.a.x, b.a.y = 1, 2
+ffi.copy(b.name, "hi")
+b.n[0], b.n[1], b.n[2] = 7, 8, 9
+b.c = 2
+b.raw[0] = 255
+b.big = 2^40
+return b, ffi.new("int64_t", 5), ffi.new("PT *")"#,
+                None,
+            ));
+            assert_eq!(
+                v,
+                [
+                    r#"BOX { a = PT { x = 1, y = 2 }, s = NULL, name = "hi", n = { 7, 8, 9 }, c = GREEN (2), raw = { 255, 0 }, big = 1099511627776 }"#,
+                    "5",
+                    "NULL",
+                ]
+            );
         }
 
         #[test]

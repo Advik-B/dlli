@@ -79,7 +79,8 @@ fn starter(doc: &PeDoc) -> String {
          -- prints and returns shows below.\n\
          --\n\
          -- dlli.load() gives the library with decls\\{f}.h declared; ffi is\n\
-         -- LuaJIT's. Hover anything for its docs.\n\
+         -- LuaJIT's. dlli.string, dlli.wstr, dlli.out, dlli.flags and the\n\
+         -- rest help with C. Hover anything for its docs.\n\
          \n\
          local lib = dlli.load()\n\n",
         f = doc.file_name

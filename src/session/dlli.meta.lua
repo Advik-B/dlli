@@ -41,7 +41,73 @@ function dlli.sleep(ms) end
 
 --- A value as readable text, the way dlli shows what a script returns:
 --- strings quoted, tables as `{ k = v, ... }` (two levels deep, 20 items),
---- a NULL pointer as `NULL`.
+--- a NULL pointer as `NULL`. C structs show their fields
+--- (`SDL_Rect { x = 20, y = 20, w = 60, h = 60 }`), arrays their
+--- elements, char arrays their text and enums their names.
 ---@param v any
 ---@return string
 function dlli.inspect(v) end
+
+--- A `wchar_t` copy of `s`, NUL-terminated, for `LPCWSTR` and
+--- `const wchar_t*` parameters:
+--- `lib.MessageBoxW(nil, dlli.wstr("Hi"), dlli.wstr("dlli"), 0)`.
+---@param s string
+---@return ffi.cdata* text a `wchar_t[]`
+function dlli.wstr(s) end
+
+--- C text as a Lua string: a `char*` or `wchar_t*` (or an array of
+--- them), read up to its NUL, or `len` characters. NULL gives nil.
+--- `dlli.string(lib.SDL_GetError())`.
+---@param p ffi.cdata*|string|nil
+---@param len? integer characters, not bytes
+---@return string?
+function dlli.string(p, len) end
+
+--- `n` (default 1) zeroed values of `ctype`, for a function to write
+--- into; read them back with `[0]`:
+--- `local w = dlli.out("int"); lib.SDL_GetWindowSize(win, w, nil); print(w[0])`.
+---@param ctype string a C type, such as "int" or "HWND"
+---@param n? integer
+---@return ffi.cdata*
+function dlli.out(ctype, n) end
+
+--- A zeroed buffer of `n` chars, or `wchar_t`s when `wide`, and `n`, for
+--- functions that fill in text:
+--- `local buf, n = dlli.buffer(260, true); lib.GetModuleFileNameW(nil, buf, n)`,
+--- then `dlli.string(buf)`.
+---@param n integer
+---@param wide? boolean
+---@return ffi.cdata* buffer
+---@return integer n
+function dlli.buffer(n, wide) end
+
+--- The name of the constant (a `#define` or an enum value) that equals
+--- `value`, among those starting with `prefix`: `dlli.name(3, "SDL_PIXELTYPE_")`.
+---@param value integer|ffi.cdata*
+---@param prefix? string
+---@return string?
+function dlli.name(value, prefix) end
+
+--- `value` as the flag constants starting with `prefix` that make it up,
+--- single bits first: `"SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE"`. Bits
+--- no constant covers come last, in hex. Also gives the names as a list.
+---@param value integer|ffi.cdata*
+---@param prefix? string
+---@return string text
+---@return string[] names
+function dlli.flags(value, prefix) end
+
+--- `GetLastError()` right after a call (or `code`), and what Windows says
+--- it means: `local code, why = dlli.last_error()`.
+---@param code? integer
+---@return integer code
+---@return string message
+function dlli.last_error(code) end
+
+--- `len` bytes at `p` (or a Lua string) as a hex dump, 16 bytes a row,
+--- with the printable ones beside. `len` defaults to `p`'s size when it's
+--- an array or struct.
+---@param p ffi.cdata*|string
+---@param len? integer
+---@return string
+function dlli.hex(p, len) end

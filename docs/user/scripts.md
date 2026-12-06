@@ -1,0 +1,74 @@
+# Scripts
+
+The Call window's Script tab runs LuaJIT against the open DLL. Each run
+(ctrl+enter) starts a new process, loads the DLL, runs the script from the
+top and ends. Whatever the script prints or returns shows under it.
+Scripts are saved as `scripts\<file>.lua` beside dlli.exe.
+
+```lua
+local sdl = dlli.load()
+sdl.SDL_Init(sdl.SDL_INIT_VIDEO)
+print(dlli.string(sdl.SDL_GetError()))
+```
+
+`ffi` is LuaJIT's FFI library and needs no `require`. Hover anything in the
+editor for its docs.
+
+## Declarations
+
+`dlli.load()` declares everything in `decls\<file>.h` and `decls\common.h`
+to LuaJIT, then returns the library. Its functions and constants
+(`#define`s and enum values) are read by name, and so are the Windows
+types (`DWORD`, `HANDLE`, `LPCWSTR`, ...).
+
+The first time the Call window sees a DLL, dlli writes `decls\<file>.h`
+with every export it can declare: from the DLL's PDB, from Windows
+metadata, or from C++ name mangling. When none of those know an export,
+the line is only a guess and ends in `// dlli:guess`. Scripts aren't given
+guessed functions. Calling one stops the script and says so, because a
+wrong declaration makes LuaJIT pass junk arguments. Write the real
+declaration on that line, or take the mark off if the guess is right.
+
+## Helpers
+
+| | |
+|---|---|
+| `dlli.wstr(s)` | `s` as a NUL-terminated `wchar_t[]`, for `LPCWSTR` parameters |
+| `dlli.string(p [, len])` | C text (`char*` or `wchar_t*`) as a Lua string; NULL gives nil |
+| `dlli.out(ctype [, n])` | `n` zeroed values for a function to write into; read `[0]` after |
+| `dlli.buffer(n [, wide])` | a zeroed text buffer and its size |
+| `dlli.flags(v, prefix)` | `v` as flag names: `"SDL_WINDOW_SHOWN \| SDL_WINDOW_RESIZABLE"` |
+| `dlli.name(v, prefix)` | the constant that equals `v` |
+| `dlli.last_error()` | `GetLastError()` and its message |
+| `dlli.hex(p, len)` | a hex dump of memory |
+| `dlli.inspect(v)` | a value as text; structs show their fields |
+| `dlli.sleep(ms)` | waits, keeping the DLL's windows responsive |
+| `dlli.pump()` | runs waiting window messages |
+| `dlli.module`, `dlli.cdef` | the DLL's path, and the declarations as `ffi.cdef` text |
+
+```lua
+local k = dlli.load()
+
+-- Text out of a function.
+local buf, n = dlli.buffer(260, true)
+k.GetModuleFileNameW(nil, buf, n)
+print(dlli.string(buf))
+
+-- Why a call failed.
+if k.SetCurrentDirectoryW(dlli.wstr([[Z:\nowhere]])) == 0 then
+    print(dlli.last_error())   --> 3  The system cannot find the path specified.
+end
+
+-- A value written through a pointer.
+local count = dlli.out("DWORD")
+```
+
+Returned values are shown the way `dlli.inspect` shows them, so
+`return rect` gives `SDL_Rect { x = 20, y = 20, w = 60, h = 60 }`.
+
+## Stopping
+
+Stop (or the time-out in Settings) ends the run. LuaJIT's compiler would
+keep a busy loop from hearing that, so scripts run in the interpreter. A
+script that needs the speed can call `jit.on()` and accept that Stop
+then ends the process outright.
