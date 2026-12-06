@@ -26,6 +26,10 @@ pub struct Hello {
     /// out: calling one says why.
     #[serde(default)]
     pub unverified: Vec<String>,
+    /// The libraries the script names to `dlli.load_from`, declared in
+    /// `cdef` with the module.
+    #[serde(default)]
+    pub libs: Vec<super::libs::Lib>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

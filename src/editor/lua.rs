@@ -35,6 +35,18 @@ pub fn scripts_dir() -> Option<PathBuf> {
 /// `stub` (the open file's library). Only files whose text changed are
 /// written, so nothing is touched when nothing changed.
 pub fn set_up(dir: &Path, stub: &str) -> std::io::Result<Vec<PathBuf>> {
+    set_up_with(dir, stub, &[], "")
+}
+
+/// As [`set_up`], with the stubs of the libraries the script names to
+/// `dlli.load_from` (file stem, stub), and `---@overload` lines for
+/// `dlli.load_from` that give each name its library's class.
+pub fn set_up_with(
+    dir: &Path,
+    stub: &str,
+    libs: &[(String, String)],
+    overloads: &str,
+) -> std::io::Result<Vec<PathBuf>> {
     let lib = dir.join(".dlli");
     std::fs::create_dir_all(&lib)?;
     let rc = json!({
@@ -48,10 +60,31 @@ pub fn set_up(dir: &Path, stub: &str) -> std::io::Result<Vec<PathBuf>> {
             dir.join(".emmyrc.json"),
             serde_json::to_string_pretty(&rc).unwrap_or_default(),
         ),
-        (lib.join("dlli.lua"), crate::session::API_META.to_owned()),
+        (
+            lib.join("dlli.lua"),
+            crate::session::API_META.replace("---@load_from_overloads\n", overloads),
+        ),
         (lib.join("lib.lua"), stub.to_owned()),
     ];
     let mut changed = Vec::new();
+    // Libraries' stubs: these, and none left from names the script dropped.
+    let keep: Vec<PathBuf> = libs
+        .iter()
+        .map(|(stem, _)| lib.join(format!("lib-{stem}.lua")))
+        .collect();
+    if let Ok(entries) = std::fs::read_dir(&lib) {
+        for e in entries.flatten() {
+            let p = e.path();
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with("lib-") && name.ends_with(".lua") && !keep.contains(&p) {
+                let _ = std::fs::remove_file(&p);
+                changed.push(p);
+            }
+        }
+    }
+    let files = files
+        .into_iter()
+        .chain(keep.into_iter().zip(libs.iter().map(|(_, s)| s.clone())));
     for (path, text) in files {
         if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
             std::fs::write(&path, text)?;

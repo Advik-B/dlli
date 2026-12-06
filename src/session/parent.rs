@@ -207,6 +207,7 @@ pub fn start(
         script: script.path.to_path_buf(),
         chunk: script.chunk.to_owned(),
         unverified: script.unverified,
+        libs: script.libs,
     };
     if let Some(stdin) = &mut inner.stdin {
         let line = serde_json::to_string(&hello).map_err(|e| e.to_string())? + "\n";

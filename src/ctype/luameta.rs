@@ -198,6 +198,22 @@ impl M<'_> {
 
 /// The stub for the open file's library. `file`: its name, for the header.
 pub fn stub(db: &TypeDb, file: &str) -> String {
+    stub_as(db, file, "dlli.lib")
+}
+
+/// The class name a library named to `dlli.load_from` gets:
+/// `dlli.lib.SDL2_mixer` for `SDL2_mixer.dll`.
+pub fn lib_class(file: &str) -> String {
+    let stem = file.rsplit_once('.').map_or(file, |(s, _)| s);
+    let ident: String = stem
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    format!("dlli.lib.{ident}")
+}
+
+/// As [`stub`], the library being the class `class`.
+pub fn stub_as(db: &TypeDb, file: &str, class: &str) -> String {
     // A struct is best known by a typedef that names it directly.
     let mut classes: HashMap<usize, String> = HashMap::new();
     let mut typedefs: Vec<(&String, &Type)> = db.typedefs.iter().collect();
@@ -232,7 +248,7 @@ pub fn stub(db: &TypeDb, file: &str) -> String {
         "---@meta\n-- What dlli knows of {file}: its declarations as Lua types.\n\
          -- dlli writes this file again whenever they change; edit the .h instead.\n"
     );
-    out.push_str("---@class dlli.lib: ffi.namespace*\nlocal lib = {}\n\n");
+    let _ = writeln!(out, "---@class {class}: ffi.namespace*\nlocal lib = {{}}\n");
 
     let mut funcs: Vec<&Sig> = db.funcs.values().filter(|s| ident(&s.name)).collect();
     funcs.sort_by(|a, b| a.name.cmp(&b.name));

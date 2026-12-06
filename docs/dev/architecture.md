@@ -62,6 +62,17 @@ instead, and the 32-bit build goes the other way to `dlli-x64.exe` or
   and stubbed for the language server in `dlli.meta.lua`). To show a
   struct's fields it walks the type with LuaJIT's internal
   `ffi.typeinfo`, and without that falls back to plain `tostring`.
+  `dlli.load_from` loads other libraries. The child can't parse C, so
+  before a run `call/script.rs` reads the script for the names it gives
+  in plain strings (`session/libs.rs`), finds each library, refuses one
+  of the wrong bitness on its line, and on a thread loads its `Sources`
+  (writing its header the first time). Their dbs are merged into the
+  open file's (`ctype/merge.rs`): LuaJIT has one cdef namespace, so a
+  type both declare comes out once and a function they declare
+  differently keeps the first. The libraries go to the child in
+  `Hello.libs`. The same scan, on each edit, writes a stub per library
+  for the language server and a `---@overload` per name in `dlli.lua`,
+  so `dlli.load_from("user32.dll")` is typed `dlli.lib.user32`.
 - **`call/`: the Call window.** It is a separate OS window (an egui
   viewport), laid out as VS Code's workbench (`window.rs`): a side bar
   listing the exports, the open export's presets and the file's runs

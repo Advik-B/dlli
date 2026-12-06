@@ -30,6 +30,18 @@ dlli.cdef = ""
 ---@return dlli.lib
 function dlli.load() end
 
+--- Another library, with its declarations in place, as `dlli.load` gives
+--- the open file. A name given here in a plain string is read for before
+--- the run: its functions come from `decls\<name>.h`, which dlli writes
+--- the first time from its PDB or Windows metadata. A relative name is
+--- looked for beside the script, beside the open file, in System32, then
+--- on PATH, and `.dll` is added when it has no extension. It has to be
+--- built for the open file's bitness.
+---@load_from_overloads
+---@param name string `"SDL2_mixer.dll"`, `[[lib\zlib1]]`, a full path
+---@return dlli.lib
+function dlli.load_from(name) end
+
 --- Runs the window messages waiting for this thread, so windows the
 --- library made stay responsive while a script loops.
 ---@return integer handled how many messages were run

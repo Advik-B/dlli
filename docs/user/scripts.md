@@ -30,6 +30,31 @@ guessed functions. Calling one stops the script and says so, because a
 wrong declaration makes LuaJIT pass junk arguments. Write the real
 declaration on that line, or take the mark off if the guess is right.
 
+## Other libraries
+
+`dlli.load_from(name)` loads another library and declares its functions the
+same way, from `decls\<name>.h`:
+
+```lua
+local user32 = dlli.load_from("user32.dll")
+print(user32.GetSystemMetrics(user32.SM_CXSCREEN))
+```
+
+A relative name is looked for beside the script, beside the open file, in
+System32, then along PATH, and `.dll` is added when it has no extension.
+Loading the same library twice gives the same table.
+
+dlli reads the script for the names it gives in plain strings before each
+run, so it can declare their functions first, and writes
+`decls\<name>.h` the first time from the library's PDB or Windows
+metadata. Completions and hovers in the editor know those functions too.
+A name built while the script runs still loads, but only with the types
+in `decls\common.h`.
+
+The script runs in a process of the open file's bitness, so a library
+built for the other one can't load. dlli refuses to start the run and
+marks the line that names it.
+
 ## Helpers
 
 | | |

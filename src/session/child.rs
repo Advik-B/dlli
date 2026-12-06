@@ -119,6 +119,76 @@ fn set_up(lua: &Lua, hello: &Hello) -> mlua::Result<()> {
         unverified.set(n.as_str(), true)?;
     }
     g.set("__dlli_unverified", unverified)?;
+    // The libraries dlli read the script for: name -> {path, unverified}.
+    let libs = lua.create_table()?;
+    for l in &hello.libs {
+        let t = lua.create_table()?;
+        t.set("path", l.path.to_string_lossy().into_owned())?;
+        let unverified = lua.create_table()?;
+        for n in &l.unverified {
+            unverified.set(n.as_str(), true)?;
+        }
+        t.set("unverified", unverified)?;
+        libs.set(l.name.as_str(), t)?;
+    }
+    g.set("__dlli_libs", libs)?;
+    // Where a name given to dlli.load_from is, as dlli looked for it.
+    let (script, module) = (hello.script.clone(), hello.module.clone());
+    g.set(
+        "__dlli_find",
+        lua.create_function(move |_, name: String| {
+            let is64 = cfg!(target_pointer_width = "64");
+            Ok(
+                match super::libs::find(&name, &script, &crate::pe::deps::native(&module), is64) {
+                    Some(p) => (Some(p.to_string_lossy().into_owned()), None),
+                    None => (
+                        None,
+                        Some(format!(
+                            "dlli.load_from: can't find {name} beside the script, beside the open file, in System32 or on PATH"
+                        )),
+                    ),
+                },
+            )
+        })?,
+    )?;
+    // Loads a library for dlli.load_from: its own neighbours from its
+    // folder, and a clear word when it's built for the other bitness.
+    g.set(
+        "__dlli_load_library",
+        lua.create_function(|_, path: String| {
+            let p = std::path::Path::new(&path);
+            let want = if cfg!(target_pointer_width = "64") {
+                0x8664
+            } else {
+                0x014c
+            };
+            if let Some(why) =
+                super::libs::machine(p).and_then(|m| super::libs::mismatch(p, m, want))
+            {
+                return Ok((false, Some(why)));
+            }
+            let w = wide(p.as_os_str());
+            // SAFETY: a valid wide string. This runs the library's DllMain.
+            let h = unsafe {
+                LoadLibraryExW(
+                    w.as_ptr(),
+                    std::ptr::null_mut(),
+                    LOAD_WITH_ALTERED_SEARCH_PATH,
+                )
+            };
+            if h.is_null() {
+                let code = unsafe { GetLastError() };
+                return Ok((
+                    false,
+                    Some(format!(
+                        "dlli.load_from: {path} didn't load: {}",
+                        crate::runner::error_text(code)
+                    )),
+                ));
+            }
+            Ok((true, None))
+        })?,
+    )?;
     g.set(
         "__dlli_print",
         lua.create_function(|_, text: String| {

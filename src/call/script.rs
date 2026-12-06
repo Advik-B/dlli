@@ -3,8 +3,11 @@
 //! `luajit` would: from the top, in a new process on the open file, which
 //! ends with the script. Nothing lasts from one run to the next.
 
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use egui::{Context, Id, Key, Modifiers, Pos2, Rect, Sense, Ui, Vec2};
@@ -16,8 +19,10 @@ use crate::editor::lua::{self, LuaService};
 use crate::editor::view::Editor;
 use crate::pe::PeDoc;
 use crate::runner;
+use crate::session::libs::{self, Lib};
 use crate::session::{Event, Run, Script};
-use crate::sigs::Sources;
+use crate::sigs::generate::{self, Progress};
+use crate::sigs::{self as sigs_mod, Sources};
 use crate::tui::grid::{CH, CW, Ink, Term, truncate};
 use crate::tui::select::Select;
 use crate::tui::theme::pal;
@@ -70,6 +75,175 @@ pub struct ScriptTab {
     consts: Vec<(String, i64)>,
     /// Exports left out of `cdef`: their declaration is only a guess.
     unverified: Vec<String>,
+    /// The declarations `cdef` was made from, for libraries' to be added to.
+    db: Option<Arc<TypeDb>>,
+    /// Reading the declarations of the libraries the script names, before
+    /// it runs.
+    preparing: Option<Preparing>,
+    /// The open file's stub for the language server, as last written.
+    stub: String,
+    /// The names the script gives `dlli.load_from`, as of this edit, and
+    /// whether their stubs need making again (a run wrote a header).
+    lib_names: (Option<u64>, Vec<String>),
+    libs_stale: bool,
+    /// Their stubs (file stem, text) and `dlli.load_from`'s overloads, and
+    /// the thread making them.
+    lib_stubs: LibStubs,
+    libs_job: Option<Receiver<LibStubs>>,
+}
+
+/// The libraries' stubs (file stem, text) and `dlli.load_from`'s overloads.
+type LibStubs = (Vec<(String, String)>, String);
+
+/// Stubs for the language server of the libraries `names`, from their
+/// headers as they are (none is written here), and `---@overload` lines
+/// that give each name its library's class.
+fn lib_stubs(names: Vec<String>, script: &Path, module: &Path, machine: u16) -> LibStubs {
+    let is64 = machine == 0x8664;
+    let ptr = if is64 { 8 } else { 4 };
+    let dir = sigs_mod::decls_dir();
+    let mut stubs: Vec<(String, String)> = Vec::new();
+    let mut overloads = String::new();
+    for n in names {
+        let Some(path) = libs::find(&n, script, module, is64) else {
+            continue;
+        };
+        let file = path
+            .file_name()
+            .map(|f| f.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let class = luameta::lib_class(&file);
+        if !n.contains(['"', '\\']) {
+            overloads.push_str(&format!("---@overload fun(name: \"{n}\"): {class}\n"));
+        }
+        let stem = class.trim_start_matches("dlli.lib.").to_owned();
+        if stubs.iter().any(|(s, _)| *s == stem) {
+            continue;
+        }
+        let mut db = TypeDb::with_prelude(ptr);
+        for f in dir
+            .iter()
+            .flat_map(|d| [d.join("common.h"), d.join(format!("{file}.h"))])
+        {
+            if let Ok(text) = std::fs::read_to_string(&f) {
+                let _ = crate::ctype::cparse::parse(&mut db, &text, crate::ctype::cparse::Mode::C);
+            }
+        }
+        stubs.push((stem, luameta::stub_as(&db, &file, &class)));
+    }
+    (stubs, overloads)
+}
+
+/// A run waiting on the declarations of the libraries its script names to
+/// `dlli.load_from`.
+struct Preparing {
+    rx: Receiver<Result<Prepared, (u32, String)>>,
+    cancel: Arc<AtomicBool>,
+    ctx: Context,
+    helper: PathBuf,
+    module: PathBuf,
+}
+
+/// The run's declarations with the libraries', and what's worth saying.
+struct Prepared {
+    cdef: String,
+    consts: Vec<(String, i64)>,
+    libs: Vec<Lib>,
+    notes: Vec<String>,
+}
+
+/// The declarations of the libraries `names` (with the line each is named
+/// on) added to `main`'s. A library with no `decls\<name>.h` gets one
+/// written, as the Call window does for a file the first time it's open.
+/// Fails, with the line, on one LuaJIT couldn't load in this process.
+fn prepare(
+    main: &TypeDb,
+    names: Vec<(String, u32)>,
+    script: &Path,
+    module: &Path,
+    machine: u16,
+    cancel: &AtomicBool,
+) -> Result<Prepared, (u32, String)> {
+    let is64 = machine == 0x8664;
+    let ptr = if is64 { 8 } else { 4 };
+    let mut db = main.clone();
+    let mut libs = Vec::new();
+    let mut notes = Vec::new();
+    // Read once each, however many names it goes by.
+    let mut read: HashMap<PathBuf, Vec<String>> = HashMap::new();
+    for (name, line) in names {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let Some(path) = libs::find(&name, script, module, is64) else {
+            notes.push(format!(
+                "{name}: not beside the script, the open file, in System32 or on PATH"
+            ));
+            continue;
+        };
+        if let Some(why) = libs::machine(&path).and_then(|m| libs::mismatch(&path, m, machine)) {
+            return Err((line, why));
+        }
+        if let Some(unverified) = read.get(&path) {
+            let unverified = unverified.clone();
+            libs.push(Lib {
+                name,
+                path,
+                unverified,
+            });
+            continue;
+        }
+        let doc = match crate::pe::parse::load(&path) {
+            Ok(d) => d,
+            Err(e) => {
+                notes.push(format!("{name}: {e}"));
+                continue;
+            }
+        };
+        let mut s = Sources::load(&doc, ptr, None);
+        if let Some(h) = sigs_mod::decl_path(&doc)
+            && !h.exists()
+        {
+            // Its PDB and the metadata first, as long as that takes.
+            let t0 = Instant::now();
+            while !s.settled() && t0.elapsed() < Duration::from_secs(30) {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err((u32::MAX, String::new()));
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            if let Some(text) = generate::generate(&doc, &s, &Progress::default())
+                && std::fs::write(&h, text).is_ok()
+            {
+                notes.push(format!(
+                    "wrote decls\\{}.h with what {} exports",
+                    doc.file_name, doc.file_name
+                ));
+                s = Sources::load(&doc, ptr, Some(&s));
+            }
+        }
+        notes.extend(s.errors.iter().take(3).cloned());
+        for f in db.absorb(&s.script) {
+            notes.push(format!(
+                "{f}: {} declares it differently from a library before it; the first is used",
+                doc.file_name
+            ));
+        }
+        read.insert(path.clone(), s.unverified.clone());
+        libs.push(Lib {
+            name,
+            path,
+            unverified: s.unverified.clone(),
+        });
+    }
+    let mut consts: Vec<(String, i64)> = cdef::consts(&db).into_iter().collect();
+    consts.sort();
+    Ok(Prepared {
+        cdef: cdef::cdef(&db),
+        consts,
+        libs,
+        notes,
+    })
 }
 
 fn starter(doc: &PeDoc) -> String {
@@ -111,6 +285,13 @@ impl ScriptTab {
             cdef: String::new(),
             unverified: Vec::new(),
             consts: Vec::new(),
+            db: None,
+            preparing: None,
+            stub: String::new(),
+            lib_names: (None, Vec::new()),
+            libs_stale: false,
+            lib_stubs: (Vec::new(), String::new()),
+            libs_job: None,
         })
     }
 
@@ -125,6 +306,7 @@ impl ScriptTab {
     /// Keeps the stub, the cdef and the open file in step with the module
     /// and its declarations.
     pub(super) fn follow(&mut self, doc: &PeDoc, src: &Sources) {
+        self.follow_libs(doc);
         let db = &src.script;
         let key = (doc.path.clone(), Arc::as_ptr(db) as usize);
         if self.stub_for.as_ref() == Some(&key) {
@@ -132,10 +314,10 @@ impl ScriptTab {
         }
         let module_changed = self.stub_for.as_ref().is_none_or(|(m, _)| *m != doc.path);
         self.stub_for = Some(key);
-        if let Ok(changed) = lua::set_up(&self.dir, &luameta::stub(db, &doc.file_name)) {
-            self.editor.service().files_changed(&changed);
-        }
+        self.stub = luameta::stub(db, &doc.file_name);
+        self.write_stubs();
         self.cdef = cdef::cdef(db);
+        self.db = Some(db.clone());
         self.unverified.clone_from(&src.unverified);
         self.consts = cdef::consts(db).into_iter().collect();
         self.consts.sort();
@@ -172,9 +354,106 @@ impl ScriptTab {
         }
     }
 
+    /// Writes the stubs the language server reads.
+    fn write_stubs(&mut self) {
+        let (libs, overloads) = &self.lib_stubs;
+        if let Ok(changed) = lua::set_up_with(&self.dir, &self.stub, libs, overloads) {
+            self.editor.service().files_changed(&changed);
+        }
+    }
+
+    /// Keeps the stubs of the libraries the script names to
+    /// `dlli.load_from` in step with it: made again on a thread when the
+    /// names change.
+    fn follow_libs(&mut self, doc: &PeDoc) {
+        if let Some(rx) = &self.libs_job {
+            match rx.try_recv() {
+                Ok(made) => {
+                    self.lib_stubs = made;
+                    self.libs_job = None;
+                    self.write_stubs();
+                }
+                Err(TryRecvError::Disconnected) => self.libs_job = None,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        let version = self.editor.version();
+        if self.lib_names.0 == Some(version) && !self.libs_stale {
+            return;
+        }
+        let mut names: Vec<String> = libs::literals(self.editor.text())
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
+        names.dedup();
+        let same = names == self.lib_names.1;
+        self.lib_names = (Some(version), names.clone());
+        if same && !std::mem::take(&mut self.libs_stale) {
+            return;
+        }
+        if names.is_empty() {
+            self.lib_stubs = (Vec::new(), String::new());
+            self.write_stubs();
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let (script, module, machine) = (
+            self.editor.path().to_path_buf(),
+            doc.path.clone(),
+            doc.machine,
+        );
+        let made = std::thread::Builder::new()
+            .name("dlli-lib-stubs".into())
+            .spawn(move || {
+                let _ = tx.send(lib_stubs(names, &script, &module, machine));
+            });
+        if made.is_ok() {
+            self.libs_job = Some(rx);
+        }
+    }
+
     /// Takes what the script has said; called every frame. `timeout` is
     /// the `script_timeout` setting (zero: none).
     pub fn poll(&mut self, timeout: Duration) {
+        // The libraries' declarations, read: now it can start.
+        if let Some(p) = &self.preparing {
+            let got = match p.rx.try_recv() {
+                Ok(r) => Some(r),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => Some(Err((
+                    u32::MAX,
+                    "reading the libraries' declarations failed".into(),
+                ))),
+            };
+            if let Some(r) = got {
+                let p = self.preparing.take().expect("just seen");
+                match r {
+                    Ok(prep) => {
+                        for n in &prep.notes {
+                            self.say(Out::Info, n);
+                        }
+                        // It may have written a header: their stubs again.
+                        self.libs_stale = true;
+                        self.launch(
+                            &p.ctx,
+                            p.helper,
+                            &p.module,
+                            &prep.cdef,
+                            prep.consts,
+                            prep.libs,
+                        );
+                    }
+                    Err((line, why)) => {
+                        self.say(Out::Error, &format!("error: {why}"));
+                        if line != u32::MAX {
+                            self.editor.mark(line, why.clone());
+                            self.editor.goto(line, 0);
+                        }
+                        self.last = Some(Last::Failed(why));
+                    }
+                }
+            }
+        }
         let mut events = Vec::new();
         if let Some(r) = &self.running {
             while let Ok(e) = r.process.rx.try_recv() {
@@ -275,7 +554,7 @@ impl ScriptTab {
         doc: &PeDoc,
         confirmed: &mut std::collections::HashSet<PathBuf>,
     ) {
-        if self.running.is_some() {
+        if self.is_running() {
             return;
         }
         if !confirmed.contains(&doc.path) && !self.confirm {
@@ -305,16 +584,67 @@ impl ScriptTab {
             .unwrap_or_default();
         self.editor.clear_mark();
         self.say(Out::Info, &format!("── running {name}"));
+        // Libraries it names to dlli.load_from are declared with the
+        // module: read theirs first, on a thread (a header may need writing).
+        let names = libs::literals(self.editor.text());
+        if let (false, Some(db)) = (names.is_empty(), self.db.clone()) {
+            let mut shown: Vec<&str> = names.iter().map(|(n, _)| n.as_str()).collect();
+            shown.dedup();
+            self.say(
+                Out::Info,
+                &format!("reading the declarations of {}", shown.join(", ")),
+            );
+            let (tx, rx) = mpsc::channel();
+            let cancel = Arc::new(AtomicBool::new(false));
+            let (stop, script, module, machine) = (
+                cancel.clone(),
+                self.editor.path().to_path_buf(),
+                doc.path.clone(),
+                doc.machine,
+            );
+            let c = ctx.clone();
+            let made = std::thread::Builder::new()
+                .name("dlli-libs".into())
+                .spawn(move || {
+                    let _ = tx.send(prepare(&db, names, &script, &module, machine, &stop));
+                    c.request_repaint();
+                });
+            if made.is_ok() {
+                self.preparing = Some(Preparing {
+                    rx,
+                    cancel,
+                    ctx: ctx.clone(),
+                    helper,
+                    module: doc.path.clone(),
+                });
+                return;
+            }
+        }
+        let (cdef, consts) = (self.cdef.clone(), self.consts.clone());
+        self.launch(ctx, helper, &doc.path, &cdef, consts, Vec::new());
+    }
+
+    /// Starts the process.
+    fn launch(
+        &mut self,
+        ctx: &Context,
+        helper: PathBuf,
+        module: &Path,
+        cdef: &str,
+        consts: Vec<(String, i64)>,
+        libs: Vec<Lib>,
+    ) {
         let c = ctx.clone();
         let started = Run::start(
             helper,
             Script {
-                module: &doc.path,
-                cdef: &self.cdef,
-                consts: self.consts.clone(),
+                module,
+                cdef,
+                consts,
                 path: self.editor.path(),
                 chunk: self.editor.text(),
                 unverified: self.unverified.clone(),
+                libs,
             },
             move || c.request_repaint(),
         );
@@ -336,6 +666,11 @@ impl ScriptTab {
     }
 
     fn stop(&mut self) {
+        if let Some(p) = self.preparing.take() {
+            p.cancel.store(true, Ordering::Relaxed);
+            self.say(Out::Info, "stopped before it started");
+            self.last = Some(Last::Failed("stopped".into()));
+        }
         if let Some(r) = &mut self.running
             && r.stop_at.is_none()
             && r.ended_at.is_none()
@@ -347,7 +682,7 @@ impl ScriptTab {
 
     /// Whether a script is running (and its process is up).
     pub(super) fn is_running(&self) -> bool {
-        self.running.is_some()
+        self.running.is_some() || self.preparing.is_some()
     }
 }
 
@@ -445,7 +780,7 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
         }
         x = no.rect.max.x;
     } else {
-        let main = if s.running.is_some() {
+        let main = if s.is_running() {
             let b = button(ui, Pos2::new(x0, y), "Stop", false);
             tooltip(
                 &ctx,
@@ -586,7 +921,7 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
     }
 
     let mut hints: Hints = vec![("ctrl+enter", "run")];
-    if s.running.is_some() {
+    if s.is_running() {
         hints.push(("ctrl+.", "stop"));
     }
     hints.extend([

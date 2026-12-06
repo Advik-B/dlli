@@ -8,6 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 
+pub mod libs;
 pub mod wire;
 
 #[cfg(windows)]
@@ -70,6 +71,9 @@ pub struct Script<'a> {
     pub chunk: &'a str,
     /// Exports left out of `cdef` because their declaration is a guess.
     pub unverified: Vec<String>,
+    /// The libraries it names to `dlli.load_from`, their declarations
+    /// already in `cdef`.
+    pub libs: Vec<libs::Lib>,
 }
 
 /// A script running. Dropping it ends the process.
@@ -161,14 +165,16 @@ mod tests {
         /// Every event of one run of `chunk` against this build's kernel32,
         /// up to `Ended`. `stop_after` asks it to stop after that long.
         fn run(chunk: &str, stop_after: Option<Duration>) -> Vec<Event> {
-            run_with(chunk, stop_after, Vec::new())
+            run_with(chunk, stop_after, Vec::new(), Vec::new())
         }
 
-        /// As `run`, with these exports left out as guesses.
+        /// As `run`, with these exports left out as guesses, and these
+        /// libraries named to `dlli.load_from`.
         fn run_with(
             chunk: &str,
             stop_after: Option<Duration>,
             unverified: Vec<String>,
+            libs: Vec<libs::Lib>,
         ) -> Vec<Event> {
             // This build's own kernel32: the 32-bit one lives in SysWOW64.
             let dir = if cfg!(target_pointer_width = "64") {
@@ -185,6 +191,7 @@ mod tests {
                     COLOR c; unsigned char raw[2]; long long big; } BOX;
                 unsigned long __stdcall GetModuleFileNameW(void *m, wchar_t *name, unsigned long n);
                 int __stdcall SetCurrentDirectoryW(const wchar_t *path);
+                int __stdcall GetSystemMetrics(int nIndex);
             ";
             let consts = [
                 ("SIXTEEN", 16),
@@ -207,6 +214,7 @@ mod tests {
                     path: &script,
                     chunk,
                     unverified,
+                    libs,
                 },
                 || {},
             )
@@ -271,12 +279,43 @@ mod tests {
         }
 
         #[test]
+        fn other_libraries_load_by_name() {
+            let sys = crate::pe::deps::system_dir(cfg!(target_pointer_width = "64"));
+            let lib = libs::Lib {
+                name: "user32.dll".into(),
+                path: sys.join("user32.dll"),
+                unverified: Vec::new(),
+            };
+            let events = run_with(
+                r#"
+                local u = dlli.load_from("user32.dll")
+                assert(u == dlli.load_from("user32.dll"), "loaded once")
+                local ok, err = pcall(dlli.load_from, "no-such-library-anywhere")
+                assert(not ok and err:find("can't find no%-such%-library%-anywhere"), err)
+                if jit.arch == "x64" then
+                    ok, err = pcall(dlli.load_from, [[C:\Windows\SysWOW64\user32.dll]])
+                    assert(not ok and err:find("is 32%-bit; this script runs in a 64%-bit process"), err)
+                end
+                return u.GetSystemMetrics(0) > 0, tostring(u):find("user32") ~= nil
+                "#,
+                None,
+                Vec::new(),
+                vec![lib],
+            );
+            let Event::Done { values, .. } = end(&events) else {
+                panic!("{events:?}")
+            };
+            assert_eq!(values, &["true".to_owned(), "true".to_owned()]);
+        }
+
+        #[test]
         fn guessed_and_undeclared_exports_say_so() {
             let events = run_with(
                 "local k = dlli.load()
 return k.GetLastError()",
                 None,
                 vec!["GetLastError".into()],
+                Vec::new(),
             );
             let Event::Error { message, line, .. } = end(&events) else {
                 panic!("{events:?}")
@@ -451,6 +490,7 @@ mod sdl {
                 path: Path::new("hello.lua"),
                 chunk: include_str!("../../examples/sdl2/hello.lua"),
                 unverified: Vec::new(),
+                libs: Vec::new(),
             },
             || {},
         )

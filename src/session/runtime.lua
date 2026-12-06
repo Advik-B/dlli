@@ -5,6 +5,10 @@
 --   __dlli_consts  every constant by name
 --   __dlli_unverified  exports left out of the cdef, their declaration
 --                  only a guess (name -> true)
+--   __dlli_libs    the libraries the script names to dlli.load_from, by
+--                  that name: {path, unverified}
+--   __dlli_find    where a name given to dlli.load_from is
+--   __dlli_load_library  loads one, checking it's the process's bitness
 --   __dlli_print   sends a line to dlli
 --   __dlli_pump    runs waiting window messages; errors when stopped
 --   __dlli_sleep   waits, pumping messages; errors when stopped
@@ -24,9 +28,11 @@ jit.off()
 
 local module, cdef, consts = __dlli_module, __dlli_cdef, __dlli_consts
 local unverified = __dlli_unverified or {}
+local libs, find, load_library = __dlli_libs or {}, __dlli_find, __dlli_load_library
 local send, pump, sleep = __dlli_print, __dlli_pump, __dlli_sleep
 local last_error, to16, from16 = __dlli_last_error, __dlli_to16, __dlli_from16
 __dlli_module, __dlli_cdef, __dlli_consts, __dlli_unverified = nil, nil, nil, nil
+__dlli_libs, __dlli_find, __dlli_load_library = nil, nil, nil
 __dlli_print, __dlli_pump, __dlli_sleep = nil, nil, nil
 __dlli_last_error, __dlli_to16, __dlli_from16 = nil, nil, nil
 
@@ -40,17 +46,24 @@ dlli = {
 local lib
 
 -- decls\SDL2.dll.h, for messages.
-local function decls_file()
-    return "decls\\" .. (module:match("[^\\/]+$") or module) .. ".h"
+local function decls_file(path)
+    return "decls\\" .. (path:match("[^\\/]+$") or path) .. ".h"
 end
 
-function dlli.load()
-    if lib then
-        return lib
+-- Everything is declared to LuaJIT once: the open file's declarations and
+-- those of the libraries the script names, together.
+local declared = false
+local function declare()
+    if not declared then
+        ffi.cdef(cdef)
+        declared = true
     end
-    ffi.cdef(cdef)
-    local clib = ffi.load(module)
-    -- Constants first (C's own and the wide ones), then the library.
+end
+
+-- A library as scripts see it: constants first (C's own and the wide
+-- ones), then its functions, with a word on any it doesn't declare.
+local function wrap(clib, path, unverified)
+    local lib
     lib = setmetatable({}, {
         __index = function(_, k)
             local c = consts[k]
@@ -62,23 +75,69 @@ function dlli.load()
                     "%s: dlli only guessed what it takes, so it isn't declared for scripts. "
                         .. "Write its declaration in %s (or take the // dlli:guess mark off "
                         .. "its line there if the guess is right)",
-                    k, decls_file()), 2)
+                    k, decls_file(path)), 2)
             end
             local ok, v = pcall(function()
                 return clib[k]
             end)
             if not ok then
-                error(string.format("%s isn't declared: add it to %s", tostring(k), decls_file()), 2)
+                error(string.format("%s isn't declared: add it to %s", tostring(k), decls_file(path)), 2)
             end
             -- Looked up once.
             rawset(lib, k, v)
             return v
         end,
         __tostring = function()
-            return "dlli.lib: " .. module
+            return "dlli.lib: " .. path
         end,
     })
     return lib
+end
+
+function dlli.load()
+    if lib then
+        return lib
+    end
+    declare()
+    lib = wrap(ffi.load(module), module, unverified)
+    return lib
+end
+
+-- Other libraries, by their full path in lower case.
+local others = {}
+
+function dlli.load_from(name)
+    if type(name) ~= "string" then
+        error("dlli.load_from: give it the library's name or path", 2)
+    end
+    local known = libs[name]
+    local path, why
+    if known then
+        path = known.path
+    else
+        path, why = find(name)
+        if not path then
+            error(why, 2)
+        end
+    end
+    local key = path:lower()
+    if others[key] then
+        return others[key]
+    end
+    local ok, err = load_library(path)
+    if not ok then
+        error(err, 2)
+    end
+    declare()
+    if not known then
+        print(string.format(
+            "dlli: %s isn't named in a plain string, so dlli didn't read its declarations; "
+                .. "only common.h and the Windows types are declared for it",
+            name))
+    end
+    local l = wrap(ffi.load(path), path, known and known.unverified or {})
+    others[key] = l
+    return l
 end
 
 function print(...)

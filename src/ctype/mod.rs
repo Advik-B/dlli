@@ -14,6 +14,7 @@ pub mod encode;
 pub mod format;
 pub mod layout;
 pub mod luameta;
+mod merge;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Conv {
