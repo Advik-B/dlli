@@ -16,6 +16,7 @@ use crate::sigs;
 use crate::tui::grid::{CH, CW, Ink, Term};
 use crate::tui::icons;
 use crate::tui::menubar::{Item, Menu};
+use crate::tui::motion;
 use crate::tui::tabs::{self, tabs};
 use crate::tui::theme::pal;
 use crate::tui::titlebar::{self, titlebar};
@@ -251,11 +252,27 @@ pub fn show(
             Pos2::new(screen.min.x, title_r.max.y),
             Pos2::new(screen.max.x, hint_r.min.y),
         );
-        let main_x = if layout.side_shown {
+        // The side bar slides in from the left and back out, as the main
+        // area makes room; dragging its edge follows the pointer.
+        let shown = motion::reveal(
+            &ctx,
+            Id::unique("call-side-reveal"),
+            1.0,
+            layout.side_shown,
+            f32::INFINITY,
+        );
+        let main_x = if shown > 0.0 {
             let most = ((work.width() / CW) as u16).saturating_sub(48).max(16);
             let cols = layout.side.clamp(16, most);
-            let side_r = Rect::from_min_size(work.min, Vec2::new(cols as f32 * CW, work.height()));
-            if let Some(i) = sidebar::ui(ui, side_r, v, doc, demangle, generation) {
+            let full = cols as f32 * CW;
+            let w = (full * shown).round();
+            let side_r = Rect::from_min_size(
+                Pos2::new(work.min.x + w - full, work.min.y),
+                Vec2::new(full, work.height()),
+            );
+            let mut side_ui = ui.new_child(egui::UiBuilder::new().max_rect(side_r));
+            side_ui.set_clip_rect(Rect::from_min_size(work.min, Vec2::new(w, work.height())));
+            if let Some(i) = sidebar::ui(&mut side_ui, side_r, v, doc, demangle, generation) {
                 v.save_all();
                 v.pick_export(i);
                 v.tab = 0;
@@ -378,11 +395,25 @@ pub fn show(
         );
         // The panel takes the bottom of it.
         let room = body.height();
-        let panel_r = layout.panel_shown.then(|| {
-            let rows = panel::rows(layout.panel, room) as f32;
-            let r = Rect::from_min_max(Pos2::new(main_x, body.max.y - rows * CH), body.max);
-            body.max.y = r.min.y - CH * 0.5;
-            r
+        // It rises from the bottom edge and sinks back, as the tab above
+        // makes room.
+        let rise = motion::reveal(
+            &ctx,
+            Id::unique("call-panel-reveal"),
+            1.0,
+            layout.panel_shown,
+            f32::INFINITY,
+        );
+        let panel_r = (rise > 0.0).then(|| {
+            let full = panel::rows(layout.panel, room) as f32 * CH;
+            let h = (full * rise).round();
+            let r = Rect::from_min_size(
+                Pos2::new(main_x, body.max.y - h),
+                Vec2::new(body.max.x - main_x, full),
+            );
+            let clip = Rect::from_min_max(r.min, body.max);
+            body.max.y = r.min.y - CH * 0.5 * rise;
+            (r, clip)
         });
         if v.tab > 0
             && let Some(d) = doc
@@ -396,8 +427,10 @@ pub fn show(
         };
         // A Run or Stop the tab had no use for doesn't wait for the next.
         v.asked = None;
-        if let Some(r) = panel_r {
-            match panel::ui(ui, r, v, doc, generation, room) {
+        if let Some((r, clip)) = panel_r {
+            let mut panel_ui = ui.new_child(egui::UiBuilder::new().max_rect(r));
+            panel_ui.set_clip_rect(clip);
+            match panel::ui(&mut panel_ui, r, v, doc, generation, room) {
                 Some(0) => layout.panel_shown = false,
                 Some(n) => layout.panel = n,
                 None => {}
