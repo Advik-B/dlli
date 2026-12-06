@@ -42,6 +42,8 @@ pub struct Run {
     /// What it was given, to give it again.
     pub args: Vec<Saved>,
     pub at: Timestamp,
+    /// How it went.
+    pub level: Level,
 }
 
 /// When a run was: the time today, the date and time before that.
@@ -82,6 +84,11 @@ impl Run {
             export: export.to_owned(),
             args: e.args.clone(),
             at: e.at,
+            level: match e.level.as_str() {
+                "error" => Level::Error,
+                "warning" => Level::Warning,
+                _ => Level::Success,
+            },
         }
     }
 

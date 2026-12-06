@@ -1,16 +1,18 @@
 //! The Call window: an OS window of its own (an egui viewport, with its own
-//! keyboard), dlli's title bar on it, the form, and a row of key hints. It
-//! has a taskbar button and isn't owned by dlli's window, so it can sit
-//! beside or behind it.
+//! keyboard), laid out as VS Code's workbench: dlli's title bar, the side
+//! bar (`sidebar.rs`) on the left, the tabs and the one shown, and a row of
+//! key hints with the status on its right. It has a taskbar button and
+//! isn't owned by dlli's window, so it can sit beside or behind it.
 
 use egui::{
-    Context, Id, Key, Modifiers, Pos2, Rect, Vec2, ViewportBuilder, ViewportCommand, ViewportId,
+    Context, CursorIcon, Id, Key, Modifiers, Pos2, Rect, Sense, Stroke, Vec2, ViewportBuilder,
+    ViewportCommand, ViewportId,
 };
 
-use super::{CallView, decls, form, script};
+use super::{CallView, decls, form, script, sidebar};
 use crate::config;
 use crate::pe::PeDoc;
-use crate::tui::grid::{CH, CW, Term};
+use crate::tui::grid::{CH, CW, Ink, Term};
 use crate::tui::tabs::{self, tabs};
 use crate::tui::theme::pal;
 use crate::tui::titlebar::{self, titlebar};
@@ -24,17 +26,23 @@ pub fn viewport_id() -> ViewportId {
     ViewportId::from_hash_of("dlli-call")
 }
 
-/// Draws the window while `v.open`; closing it clears that. `place` is
-/// where it was last (from `dlli.toml`) and is kept up to date.
+/// Draws the window while `v.open`; closing it clears that. Where it was
+/// last (`s.call_window`) and its layout (`s.call_layout`) are kept up to
+/// date.
 pub fn show(
     ctx: &Context,
     v: &mut CallView,
     doc: Option<&PeDoc>,
     generation: u64,
-    demangle: bool,
-    place: &mut Option<config::Window>,
-    help: &mut bool,
+    s: &mut config::Settings,
 ) {
+    let demangle = s.demangle;
+    let config::Settings {
+        call_window: place,
+        call_layout: layout,
+        help,
+        ..
+    } = s;
     if !v.open {
         return;
     }
@@ -87,10 +95,67 @@ pub fn show(
         };
         let _ = titlebar::<()>(ui, title_r, hwnd, "Call", &[], &title, false);
 
-        // The tabs under the title bar, then the tab shown.
-        let tabs_r = Rect::from_min_size(
+        // ctrl+b shows or hides the side bar; ctrl+p finds an export in it.
+        // Taken before the editors see them.
+        let (toggle_side, find) = ctx.input_mut(|i| {
+            (
+                i.consume_key(Modifiers::COMMAND, Key::B),
+                i.consume_key(Modifiers::COMMAND, Key::P),
+            )
+        });
+        if toggle_side {
+            layout.side_shown = !layout.side_shown;
+        }
+        if find {
+            layout.side_shown = true;
+            v.side.focus_filter();
+        }
+        let work = Rect::from_min_max(
             Pos2::new(screen.min.x, title_r.max.y),
-            Vec2::new(screen.width(), tabs::ROWS * CH),
+            Pos2::new(screen.max.x, hint_r.min.y),
+        );
+        let main_x = if layout.side_shown {
+            let most = ((work.width() / CW) as u16).saturating_sub(48).max(16);
+            let cols = layout.side.clamp(16, most);
+            let side_r = Rect::from_min_size(work.min, Vec2::new(cols as f32 * CW, work.height()));
+            if let Some(i) = sidebar::ui(ui, side_r, v, doc, demangle) {
+                v.save_all();
+                v.pick_export(i);
+                v.tab = 0;
+            }
+            // The edge between, dragged to size the side bar.
+            let edge = Rect::from_min_size(
+                Pos2::new(side_r.max.x, work.min.y),
+                Vec2::new(CW, work.height()),
+            );
+            let drag = ui.interact(edge, Id::unique("call-side-edge"), Sense::drag());
+            let lit = drag.hovered() || drag.dragged();
+            if lit {
+                ctx.set_cursor_icon(CursorIcon::ResizeHorizontal);
+            }
+            let x = edge.center().x.round() + 0.5;
+            ui.painter().vline(
+                x,
+                edge.y_range(),
+                Stroke::new(
+                    if lit { 2.0 } else { 1.0 },
+                    if lit { p.accent } else { p.border },
+                ),
+            );
+            if drag.dragged()
+                && let Some(at) = drag.interact_pointer_pos()
+            {
+                layout.side = (((at.x - work.min.x) / CW).round() as u16).clamp(16, most);
+            }
+            edge.max.x
+        } else {
+            work.min.x
+        };
+
+        // The tabs, then the tab shown.
+        let tabs_r = Rect::from_min_size(
+            Pos2::new(main_x, work.min.y),
+            Vec2::new(work.max.x - main_x, tabs::ROWS * CH),
         );
         let picked = ctx.input_mut(|i| {
             [Key::Num1, Key::Num2, Key::Num3]
@@ -114,7 +179,7 @@ pub fn show(
             v.save_all();
         }
         let body = Rect::from_min_max(
-            Pos2::new(screen.min.x, tabs_r.max.y + CH),
+            Pos2::new(main_x, tabs_r.max.y + CH),
             Pos2::new(screen.max.x, hint_r.min.y),
         );
         if v.tab > 0
@@ -128,11 +193,58 @@ pub fn show(
             _ => form::ui(ui, body, v, doc, generation, demangle),
         };
         hints.push(("ctrl+1 2 3", "tabs"));
+        hints.push(("ctrl+p", "find export"));
 
-        // The key hints: `?` or a click hides them, as in dlli's own window,
-        // and the choice is the same `help` setting.
-        Term::new(ui.painter().clone()).fill(Rect::from_min_max(hint_r.min, screen.max), p.bg_bar);
-        *help = crate::tui::statusbar::help(ui, hint_r, &hints, *help, true);
+        // The status, on the right as VS Code has it: a run going, where
+        // the export's declaration is from, the bitness, and the cursor.
+        let mut status: Vec<String> = Vec::new();
+        if v.running.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            status.push(format!("{} running", crate::tui::widgets::spinner(&ctx)));
+        }
+        if v.tab == 0
+            && let Some(t) = &v.target
+        {
+            status.push(format!("declared from {}", t.res.source.label()));
+        }
+        if let Some(d) = doc {
+            match crate::runner::ptr_size(d.machine) {
+                Some(8) => status.push("x64".into()),
+                Some(4) => status.push("x86".into()),
+                _ => {}
+            }
+        }
+        let cursor = match (v.tab, doc) {
+            (1, Some(d)) => decls::editor(v, d).map(|e| e.cursor_line_col()),
+            (2, _) => v.script.as_ref().map(|s| s.editor.cursor_line_col()),
+            _ => None,
+        };
+        if let Some((l, c)) = cursor {
+            status.push(format!("Ln {l}, Col {c}"));
+        }
+        let status = if status.is_empty() {
+            String::new()
+        } else {
+            format!(" {} ", status.join("  ·  "))
+        };
+        let status_w = crate::tui::grid::width(&status) as f32 * CW;
+
+        // The key hints, short of the status: `?` or a click hides them, as
+        // in dlli's own window, and the choice is the same `help` setting.
+        let term = Term::new(ui.painter().clone());
+        term.fill(Rect::from_min_max(hint_r.min, screen.max), p.bg_bar);
+        let hints_r = Rect::from_min_max(
+            hint_r.min,
+            Pos2::new(hint_r.max.x - status_w - 2.0 * CW, hint_r.max.y),
+        );
+        *help = crate::tui::statusbar::help(ui, hints_r, &hints, *help, true);
+        if !status.is_empty() {
+            term.text_right(
+                Pos2::new(hint_r.max.x - CW, hint_r.min.y),
+                &status,
+                Ink::new(p.fg_bar),
+            );
+        }
 
         let close = close_key || ctx.input(|i| i.viewport().close_requested());
         crate::app::track(&ctx, place);

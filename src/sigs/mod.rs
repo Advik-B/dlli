@@ -207,6 +207,16 @@ impl Sources {
         !self.pdb_pending() && winmd::status(self.ptr) != winmd::Status::Loading
     }
 
+    /// Where `name`'s declaration comes from, cheaply (no PDB or metadata
+    /// is looked in): a line dlli wrote says its source, any other is your
+    /// own. None when nothing declares it.
+    pub fn source_of(&self, name: &str) -> Option<Source> {
+        match self.generated.get(name) {
+            Some(&s) => Some(s),
+            None => self.db.funcs.contains_key(name).then_some(Source::Decl),
+        }
+    }
+
     pub fn resolve(&self, doc: &PeDoc, e: &Export) -> Resolved {
         let raw = e.name.clone().unwrap_or_else(|| format!("#{}", e.ordinal));
         let names = candidates(&raw, e.demangled.as_deref());

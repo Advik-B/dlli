@@ -1905,9 +1905,7 @@ impl eframe::App for App {
             &mut self.call,
             self.doc.as_ref(),
             self.generation,
-            self.s.demangle,
-            &mut self.s.call_window,
-            &mut self.s.help,
+            &mut self.s,
         );
         // A drop target while files hover over the window.
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) {

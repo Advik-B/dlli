@@ -63,7 +63,11 @@ instead, and the 32-bit build goes the other way to `dlli-x64.exe` or
   struct's fields it walks the type with LuaJIT's internal
   `ffi.typeinfo`, and without that falls back to plain `tostring`.
 - **`call/`: the Call window.** It is a separate OS window (an egui
-  viewport) with Form, Declarations and Script tabs. It drives `runner` and
+  viewport), laid out as VS Code's workbench (`window.rs`): a side bar
+  listing the exports (`sidebar.rs`, filled on a thread), the Form,
+  Declarations and Script tabs, and the key hints with the status on
+  their right. The side bar's width and the panel's height are kept in
+  `dlli.toml` (`[call_layout]`). It drives `runner` and
   `session`, and keeps presets and history in `calls\<file>.toml`
   (`store.rs`). Over each prototype in the Declarations tab is a lens:
   `▷ Call` to open it in the Form, its runs, and `+ doc` to start a doc

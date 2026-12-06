@@ -31,6 +31,7 @@ mod lens;
 mod prefill;
 pub(crate) mod runs;
 mod script;
+mod sidebar;
 mod store;
 pub mod window;
 
@@ -101,6 +102,8 @@ pub struct CallView {
     loading: Option<(u64, std::sync::mpsc::Receiver<Sources>)>,
     /// Code lenses over the prototypes in the Declarations tab.
     lenses: lens::Lenses,
+    /// The side bar's state.
+    side: sidebar::Sidebar,
 }
 
 enum Pick {
@@ -567,6 +570,7 @@ impl CallView {
             export: p.key.clone(),
             args: p.saved.clone(),
             at,
+            level,
         };
         let entry = store::Entry {
             at,

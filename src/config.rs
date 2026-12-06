@@ -41,6 +41,8 @@ const HEADER: &str = "\
 # recent          files opened lately, newest first (up to 8)
 # [window]        where the window was: position and size in points
 # [call_window]   where the Call window was, the same way
+# [call_layout]   the Call window's side bar (`side`, in columns) and
+#                 panel (`panel`, in rows), and whether each shows
 # [layout.*]      the dock: panels in each region, the front tab (`active`,
 #                 counting from 0) and the size in cells (columns or rows).
 #                 Panels: structure dependencies overview headers sections
@@ -51,6 +53,28 @@ const HEADER: &str = "\
 #                 its size (`cols`, `rows`) and whether it's `collapsed`
 
 ";
+
+/// The Call window's side bar and bottom panel: their size in cells, and
+/// whether they show.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CallLayout {
+    pub side: u16,
+    pub side_shown: bool,
+    pub panel: u16,
+    pub panel_shown: bool,
+}
+
+impl Default for CallLayout {
+    fn default() -> Self {
+        Self {
+            side: 34,
+            side_shown: true,
+            panel: 12,
+            panel_shown: true,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Window {
@@ -89,6 +113,7 @@ pub struct Settings {
     /// Where the Call window was.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub call_window: Option<Window>,
+    pub call_layout: CallLayout,
     #[serde(deserialize_with = "partial_layout")]
     pub layout: Layout<PanelId>,
 }
@@ -110,6 +135,7 @@ impl Default for Settings {
             recent: Vec::new(),
             window: None,
             call_window: None,
+            call_layout: CallLayout::default(),
             layout: default_layout(),
         }
     }
@@ -588,9 +614,19 @@ height = 600
                 height: 600,
                 maximized: false,
             }),
+            call_layout: CallLayout {
+                side: 40,
+                side_shown: false,
+                panel: 9,
+                panel_shown: true,
+            },
             ..Settings::default()
         };
-        assert_eq!(from_text(&to_text(&s)).unwrap().call_window, s.call_window);
+        let back = from_text(&to_text(&s)).unwrap();
+        assert_eq!(back.call_window, s.call_window);
+        assert_eq!(back.call_layout, s.call_layout);
+        // Older files without it get the default.
+        assert_eq!(from_text("").unwrap().call_layout, CallLayout::default());
     }
 }
 
