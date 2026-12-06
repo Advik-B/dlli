@@ -143,10 +143,26 @@ dock (`tui/dock/`) has left, right, bottom and centre regions. A floating
 panel becomes an OS window of its own once it crosses the edge of the main
 window.
 
+Icons are Nerd Font glyphs from TUI Symbols, which sits behind every face
+in `tui/fonts.rs`, so each one takes a single cell. `tui/icons.rs` names the
+ones dlli uses, as `TUI.icons` names them, and gives each one's Nerd Fonts name.
+`for_file` picks the icon for a file name. A test checks that every icon
+has a glyph. The `nerd_font` crate has the same table as enums, but its
+proc macro builds zlib-ng through CMake against the DLL C runtime, and
+that fails to link under our `crt-static`. Dock tabs, the trees' group rows,
+the status bar, the palette and the Call window's tabs show icons. Menus
+show them only while `menu_icons` is on, a flag kept in egui's data the
+way reduced motion is.
+
 dlli deliberately differs from `TUI/README.md` in these ways:
 
 - **Ligatures are on.** Hex dumps, offsets and extracted strings use a
   `-plain` face without GSUB. Kerning (GPOS) is always stripped.
+- **The status bar can be powerline.** With `powerline` on (the
+  default), arrows from JetBrains Mono join its segments, where the
+  README's StatusBar has flat blocks. Off, it's the README's.
+- **Menus can have icons.** The README's Menu has none. `menu_icons`
+  turns them off.
 - **The title bar is custom but native.** `win.rs` answers `WM_NCHITTEST`,
   so Snap Layouts, edge snap, resizing and the DWM shadow keep working.
 - **Tooltips follow the pointer.** They are a floating box near the
