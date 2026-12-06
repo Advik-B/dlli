@@ -81,3 +81,10 @@ windows-sys = { version = "0.61", features = [
 
 [dev-dependencies]
 nerd_fonts = "0.2.2"
+
+# Speed first, then size. Panics stay unwinding: a damaged file's panic is
+# caught (pe::parse, sigs::winmd) rather than taking dlli down.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true
