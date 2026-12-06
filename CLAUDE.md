@@ -32,6 +32,14 @@ changing code. Architecture is in [docs/dev/](docs/dev/).
 - A missing test file makes the test return early and pass. When you add
   a test that reads outside files, say whether it actually ran.
 
+## The UI thread
+
+- Never block the main (UI) thread. Anything that can take longer than a
+  frame goes on a thread, with a progress bar or spinner: parsing,
+  highlighting or laying out a whole file, reading big files, PDBs,
+  metadata, the network. Check big inputs too (a header dlli wrote can be
+  thousands of lines), and time debug builds, not just release.
+
 ## Decisions not to undo
 
 Some places where dlli differs from `TUI/README.md` were asked for
