@@ -79,11 +79,12 @@ fn finish(doc: &mut PeDoc) {
         d.section = doc.sections.iter().position(|s| s.contains_rva(d.rva));
     }
     doc.imphash = super::insight::imphash(doc);
-    doc.unwind = super::hybrid::unwind_count(doc);
     doc.hybrid = super::hybrid::hybrid(doc).unwrap_or_else(|e| {
         doc.warnings.push(e);
         None
     });
+    // After the hybrid: an x86 CHPE file's table is ARM64's.
+    doc.unwind = super::hybrid::unwind_count(doc);
     // Its entropy comes with the background scan.
     doc.overlay = super::insight::overlay(doc).map(|(at, len)| Overlay {
         at,

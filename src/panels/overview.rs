@@ -5,7 +5,7 @@
 use egui::{CursorIcon, Id, Pos2, Rect, Response, Sense, Ui, Vec2};
 
 use super::{Cx, Nav, PanelId, size, thousands};
-use crate::pe::{HybridKind, PeDoc};
+use crate::pe::PeDoc;
 use crate::tui::dock::BodyOut;
 use crate::tui::grid::{CH, CW, Ink, Term, fit_rows, truncate, width};
 use crate::tui::motion::{self, Ease};
@@ -191,15 +191,14 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
     ]);
     // The exception directory, and in an ARM64X or ARM64EC file the other
     // architecture's table beside it, the code by kind and the metadata.
-    if crate::pe::hybrid::unwind_entry_size(doc.machine).is_some() {
+    // An x86 CHPE file's table covers its ARM64 code.
+    let unwind_machine = crate::pe::hybrid::unwind_machine(doc);
+    if crate::pe::hybrid::unwind_entry_size(unwind_machine).is_some() {
         let n = doc.unwind.unwrap_or(0);
-        let own = crate::pe::model::machine_name(doc.machine);
-        let (val, c) = match &doc.hybrid {
-            Some(h) => {
-                let other = match h.kind {
-                    HybridKind::Arm64X => "x64",
-                    HybridKind::Arm64EC => "ARM64",
-                };
+        let own = crate::pe::model::machine_name(unwind_machine);
+        let other = doc.hybrid.as_ref().map(|h| (h, h.kind.other_unwind()));
+        let (val, c) = match other {
+            Some((h, Some((_, other)))) => {
                 let val = format!(
                     "{} {own} + {} {other}",
                     thousands(n),
@@ -207,7 +206,9 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
                 );
                 (val, p.fg)
             }
-            None if n == 0 => ("none".into(), p.fg_muted),
+            _ if n == 0 => ("none".into(), p.fg_muted),
+            // Say whose they are when the header doesn't.
+            Some(_) => (format!("{} {own}", thousands(n)), p.fg),
             None => (thousands(n), p.fg),
         };
         facts.push(("Unwind entries", val, c));
@@ -217,7 +218,7 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
         let parts: Vec<String> = h
             .code
             .iter()
-            .zip(["ARM64", "EC", "x64"])
+            .zip(h.kind.code_kinds())
             .filter(|(c, _)| **c > 0)
             .map(|(c, name)| match (c * 100 + total / 2) / total {
                 0 => format!("<1% {name}"),
@@ -225,15 +226,11 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
             })
             .collect();
         facts.push(("Code", parts.join(" · "), p.fg));
-        facts.push((
-            "CHPE metadata",
-            format!(
-                "v{} · {} entry points",
-                h.version,
-                thousands(h.entry_points as usize)
-            ),
-            p.fg,
-        ));
+        let meta = match h.entry_points {
+            Some(n) => format!("v{} · {} entry points", h.version, thousands(n as usize)),
+            None => format!("v{}", h.version),
+        };
+        facts.push(("CHPE metadata", meta, p.fg));
     }
     // Past the image: a link to it in Hex.
     let overlay_at = facts.len();

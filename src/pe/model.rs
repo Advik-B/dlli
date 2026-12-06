@@ -199,7 +199,7 @@ pub struct PeDoc {
     pub tls: Option<Tls>,
     /// Entries in the exception directory, when its format is known.
     pub unwind: Option<usize>,
-    /// ARM64X and ARM64EC files' CHPE metadata.
+    /// ARM64X, ARM64EC and x86 CHPE files' CHPE metadata.
     pub hybrid: Option<Hybrid>,
     /// Checked in the background after loading.
     pub signature: super::sign::Signature,
@@ -236,6 +236,8 @@ pub enum HybridKind {
     Arm64X,
     /// x64 in the header, ARM64 code inside.
     Arm64EC,
+    /// x86 in the header, ARM64 code inside: Windows 10 on ARM's SyChpe32.
+    ChpeX86,
 }
 
 impl HybridKind {
@@ -243,19 +245,38 @@ impl HybridKind {
         match self {
             HybridKind::Arm64X => "ARM64X",
             HybridKind::Arm64EC => "ARM64EC",
+            HybridKind::ChpeX86 => "x86 CHPE",
+        }
+    }
+
+    /// The code map's kinds of code, by the number it gives each.
+    pub fn code_kinds(self) -> &'static [&'static str] {
+        match self {
+            HybridKind::Arm64X | HybridKind::Arm64EC => &["ARM64", "EC", "x64"],
+            HybridKind::ChpeX86 => &["x86", "ARM64"],
+        }
+    }
+
+    /// The machine and name of the second exception table, in the other
+    /// architecture's format. x86 CHPE has none.
+    pub fn other_unwind(self) -> Option<(u16, &'static str)> {
+        match self {
+            HybridKind::Arm64X => Some((0x8664, "x64")),
+            HybridKind::Arm64EC => Some((0xaa64, "ARM64")),
+            HybridKind::ChpeX86 => None,
         }
     }
 }
 
-/// What the CHPE metadata of an ARM64X or ARM64EC file says.
+/// What the CHPE metadata of an ARM64X, ARM64EC or x86 CHPE file says.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hybrid {
     pub kind: HybridKind,
     pub version: u32,
-    /// Bytes of ARM64, ARM64EC and x64 code, by the code map.
+    /// Bytes of code by the code map, indexed as `kind.code_kinds()`.
     pub code: [u64; 3],
-    /// Where x64 callers come into ARM64EC code.
-    pub entry_points: u32,
+    /// Where x64 callers come into ARM64EC code; x86 CHPE has none.
+    pub entry_points: Option<u32>,
     /// Entries in the other exception table: x64's in an ARM64X file,
     /// ARM64's in an ARM64EC one.
     pub extra_unwind: usize,
