@@ -74,6 +74,7 @@ Esc or a click elsewhere puts it away.
 
 | Key | Does |
 |---|---|
+| F5 | call the prototype on the line |
 | ctrl+s | save |
 | ctrl+space | complete |
 | F12 | go to the definition |
