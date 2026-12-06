@@ -631,7 +631,16 @@ pub fn dock<P: Panel>(
             if w < 3.0 * CW {
                 break;
             }
-            let tr = Rect::from_min_size(Pos2::new(x, r.min.y), Vec2::new(w, CH));
+            // A tab slides to its place: when one beside it closes or moves,
+            // the rest close up instead of jumping.
+            let tx = motion::tween(
+                &ctx,
+                id.with(("tab-x", Id::unique(panel).value())),
+                x - r.min.x,
+                tokens::DURATION_FAST,
+                Ease::Glide,
+            );
+            let tr = Rect::from_min_size(Pos2::new(r.min.x + tx, r.min.y), Vec2::new(w, CH));
             let resp = ui.interact(tr, id.with(("tab", *side, i)), Sense::click_and_drag());
             if resp.clicked() {
                 layout.region_mut(*side).active = i;
@@ -879,13 +888,26 @@ pub fn dock<P: Panel>(
             DragKind::Window(p) => (p, false),
         };
         let layer = egui::LayerId::new(Order::Tooltip, id.with("ghost"));
+        // The drag preview fades in, and out when it's dropped.
+        crate::tui::presence::keep(
+            &ctx,
+            layer,
+            crate::tui::presence::Look::slide(Vec2::ZERO, crate::tui::presence::Exit::Fade).fast(),
+        );
         let term = Term::new(ctx.layer_painter(layer));
         let hint = match target {
             Target::Side(s) => format!("dock {}", s.name()),
             Target::Float => "float".to_owned(),
         };
         if let Target::Side(s) = target {
-            let tr = target_rect(rect, &geo, layout, s);
+            // The outline glides from spot to spot as the pointer moves.
+            let tr = motion::tween(
+                &ctx,
+                id.with("drop-target"),
+                target_rect(rect, &geo, layout, s),
+                tokens::DURATION_FAST,
+                Ease::Glide,
+            );
             term.painter
                 .rect_filled(frame::lines(tr), 4.0, p.highlight.gamma_multiply(0.12));
             frame::draw(&term, tr, &BoxStyle::new(Border::Rounded, p.highlight));

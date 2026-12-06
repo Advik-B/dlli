@@ -15,7 +15,7 @@ use crate::runner;
 use crate::sigs::{self, generate};
 use crate::tui::grid::{CH, CW, Ink, Term, truncate};
 use crate::tui::theme::pal;
-use crate::tui::widgets::{bar, button, spinner, tooltip};
+use crate::tui::widgets::{button, spinner, tooltip};
 
 /// What the file row says while the exports are being declared.
 enum Busy {
@@ -229,7 +229,8 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
         } else {
             done as f32 / total as f32
         };
-        let (full, empty) = bar(frac, 16);
+        let (full, empty) =
+            crate::tui::widgets::bar_eased(&ctx, egui::Id::unique("decls-bar"), frac, 16);
         let count = format!(" {} of {}", thousands(done), thousands(total));
         let cols = label.chars().count() + 1 + 16 + count.chars().count();
         let mut at = Pos2::new(right - (cols + 2) as f32 * CW, y);

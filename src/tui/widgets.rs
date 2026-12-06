@@ -187,6 +187,18 @@ pub fn bar(frac: f32, cols: usize) -> (String, String) {
     (s, "░".repeat(empty))
 }
 
+/// `bar`, catching up with `frac` over `DURATION_SLOW` (README: progress
+/// eases forward). A bar that goes back, a new job, starts there at once.
+pub fn bar_eased(ctx: &Context, id: Id, frac: f32, cols: usize) -> (String, String) {
+    let shown: Option<f32> = ctx.data(|d| d.get_temp(id.with("bar-last")));
+    if shown.is_some_and(|s| frac < s) {
+        motion::jump(ctx, id, frac);
+    }
+    ctx.data_mut(|d| d.insert_temp(id.with("bar-last"), frac));
+    let f = motion::tween(ctx, id, frac, tokens::DURATION_SLOW, Ease::Glide);
+    bar(f, cols)
+}
+
 /// The Bubbles `dot` spinner, ten frames a second.
 pub fn spinner(ctx: &Context) -> char {
     const FRAMES: [char; 8] = ['⣾', '⣽', '⣻', '⢿', '⡿', '⣟', '⣯', '⣷'];

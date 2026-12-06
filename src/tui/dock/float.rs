@@ -303,6 +303,15 @@ pub(super) fn floats<P: Panel>(
                 .order(Order::Middle)
                 .fixed_pos(wr.min)
                 .show(ctx, |ui| window(ui, wid, wr, &f, fi, look, body));
+            // A panel popped out fades and rises in; docked again, it fades.
+            crate::tui::presence::keep(
+                ctx,
+                area.response.layer_id,
+                crate::tui::presence::Look::slide(
+                    Vec2::new(0.0, 6.0),
+                    crate::tui::presence::Exit::Fade,
+                ),
+            );
             if look.front {
                 ctx.move_to_top(area.response.layer_id);
             }

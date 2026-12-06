@@ -17,8 +17,10 @@ use textwrap::core::Fragment;
 use super::highlight::{self, Lang};
 use crate::tui::frame;
 use crate::tui::grid::{CH, CW, Ink, RADIUS_ROUND, STROKE_LIGHT, Term, truncate, width};
+use crate::tui::motion::{self, Ease};
 use crate::tui::select::Select;
 use crate::tui::theme::pal;
+use crate::tui::tokens;
 use crate::tui::tokens::Palette;
 
 pub type Line = Vec<(String, Ink)>;
@@ -597,7 +599,16 @@ fn draw(ctx: &Context, id: &str, at: Pos2, flip_y: f32, lines: &[Line], screen: 
             .push((sid, rect, scrolls));
         d.insert_temp(sid, (lines.len(), top));
     });
-    let first = top.round() as usize;
+    // The wheel glides the lines to the whole one they settle on.
+    let shown = motion::tween(
+        ctx,
+        sid.with("glide"),
+        top.round(),
+        tokens::DURATION_FAST,
+        Ease::Glide,
+    );
+    let first = shown.floor().max(0.0) as usize;
+    let frac = shown - first as f32;
 
     let layer = LayerId::new(Order::Tooltip, Id::unique(("editor-card", id)));
     // Fades in, and out as it goes.
@@ -628,10 +639,13 @@ fn draw(ctx: &Context, id: &str, at: Pos2, flip_y: f32, lines: &[Line], screen: 
             rect.min.y + PAD + rows as f32 * CH,
         ),
     );
-    let body = Term::new(term.painter.with_clip_rect(text_clip));
-    for (k, line) in lines.iter().skip(first).take(rows).enumerate() {
+    // Lines part-way out of view stop at the padding.
+    let lines_clip =
+        Rect::from_min_max(Pos2::new(text_clip.min.x, rect.min.y + PAD), text_clip.max);
+    let body = Term::new(term.painter.with_clip_rect(lines_clip));
+    for (k, line) in lines.iter().skip(first).take(rows + 1).enumerate() {
         let mut x = rect.min.x + CW;
-        let y = rect.min.y + PAD + k as f32 * CH;
+        let y = rect.min.y + PAD + (k as f32 - frac) * CH;
         for (s, ink) in line {
             x = body.text(Pos2::new(x, y), s, *ink);
         }
@@ -647,7 +661,7 @@ fn draw(ctx: &Context, id: &str, at: Pos2, flip_y: f32, lines: &[Line], screen: 
         Scroll {
             sid,
             track,
-            start: first as f32 / n,
+            start: shown / n,
             len: rows as f32 / n,
         }
     });

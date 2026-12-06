@@ -44,7 +44,8 @@ pub fn ui(ui: &mut Ui, rect: Rect, doc: &PeDoc, cx: &mut Cx) -> BodyOut {
         thousands(doc.strings.len())
     );
     if let Some(f) = doc.scanning {
-        let (done, left) = crate::tui::widgets::bar(f, 10);
+        let (done, left) =
+            crate::tui::widgets::bar_eased(ui.ctx(), egui::Id::unique("strings-bar"), f, 10);
         count = format!("{count}  {done}{left} {:.0}%", f * 100.0);
     } else if filtering {
         count.push_str("  filtering…");
