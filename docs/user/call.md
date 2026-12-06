@@ -55,6 +55,11 @@ and it's yours; delete it and dlli doesn't put it back. Doc comments of
 your own (`/** ... */` just above a prototype) are left alone. Hovers,
 the export's card and scripts' completions show both kinds.
 
+The types the prototypes use come first, under `/* Types */ // dlli:types`
+and the block's length and check. While the block is as dlli wrote it,
+dlli writes it again whenever its sources change. Edit the block, or
+delete it, and dlli leaves it alone.
+
 Above each prototype is a row of links: `▷ Call` opens the export,
 `N runs` shows its history, and `+ doc` starts a doc comment. When the
 DLL has exports the header doesn't declare, `+ Add N undeclared` at the

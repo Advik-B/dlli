@@ -54,7 +54,14 @@ instead, and the 32-bit build goes the other way to `dlli-x64.exe` or
   mark carries a check of that comment (`doc:3f9a1c`), so `refresh` can
   tell dlli's comment from an edited or deleted one: newer docs replace
   it only while it's as dlli wrote it, and a deleted one stays deleted.
-  Headers from before the docs get them. Hovers, the Call sheet and Lua
+  Headers from before the docs get them. The `/* Types */` block above
+  the prototypes is marked the same way, with its length and a check
+  (`// dlli:types 1524 3f9a1c`). While it's dlli's, `refresh` writes it
+  again from the sources, the way `generate` would, so a fix to how
+  types are written, or a type a newer source needs, reaches old headers.
+  The blocks "+ Add N undeclared" leaves are merged into the first. A
+  rewrite that would take out a type something uses, or define one the
+  header defines itself, is dropped. Hovers, the Call sheet and Lua
   stubs read the docs from the header, like any doc comment. Scripts aren't
   given the functions whose line is still an unedited guess
   (`Sources::script`): LuaJIT would trust it and call with junk

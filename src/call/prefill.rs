@@ -111,22 +111,27 @@ impl Job {
             if changes.is_empty() {
                 return Some(Done::Nothing);
             }
-            let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
-            let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
-            // From the end, so the ranges before stay where they are. A
-            // doc comment can come with a line, in lines of its own.
-            for (r, line) in changes.iter().rev() {
-                lines.splice(r.clone(), [line.replace('\n', nl)]);
-            }
-            let mut out = lines.join(nl);
-            if text.ends_with('\n') {
-                out.push_str(nl);
-            }
-            let n = changes.len();
+            let out = generate::applied(&text, &changes);
+            // A block of types written again, or one more taken out.
+            let types = changes
+                .iter()
+                .any(|(_, l)| l.is_empty() || l.starts_with(generate::TYPES));
+            let n = changes
+                .iter()
+                .filter(|(_, l)| !l.is_empty() && !l.starts_with(generate::TYPES))
+                .count();
+            let what = match (n, types) {
+                (0, _) => "the types".to_owned(),
+                (1, false) => "1 declaration".to_owned(),
+                (n, false) => format!("{n} declarations"),
+                (n, true) => format!(
+                    "{n} declaration{} and the types",
+                    if n == 1 { "" } else { "s" }
+                ),
+            };
             let msg = format!(
-                "updated {n} declaration{} dlli wrote in decls\\{file}.h to what its \
-                 PDB or Windows metadata (and its docs) say now",
-                if n == 1 { "" } else { "s" }
+                "brought {what} dlli wrote in decls\\{file}.h up to date with its PDB \
+                 or Windows metadata (and their docs)"
             );
             Some(Done::Write { text: out, msg })
         })

@@ -13,6 +13,12 @@
 //! above it, and its mark a check of that comment too: `// dlli:winmd
 //! 3f9a1c doc:07be42`. While the comment is as dlli wrote it, newer docs
 //! replace it. Edit it and it's yours; delete it and it stays deleted.
+//!
+//! The types the prototypes use go first, in a block whose heading is
+//! marked with its length and a check: `/* Types */ // dlli:types 1524
+//! 3f9a1c`. While it's as dlli wrote it, [`refresh`] writes it again from
+//! the sources (as a new header would have it), so a fix to how types are
+//! written, or a type a newer source needs, reaches it.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -57,6 +63,20 @@ impl Progress {
 
 /// What starts a mark.
 const MARK: &str = "// dlli:";
+
+/// The heading of the block of types.
+pub const TYPES: &str = "/* Types */";
+
+/// The heading for a block of `types` (its lines, without the last
+/// newline): `/* Types */ // dlli:types <lines> <check>`.
+fn types_heading(types: &str) -> String {
+    let n = if types.is_empty() {
+        0
+    } else {
+        types.lines().count()
+    };
+    format!("{TYPES} {MARK}types {n} {:06x}", check(types))
+}
 
 fn tag(s: Source) -> &'static str {
     match s {
@@ -203,14 +223,9 @@ fn body(
         if !progress.step() {
             return None;
         }
-        let e = &doc.exports[i];
-        let Some(name) = declared_as(e) else { continue };
-        let (sig, source, _) = sources.resolve_into(doc, e, &mut db);
-        let sig = Sig {
-            name: name.clone(),
-            ..sig
+        let Some((name, sig, source)) = declare(doc, sources, &mut db, &doc.exports[i]) else {
+            continue;
         };
-        adopt_aliases(&mut db, &Type::Fn(Box::new(sig.clone())));
         let proto = format!("{};", db.prototype(&sig));
         let line = match docs_for(&sig, source) {
             // A blank line, its docs, then it.
@@ -228,7 +243,11 @@ fn body(
     let mut out = String::new();
     let types = cdef::c_types(&db, base);
     if !types.is_empty() {
-        let _ = write!(out, "\n/* Types */\n{types}");
+        let _ = write!(
+            out,
+            "\n{}\n{types}",
+            types_heading(types.trim_end_matches('\n'))
+        );
     }
     let heads = [
         "From its PDB",
@@ -247,6 +266,25 @@ fn body(
         }
     }
     Some(out)
+}
+
+/// How export `e` is declared (by its name, the signature, where that came
+/// from), with the types it uses put in `db`. None when it can't be
+/// declared by name.
+fn declare(
+    doc: &PeDoc,
+    sources: &Sources,
+    db: &mut TypeDb,
+    e: &Export,
+) -> Option<(String, Sig, Source)> {
+    let name = declared_as(e)?;
+    let (sig, source, _) = sources.resolve_into(doc, e, db);
+    let sig = Sig {
+        name: name.clone(),
+        ..sig
+    };
+    adopt_aliases(db, &Type::Fn(Box::new(sig.clone())));
+    Some((name, sig, source))
 }
 
 /// Microsoft's docs for a function Windows metadata declared, as a doc
@@ -291,8 +329,9 @@ fn header(doc: &PeDoc) -> String {
         "/* dlli wrote what follows. A line that ends in `// dlli:<source>` is\n   \
          as dlli wrote it: it follows its source (a newer PDB or Windows\n   \
          metadata replaces it). Change the line, or take the mark off, and\n   \
-         it's yours. Docs go in a comment just above a prototype. The ones\n   \
-         dlli wrote follow newer docs until you change or delete them. */\n",
+         it's yours. Docs go in a comment just above a prototype. The doc\n   \
+         comments and the types dlli wrote follow their sources too, until\n   \
+         you change or delete them. */\n",
     );
     h
 }
@@ -354,10 +393,11 @@ pub fn add_undeclared(
 
 /// The lines of `text` dlli wrote and nobody changed whose source now says
 /// something else (a PDB that turned up, newer metadata), with the doc
-/// comments dlli wrote above them (see [`doc_step`]): (the lines to replace,
-/// in order and apart, and what goes in their place, which may be several
-/// lines). Only those whose types are known already: a new type would need
-/// writing out too. None when cancelled.
+/// comments dlli wrote above them (see [`doc_step`]) and the block of types
+/// (see [`types_step`]): (the lines to replace, in order and apart, and what
+/// goes in their place: several lines, or none when it's empty). While the
+/// block of types isn't dlli's, a line whose source needs a type the header
+/// hasn't got is left as it is. None when cancelled.
 pub fn refresh(
     text: &str,
     doc: &PeDoc,
@@ -375,10 +415,10 @@ pub fn refresh(
         .enumerate()
         .filter_map(|(k, l)| unedited_line(l).map(|m| (k, m)))
         .collect();
-    progress.start(lines.len());
-    let mut out = Vec::new();
-    // One copy for every line: a line whose source adds a type to it is
-    // left alone (the new type would need writing out too).
+    progress.start(lines.len() + doc.exports.len());
+    // (lines, what goes there, whether it needs a type the header hasn't)
+    let mut out: Vec<(Range<usize>, String, bool)> = Vec::new();
+    // One copy for every line, to see what a line's source adds to it.
     let mut db = (*sources.db).clone();
     for (k, mark) in lines {
         if !progress.step() {
@@ -399,9 +439,7 @@ pub fn refresh(
         };
         let now = format!("{};", db.prototype(&sig));
         let changed = now != mark.proto || source != was;
-        if changed && sizes(&db) != before {
-            continue;
-        }
+        let grew = changed && sizes(&db) != before;
         let block = doc_block(&all, k);
         let block_sum = block.clone().map(|r| check(&all[r].join("\n")));
         let want = docs_for(&sig, source);
@@ -419,10 +457,244 @@ pub fn refresh(
             }
         };
         if changed || !docs.is_empty() || doc != mark.doc {
-            out.push((start..k + 1, docs + &marked_doc(&now, source, doc)));
+            out.push((start..k + 1, docs + &marked_doc(&now, source, doc), grew));
         }
     }
-    Some(out)
+    let plain: Vec<(Range<usize>, String)> = out
+        .iter()
+        .filter(|c| !c.2)
+        .map(|(r, s, _)| (r.clone(), s.clone()))
+        .collect();
+    let blocks = types_blocks(&all);
+    let Some(first) = blocks.first() else {
+        return Some(plain);
+    };
+    // Only a block dlli wrote is written again, or one it can take as its
+    // own: the only one, unmarked, and just as dlli would write it.
+    let adoptable = blocks.len() == 1 && first.state == Kept::Unmarked;
+    if !adoptable && blocks.iter().any(|b| b.state != Kept::Dlli) {
+        return Some(plain);
+    }
+    let types = rebuilt_types(text, doc, sources, progress)?;
+    let mut changes: Vec<(Range<usize>, String)> = match types_step(&all, &blocks, &types) {
+        TypesStep::Keep => return Some(plain),
+        // The same types: nothing to check.
+        TypesStep::Adopt => {
+            let mut c = plain;
+            c.push((first.at..first.at + 1, types_heading(&types)));
+            c.sort_by_key(|(r, _)| r.start);
+            return Some(c);
+        }
+        TypesStep::Write(c) => out.into_iter().map(|(r, s, _)| (r, s)).chain(c).collect(),
+    };
+    changes.sort_by_key(|(r, _)| r.start);
+    debug_assert!(changes.windows(2).all(|w| w[0].0.end <= w[1].0.start));
+    // Unless it takes out a type something still uses, or defines one the
+    // header's own lines define too: then it's left as it was.
+    let after = applied(text, &changes);
+    if !types_fit(text, &after, &all, &blocks, &types, &sources.common) {
+        return Some(plain);
+    }
+    Some(changes)
+}
+
+/// `text` with `changes` (as [`refresh`] gives them) made.
+pub fn applied(text: &str, changes: &[(Range<usize>, String)]) -> String {
+    let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut lines: Vec<&str> = text.lines().collect();
+    // From the end, so the ranges before stay where they are.
+    for (r, s) in changes.iter().rev() {
+        let new: Vec<&str> = if s.is_empty() {
+            Vec::new()
+        } else {
+            s.split('\n').collect()
+        };
+        lines.splice(r.clone(), new);
+    }
+    let mut out = lines.join(nl);
+    if text.ends_with('\n') {
+        out.push_str(nl);
+    }
+    out
+}
+
+/// Whose a block of types is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kept {
+    /// As dlli wrote it: its mark's check matches.
+    Dlli,
+    /// Changed since.
+    Edited,
+    /// From before dlli marked them.
+    Unmarked,
+}
+
+#[derive(Debug, PartialEq)]
+struct TypesBlock {
+    /// Its heading's line.
+    at: usize,
+    /// The line after its last.
+    end: usize,
+    state: Kept,
+}
+
+/// The blocks of types in a header: the one a new header has, and one more
+/// each time "+ Add N undeclared" needed types.
+fn types_blocks(lines: &[&str]) -> Vec<TypesBlock> {
+    let mut out = Vec::new();
+    for (at, l) in lines.iter().enumerate() {
+        if !l.trim_start().starts_with(TYPES) {
+            continue;
+        }
+        // Unmarked, it runs to the first blank line.
+        let blank = (at + 1..lines.len())
+            .find(|&j| lines[j].trim().is_empty())
+            .unwrap_or(lines.len());
+        let marked = l.find(MARK).and_then(|m| {
+            let mut rest = l[m + MARK.len()..].split_whitespace();
+            (rest.next()? == "types").then_some(())?;
+            let n: usize = rest.next()?.parse().ok()?;
+            let sum = u32::from_str_radix(rest.next()?, 16).ok()?;
+            Some((n, sum))
+        });
+        let (end, state) = match marked {
+            None => (blank, Kept::Unmarked),
+            Some((n, sum)) => {
+                let end = at + 1 + n;
+                let ours = end <= lines.len() && check(&lines[at + 1..end].join("\n")) == sum;
+                if ours {
+                    (end, Kept::Dlli)
+                } else {
+                    (blank, Kept::Edited)
+                }
+            }
+        };
+        out.push(TypesBlock { at, end, state });
+    }
+    out
+}
+
+/// The types a new header would have for the exports `text` declares in
+/// lines dlli wrote (edited since or not), without the last newline: as
+/// [`generate`] writes them, from `common.h` on and in the exports' order.
+/// None when cancelled.
+fn rebuilt_types(
+    text: &str,
+    doc: &PeDoc,
+    sources: &Sources,
+    progress: &Progress,
+) -> Option<String> {
+    let names: HashSet<&str> = text
+        .lines()
+        .filter_map(|l| declared_name(l[..l.find(MARK)?].trim()))
+        .collect();
+    let mut db = (*sources.common).clone();
+    for e in &doc.exports {
+        if !progress.step() {
+            return None;
+        }
+        if declared_as(e).is_some_and(|n| names.contains(n.as_str())) {
+            declare(doc, sources, &mut db, e);
+        }
+    }
+    let types = cdef::c_types(&db, &sources.common);
+    Some(types.trim_end_matches('\n').to_owned())
+}
+
+/// What [`refresh`] does with the blocks of types.
+#[derive(Debug, PartialEq)]
+enum TypesStep {
+    /// They're as they'd be written now.
+    Keep,
+    /// The only one is as it'd be written now, but unmarked: it's marked.
+    Adopt,
+    /// These changes write them again: all in the first, the rest taken out.
+    Write(Vec<(Range<usize>, String)>),
+}
+
+/// From the blocks there are and `types` (as [`rebuilt_types`] gives them).
+fn types_step(lines: &[&str], blocks: &[TypesBlock], types: &str) -> TypesStep {
+    let first = &blocks[0];
+    if blocks.len() == 1 && lines[first.at + 1..first.end].join("\n") == types {
+        return match first.state {
+            Kept::Unmarked => TypesStep::Adopt,
+            _ => TypesStep::Keep,
+        };
+    }
+    if first.state == Kept::Unmarked {
+        // Different: it may be someone's.
+        return TypesStep::Keep;
+    }
+    let mut new = types_heading(types);
+    if !types.is_empty() {
+        new = format!("{new}\n{types}");
+    }
+    let mut changes = vec![(first.at..first.end, new)];
+    for b in &blocks[1..] {
+        // With the blank line dlli put before it.
+        let start = if b.at > 0 && lines[b.at - 1].trim().is_empty() {
+            b.at - 1
+        } else {
+            b.at
+        };
+        changes.push((start..b.end, String::new()));
+    }
+    TypesStep::Write(changes)
+}
+
+/// Whether `after` (`before` with its blocks of types written again as
+/// `types`) still reads: no more errors than before (a type taken out that
+/// something uses), and no type the new block brings in that the header's
+/// own lines define (C would take both; LuaJIT wouldn't).
+fn types_fit(
+    before: &str,
+    after: &str,
+    lines: &[&str],
+    blocks: &[TypesBlock],
+    types: &str,
+    common: &TypeDb,
+) -> bool {
+    let read = |t: &str| {
+        let mut db = common.clone();
+        let errors = cparse::parse(&mut db, t, Mode::C)
+            .err()
+            .map_or(0, |e| e.len());
+        (db, errors)
+    };
+    let (whole, errors_before) = read(before);
+    if read(after).1 > errors_before {
+        return false;
+    }
+    let old: String = blocks
+        .iter()
+        .map(|b| lines[b.at + 1..b.end].join("\n") + "\n")
+        .collect();
+    let had = defined(&read(&old).0, common);
+    let brings = defined(&read(types).0, common);
+    let own = defined(&whole, common);
+    brings.difference(&had).all(|n| !own.contains(n))
+}
+
+/// The types `db` defines that `base` doesn't: typedefs, and the tags of
+/// structs, unions and enums with their bodies.
+fn defined(db: &TypeDb, base: &TypeDb) -> HashSet<String> {
+    let mut out: HashSet<String> = db
+        .typedefs
+        .keys()
+        .filter(|n| !base.typedefs.contains_key(*n))
+        .cloned()
+        .collect();
+    for (n, t) in &db.tags {
+        let whole = match t {
+            Type::Record(i) => db.records[*i].complete,
+            Type::Enum(_) => true,
+            _ => false,
+        };
+        if whole && !base.tags.contains_key(n) {
+            out.insert(format!("tag {n}"));
+        }
+    }
+    out
 }
 
 /// What [`refresh`] does with the doc comment above a line dlli wrote.
@@ -562,11 +834,14 @@ mod tests {
         );
         assert!(checked > 1000, "only {checked} checked");
         // Nothing to bring up to date straight after.
+        let start = std::time::Instant::now();
         assert!(
             refresh(&text, &doc, &sources, &Progress::default())
                 .unwrap()
                 .is_empty()
         );
+        eprintln!("refresh took {} ms", start.elapsed().as_millis());
+        refresh_keeps_to_the_types_mark(&text, &doc, &sources);
         if crate::sigs::apidocs::version().is_some() {
             refresh_keeps_to_the_doc_marks(&text, &doc, &sources);
         }
@@ -589,11 +864,7 @@ mod tests {
     fn refresh_keeps_to_the_doc_marks(text: &str, doc: &PeDoc, sources: &Sources) {
         let refreshed = |t: &str| {
             let changes = refresh(t, doc, sources, &Progress::default()).unwrap();
-            let mut lines: Vec<String> = t.lines().map(str::to_owned).collect();
-            for (r, l) in changes.iter().rev() {
-                lines.splice(r.clone(), [l.clone()]);
-            }
-            (lines.join("\n") + "\n", changes.len())
+            (applied(t, &changes), changes.len())
         };
         // Without the doc comments, and the blank line before each.
         let strip = |t: &str| {
@@ -658,6 +929,122 @@ mod tests {
         lines[k] = marked_doc(m.proto, Source::Winmd, Some(sum));
         let stale = lines.join("\n") + "\n";
         assert_eq!(refreshed(&stale), (text.to_owned(), 1));
+    }
+
+    /// What `refresh` does with the block of types in `text` (kernel32's
+    /// header, as generated), as it's kept, changed, deleted, split or comes
+    /// from an older dlli.
+    fn refresh_keeps_to_the_types_mark(text: &str, doc: &PeDoc, sources: &Sources) {
+        let refreshed = |t: &str| {
+            let changes = refresh(t, doc, sources, &Progress::default()).unwrap();
+            (applied(t, &changes), changes.len())
+        };
+        let lines: Vec<&str> = text.lines().collect();
+        let blocks = types_blocks(&lines);
+        assert_eq!(blocks.len(), 1);
+        let b = &blocks[0];
+        assert_eq!(b.state, Kept::Dlli);
+        assert!(lines[b.end].is_empty() && b.end - b.at > 1000, "{b:?}");
+        let types = lines[b.at + 1..b.end].join("\n");
+        // The header with its block's lines as `new`, marked as dlli's or not.
+        let with = |new: &str, marked: bool| {
+            let heading = if marked {
+                types_heading(new)
+            } else {
+                TYPES.to_owned()
+            };
+            let mut l: Vec<&str> = lines[..b.at].to_vec();
+            l.push(&heading);
+            l.extend(new.lines());
+            l.extend(&lines[b.end..]);
+            l.join("\n") + "\n"
+        };
+        assert!(with(&types, true) == text);
+
+        // As an older dlli wrote it, it's written again.
+        let older = format!("struct OLDER_THING;\n{types}");
+        assert!(refreshed(&with(&older, true)) == (text.to_owned(), 1));
+        // Changed, it's someone's own.
+        let mark = lines[b.at];
+        let edited = text.replacen(&format!("{mark}\n"), &format!("{mark}\nstruct MINE;\n"), 1);
+        assert_eq!(refreshed(&edited).1, 0);
+        // Deleted, it stays deleted.
+        assert_eq!(
+            refreshed(&with("", false).replacen("/* Types */\n", "", 1)).1,
+            0
+        );
+        // One more, as "+ Add N undeclared" leaves: put in the first.
+        let more = format!(
+            "{text}\n{}\nstruct EXTRA_ONE;\n",
+            types_heading("struct EXTRA_ONE;")
+        );
+        assert!(refreshed(&more) == (text.to_owned(), 2));
+        // Unmarked, from an older dlli: taken as dlli's when it's the same.
+        assert!(refreshed(&with(&types, false)) == (text.to_owned(), 1));
+        assert_eq!(refreshed(&with(&older, false)).1, 0);
+
+        // dlli's, and it would be written again but for the checks after.
+        let would_write = |t: &str| {
+            let l: Vec<&str> = t.lines().collect();
+            let bl = types_blocks(&l);
+            bl[0].state == Kept::Dlli && matches!(types_step(&l, &bl, &types), TypesStep::Write(_))
+        };
+        // Written again, it would take out a type the header's own line uses.
+        let mine = format!("{types}\ntypedef int MY_OWN_INT;");
+        let uses = with(&mine, true) + "MY_OWN_INT __stdcall UseMine(void);\n";
+        assert!(would_write(&uses));
+        assert_eq!(refreshed(&uses).1, 0);
+        // Or put in one the header's own lines define too.
+        let one = lines[b.at + 1..b.end]
+            .iter()
+            .find(|l| l.starts_with("typedef ") && !l.contains('{'))
+            .unwrap();
+        let without: Vec<&str> = types.lines().filter(|l| l != one).collect();
+        let own = with(&without.join("\n"), true) + one + "\n";
+        assert!(would_write(&own));
+        assert_eq!(refreshed(&own).1, 0);
+    }
+
+    #[test]
+    fn blocks_of_types_know_whose_they_are() {
+        let types = "struct A;\n\nstruct B { int x; };";
+        let text = format!(
+            "{}\n{types}\nint F(void);\n\n{TYPES}\nstruct C;\n\n{} 1 000000\nstruct D;\n",
+            types_heading(types),
+            TYPES.to_owned() + " " + MARK + "types",
+        );
+        let lines: Vec<&str> = text.lines().collect();
+        let blocks = types_blocks(&lines);
+        // Its length is in its mark, blank lines and all.
+        assert_eq!(
+            blocks[0],
+            TypesBlock {
+                at: 0,
+                end: 4,
+                state: Kept::Dlli
+            }
+        );
+        assert_eq!(
+            blocks[1],
+            TypesBlock {
+                at: 6,
+                end: 8,
+                state: Kept::Unmarked
+            }
+        );
+        assert_eq!(blocks[2].state, Kept::Edited);
+        // Written again: into the first, the rest taken out with the blank
+        // line before them.
+        let TypesStep::Write(c) = types_step(&lines, &blocks, "struct A;") else {
+            panic!("not written again");
+        };
+        assert_eq!(
+            c[0],
+            (0..4, format!("{}\nstruct A;", types_heading("struct A;")))
+        );
+        assert_eq!(c[1], (5..8, String::new()));
+        let back = applied(&text, &c);
+        assert!(back.starts_with(&types_heading("struct A;")), "{back}");
     }
 
     #[test]
