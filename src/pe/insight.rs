@@ -51,22 +51,24 @@ pub fn has_signature(doc: &PeDoc) -> bool {
 /// that ends the file (a signed installer's payload sits before it): where
 /// it starts and how long it is.
 pub fn overlay(doc: &PeDoc) -> Option<(usize, usize)> {
+    // In u64: two u32s from a damaged header can overflow a 32-bit usize.
     let start = doc
         .sections
         .iter()
-        .map(|s| s.raw_offset as usize + s.raw_size as usize)
+        .map(|s| u64::from(s.raw_offset) + u64::from(s.raw_size))
         .max()?;
-    let mut stop = doc.bytes.len();
+    let mut stop = doc.bytes.len() as u64;
     // The certificate table's "RVA" is a file offset. Its size is padded
     // to 8 bytes, which the file may not be.
     if let Some(d) = doc.data_dirs.iter().find(|d| d.index == 4 && d.size != 0) {
-        let (at, len) = (d.rva as usize, d.size as usize);
+        let (at, len) = (u64::from(d.rva), u64::from(d.size));
         if at >= start && at + len + 8 > stop {
             stop = at;
         }
     }
     let len = stop.checked_sub(start)?;
-    (len > 0).then_some((start, len))
+    // Both are within the file, so they fit.
+    (len > 0).then_some((start as usize, len as usize))
 }
 
 impl RichTool {
