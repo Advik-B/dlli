@@ -16,6 +16,7 @@ use crate::ctype::cparse::{self, Mode};
 use crate::ctype::{Conv, Param, Sig, Type, TypeDb};
 use crate::pe::{Export, PeDoc};
 
+pub mod generate;
 mod mangled;
 pub mod pdb;
 pub mod winmd;
@@ -57,8 +58,14 @@ pub struct Sources {
     pub ptr: u32,
     /// The prelude and your declarations.
     pub db: Arc<TypeDb>,
+    /// The prelude and common.h: what the file's own declarations are read
+    /// after.
+    pub common: Arc<TypeDb>,
     /// Problems in your declarations: `kernel32.dll.h line 3: ...`.
     pub errors: Vec<String>,
+    /// Functions in the file's own declarations that dlli wrote and nobody
+    /// has changed since, and where dlli had them from.
+    generated: std::collections::HashMap<String, Source>,
     stamp: Vec<Option<SystemTime>>,
     /// The file the PDB was looked up for, so a reload can keep it.
     path: PathBuf,
@@ -97,11 +104,20 @@ impl Sources {
     pub fn load(doc: &PeDoc, ptr: u32, prev: Option<&Sources>) -> Self {
         let mut db = TypeDb::with_prelude(ptr);
         let mut errors = Vec::new();
+        let mut generated = std::collections::HashMap::new();
+        let mut common = None;
         let files = [decls_dir().map(|d| d.join("common.h")), decl_path(doc)];
         for f in files.iter().flatten() {
+            let own = Some(f) == files[1].as_ref();
+            if own {
+                common = Some(Arc::new(db.clone()));
+            }
             let Ok(text) = std::fs::read_to_string(f) else {
                 continue;
             };
+            if own {
+                generated = generate::unedited(&text);
+            }
             if let Err(es) = cparse::parse(&mut db, &text, Mode::C) {
                 let name = f
                     .file_name()
@@ -136,8 +152,10 @@ impl Sources {
         };
         Self {
             ptr,
+            common: common.unwrap_or_else(|| Arc::new(db.clone())),
             db: Arc::new(db),
             errors,
+            generated,
             stamp: stamps(doc),
             path: doc.path.clone(),
             pdb_id: doc.pdb_id,
@@ -155,21 +173,72 @@ impl Sources {
         self.stamp != stamps(doc)
     }
 
+    /// Whether the PDB and the Windows metadata have both been read (or
+    /// won't be), so what's resolved now won't change by itself.
+    pub fn settled(&self) -> bool {
+        !self.pdb_pending() && winmd::status(self.ptr) != winmd::Status::Loading
+    }
+
     pub fn resolve(&self, doc: &PeDoc, e: &Export) -> Resolved {
         let raw = e.name.clone().unwrap_or_else(|| format!("#{}", e.ordinal));
         let names = candidates(&raw, e.demangled.as_deref());
+        // Your declarations first. A line dlli wrote that's as it wrote it
+        // follows its source instead, so a newer PDB or metadata shows; it
+        // stands only when that source isn't to hand.
+        let mut written = None;
         for n in &names {
             if let Some(sig) = self.db.funcs.get(n) {
                 let mut sig = sig.clone();
                 sig.name = raw.clone();
-                return Resolved {
-                    sig,
-                    db: self.db.clone(),
-                    source: Source::Decl,
-                    note: None,
-                };
+                match self.generated.get(n) {
+                    None => {
+                        return Resolved {
+                            sig,
+                            db: self.db.clone(),
+                            source: Source::Decl,
+                            note: None,
+                        };
+                    }
+                    Some(&source) => {
+                        written = Some((sig, source));
+                        break;
+                    }
+                }
             }
         }
+        let mut db = (*self.db).clone();
+        let (sig, source, note) = self.resolve_into(doc, e, &mut db);
+        match written {
+            Some((sig, from)) if source == Source::Guess && from != Source::Guess => Resolved {
+                sig,
+                db: self.db.clone(),
+                source: from,
+                note: Some(format!(
+                    "as dlli wrote it in decls\\{}.h; its {} isn't to hand now",
+                    doc.file_name,
+                    from.label()
+                )),
+            },
+            _ => Resolved {
+                sig,
+                db: Arc::new(db),
+                source,
+                note,
+            },
+        }
+    }
+
+    /// What `e` is declared as by anything but your declarations (the PDB,
+    /// Windows metadata, its mangled name, a guess), the types it uses
+    /// added to `db`: a copy of `self.db`, or one already added to.
+    pub fn resolve_into(
+        &self,
+        doc: &PeDoc,
+        e: &Export,
+        db: &mut TypeDb,
+    ) -> (Sig, Source, Option<String>) {
+        let raw = e.name.clone().unwrap_or_else(|| format!("#{}", e.ordinal));
+        let names = candidates(&raw, e.demangled.as_deref());
         // Why the PDB didn't give the signature, said with whatever does.
         let mut pdb_msg = match self.pdb.get() {
             None => Some("still reading its PDB".to_owned()),
@@ -179,16 +248,10 @@ impl Sources {
         if let Some(Ok(Some(p))) = self.pdb.get()
             && let Some(e_rva) = e.rva
         {
-            let mut db = (*self.db).clone();
-            match p.function(&mut db, e_rva) {
+            match p.function(db, e_rva) {
                 Ok(Some(mut sig)) => {
                     sig.name = raw.clone();
-                    return Resolved {
-                        sig,
-                        db: Arc::new(db),
-                        source: Source::Pdb,
-                        note: None,
-                    };
+                    return (sig, Source::Pdb, None);
                 }
                 Ok(None) => pdb_msg = Some("its PDB has no function at this address".into()),
                 Err(e) => pdb_msg = Some(e),
@@ -204,41 +267,24 @@ impl Sources {
             pdb_msg = join(pdb_msg, Some("still indexing Windows API metadata".into()));
         }
         if let Some(w) = winmd::global(self.ptr) {
-            let mut db = (*self.db).clone();
             for n in &names {
-                if let Some((mut sig, note)) = w.function(&mut db, &doc.file_name, system, n) {
+                if let Some((mut sig, note)) = w.function(db, &doc.file_name, system, n) {
                     sig.name = raw.clone();
-                    return Resolved {
-                        sig,
-                        db: Arc::new(db),
-                        source: Source::Winmd,
-                        note: join(note, pdb_msg),
-                    };
+                    return (sig, Source::Winmd, join(note, pdb_msg));
                 }
             }
         }
-        if let Some(name) = &e.name {
-            let mut db = (*self.db).clone();
-            if let Some((mut sig, note)) = mangled::signature(&mut db, name, e.demangled.as_deref())
-            {
-                sig.name = raw.clone();
-                return Resolved {
-                    sig,
-                    db: Arc::new(db),
-                    source: Source::Mangled,
-                    note: join(note, pdb_msg),
-                };
-            }
+        if let Some(name) = &e.name
+            && let Some((mut sig, note)) = mangled::signature(db, name, e.demangled.as_deref())
+        {
+            sig.name = raw.clone();
+            return (sig, Source::Mangled, join(note, pdb_msg));
         }
-        Resolved {
-            sig: guess(&raw, self.ptr),
-            db: self.db.clone(),
-            source: Source::Guess,
-            note: Some(match &pdb_msg {
-                Some(n) => format!("no declaration found ({n}): press e to write one"),
-                None => "no declaration found: press e to write one".into(),
-            }),
-        }
+        let note = match &pdb_msg {
+            Some(n) => format!("no declaration found ({n}): fix the guess in Declarations"),
+            None => "no declaration found: fix the guess in Declarations".into(),
+        };
+        (guess(&raw, self.ptr), Source::Guess, Some(note))
     }
 }
 

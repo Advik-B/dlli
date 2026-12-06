@@ -348,6 +348,14 @@ impl Docs {
             run.clear();
         };
         for c in comments {
+            // The marks dlli puts on the lines it wrote (`// dlli:winmd ...`)
+            // aren't docs.
+            if c.text
+                .trim_start_matches(['/', '*', ' '])
+                .starts_with("dlli:")
+            {
+                continue;
+            }
             if c.trailing {
                 let text = clean_comment(&c.text);
                 if !text.is_empty()

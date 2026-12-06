@@ -11,7 +11,7 @@ use crate::editor::c::CService;
 use crate::editor::view::Editor;
 use crate::pe::PeDoc;
 use crate::runner;
-use crate::sigs;
+use crate::sigs::{self, generate};
 use crate::tui::grid::{CH, CW, Ink, Term, truncate};
 use crate::tui::theme::pal;
 use crate::tui::widgets::{button, tooltip};
@@ -88,8 +88,13 @@ pub(super) fn editor<'a>(v: &'a mut CallView, doc: &PeDoc) -> Option<&'a mut Edi
         let s = service(doc, &path, &v.decl_editors);
         let mut e = Editor::open(&path, Box::new(s));
         if e.text().is_empty() && !path.exists() && !v.decls_common {
-            // A new file starts from the usual header.
-            e.start_with(sigs::template_header(doc));
+            // Filled in once the PDB and Windows metadata are read (`prefill`).
+            let mut t = sigs::template_header(doc);
+            t.push_str(
+                "\n/* Reading its PDB and Windows metadata. Every export is declared\n   \
+                 here when that's done. */\n",
+            );
+            e.start_with(t);
         }
         v.decl_editors.insert(path.clone(), e);
     }
@@ -146,6 +151,13 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
         }
         x = r.max.x + CW;
     }
+    // Exports nothing declares, once what declares them is all read.
+    let undeclared = match &v.sources {
+        Some((_, s)) if !v.decls_common && s.settled() => *v
+            .undeclared
+            .get_or_insert_with(|| generate::undeclared(doc, &s.db).len()),
+        _ => 0,
+    };
     let editor_cmd = v.editor_cmd.clone();
     let Some(ed) = editor(v, doc) else {
         term.text(
@@ -177,9 +189,23 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
         &ext,
         "open the file in your editor (the `editor` setting in dlli.toml)",
     );
+    let mut right = ext.rect.min.x;
+    let mut add = false;
+    if undeclared > 0 {
+        let label = format!("+ Add {undeclared} undeclared");
+        let w = (label.chars().count() + 4) as f32 * CW;
+        let b = button(ui, Pos2::new(right - w, y), &label, false);
+        tooltip(
+            &ctx,
+            &b,
+            "declare the exports this file doesn't yet, at its end; your lines stay as they are",
+        );
+        add = b.clicked();
+        right = b.rect.min.x;
+    }
     let end = ed
-        .problems_badge(ui, Pos2::new(ext.rect.min.x - 2.0 * CW, y))
-        .unwrap_or(ext.rect.min.x);
+        .problems_badge(ui, Pos2::new(right - 2.0 * CW, y))
+        .unwrap_or(right);
     // The path, or what happens to a common.h that isn't there yet.
     let missing = !ed.path().exists() && ed.text().is_empty();
     let shown = if missing {
@@ -245,6 +271,9 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
         if let Some(path) = path {
             saved(v, doc, &path);
         }
+    }
+    if add {
+        v.add_undeclared(doc);
     }
     if let Some(e) = problem {
         term.text(

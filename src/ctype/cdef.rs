@@ -52,6 +52,9 @@ struct W<'a> {
     done: HashSet<Item>,
     busy: HashSet<Item>,
     out: String,
+    /// For a header dlli reads back, not LuaJIT: an enum keeps its own
+    /// integer type (`enum X : uint16_t { ... }`).
+    typed_enums: bool,
 }
 
 fn ident(s: &str) -> bool {
@@ -84,7 +87,7 @@ impl<'a> W<'a> {
     /// Whether an enum is int-sized, as LuaJIT's are; others are spelled as
     /// their integer type.
     fn enum_is_int(&self, e: &Enum) -> bool {
-        self.db.size_of(&e.base) == 4
+        self.typed_enums || self.db.size_of(&e.base) == 4
     }
 
     fn spelled_by_name(&self, t: &Type) -> bool {
@@ -302,13 +305,18 @@ impl<'a> W<'a> {
                 let consts: Vec<String> = e
                     .consts
                     .iter()
-                    .filter(|(n, v)| ident(n) && i32::try_from(*v).is_ok())
+                    .filter(|(n, v)| ident(n) && (self.typed_enums || i32::try_from(*v).is_ok()))
                     .map(|(n, v)| format!("{n} = {v}"))
                     .collect();
                 if self.enum_is_int(e) {
+                    let base = if self.db.size_of(&e.base) == 4 {
+                        String::new()
+                    } else {
+                        format!(" : {}", self.spell(&e.base, ""))
+                    };
                     let _ = writeln!(
                         self.out,
-                        "enum {} {{ {} }};",
+                        "enum {}{base} {{ {} }};",
                         self.enum_tag(i),
                         consts.join(", ")
                     );
@@ -400,8 +408,8 @@ fn collect_opaque(t: &Type, out: &mut HashSet<String>) {
     }
 }
 
-/// The whole database as `ffi.cdef` text.
-pub fn cdef(db: &TypeDb) -> String {
+/// A writer for `db`, nothing written yet.
+fn writer(db: &TypeDb) -> W<'_> {
     let mut names: Vec<&str> = db
         .typedefs
         .keys()
@@ -424,7 +432,7 @@ pub fn cdef(db: &TypeDb) -> String {
         }
     }
 
-    let mut w = W {
+    W {
         db,
         names,
         named,
@@ -432,7 +440,13 @@ pub fn cdef(db: &TypeDb) -> String {
         done: HashSet::new(),
         busy: HashSet::new(),
         out: String::new(),
-    };
+        typed_enums: false,
+    }
+}
+
+/// The whole database as `ffi.cdef` text.
+pub fn cdef(db: &TypeDb) -> String {
+    let mut w = writer(db);
 
     let mut opaque = HashSet::new();
     for t in db.typedefs.values() {
@@ -504,6 +518,48 @@ pub fn cdef(db: &TypeDb) -> String {
     w.out
 }
 
+/// The types `db` has and `base` hasn't (`db` is `base` with more added),
+/// as C for a header: forward declarations, then typedefs, structs, unions
+/// and enums, each after what it needs, so `cparse` reads them back with
+/// the same layout. What `base` has (the prelude, common.h) isn't written.
+pub fn c_types(db: &TypeDb, base: &TypeDb) -> String {
+    let mut w = writer(db);
+    w.typed_enums = true;
+    for (k, n) in w.names.iter().enumerate() {
+        if base.typedefs.contains_key(*n) {
+            w.done.insert(Item::Typedef(k));
+        }
+    }
+    let old_records = base.records.len().min(db.records.len());
+    for i in 0..old_records {
+        w.done.insert(Item::Record(i));
+    }
+    for i in 0..base.enums.len().min(db.enums.len()) {
+        w.done.insert(Item::Enum(i));
+    }
+    for i in old_records..db.records.len() {
+        if !w.inline.contains(&i) {
+            let kw = match db.records[i].kind {
+                RecordKind::Struct => "struct",
+                RecordKind::Union => "union",
+            };
+            let _ = writeln!(w.out, "{kw} {};", w.record_tag(i));
+        }
+    }
+    for k in 0..w.names.len() {
+        w.visit(Item::Typedef(k));
+    }
+    for i in old_records..db.records.len() {
+        if !w.inline.contains(&i) {
+            w.visit(Item::Record(i));
+        }
+    }
+    for i in 0..db.enums.len() {
+        w.visit(Item::Enum(i));
+    }
+    w.out
+}
+
 /// Every constant (enum members and `#define`s), for the module table:
 /// LuaJIT's own can't hold the ones wider than 32 bits.
 pub fn consts(db: &TypeDb) -> HashMap<String, i64> {
@@ -542,6 +598,56 @@ mod tests {
         let mut db = TypeDb::with_prelude(size_of::<usize>() as u32);
         cparse::parse(&mut db, SAMPLE, Mode::C).unwrap();
         db
+    }
+
+    /// What `c_types` writes reads back with the same layouts: packing,
+    /// alignment, anonymous members and a 16-bit enum, as a PDB gives them.
+    #[test]
+    fn c_types_read_back_alike() {
+        let base = TypeDb::with_prelude(8);
+        let mut db = base.clone();
+        let more = "
+            enum Small : unsigned short { S_A = 1, S_B = 0x8000 };
+            typedef struct __declspec(align(16)) Wide { int a; } Wide;
+            typedef struct Uses { enum Small s; Wide w; SDL_bool b; } Uses;
+        ";
+        cparse::parse(&mut db, &format!("{SAMPLE}{more}"), Mode::C).unwrap();
+        let text = c_types(&db, &base);
+        assert!(
+            !text.contains("RECT"),
+            "the prelude's types are left out:
+{text}"
+        );
+        let mut back = base.clone();
+        if let Err(e) = cparse::parse(&mut back, &text, Mode::C) {
+            panic!(
+                "{e:?}
+---
+{text}"
+            );
+        }
+        for name in [
+            "SDL_Rect", "Pair", "Packed", "Holder", "Wide", "Uses", "SDL_bool",
+        ] {
+            let (a, b) = (&db.typedefs[name], &back.typedefs[name]);
+            assert_eq!(
+                db.size_of(a),
+                back.size_of(b),
+                "sizeof {name}
+{text}"
+            );
+            assert_eq!(
+                db.align_of(a),
+                back.align_of(b),
+                "alignof {name}
+{text}"
+            );
+            if let (Some(ra), Some(rb)) = (db.record(a), back.record(b)) {
+                let offs = |r: &Record| r.fields.iter().map(|f| f.offset).collect::<Vec<_>>();
+                assert_eq!(offs(ra), offs(rb), "offsets in {name}");
+            }
+        }
+        assert_eq!(back.consts["S_B"], 0x8000);
     }
 
     /// LuaJIT takes the text, and lays out every named struct as dlli did.

@@ -19,7 +19,7 @@ use crate::ctype::{Sig, Type, TypeDb};
 use crate::pe::{Kind, PeDoc};
 use crate::runner::wire::{self, Request};
 use crate::runner::{self, Event, Outcome, Running};
-use crate::sigs::{self, Resolved, Sources};
+use crate::sigs::{self, Resolved, Sources, generate};
 use crate::tui::list::ListState;
 use crate::tui::pick::PickState;
 use crate::tui::widgets::Level;
@@ -88,6 +88,11 @@ pub struct CallView {
     pub editor_cmd: String,
     /// A line of Lua for the script, from the form.
     to_script: Option<String>,
+    /// The file (by generation) whose declarations have been written or
+    /// brought up to date once its PDB and metadata were read.
+    prefilled: Option<u64>,
+    /// How many exports nothing declares yet, worked out once per reread.
+    undeclared: Option<usize>,
 }
 
 enum Pick {
@@ -326,8 +331,15 @@ impl CallView {
                 self.log
                     .push((Level::Warning, format!("declarations: {e}")));
             }
+            self.undeclared = None;
             self.sources = Some((generation, s));
             self.target = None;
+        }
+        if self.prefilled != Some(generation)
+            && self.sources.as_ref().is_some_and(|(_, s)| s.settled())
+        {
+            self.prefilled = Some(generation);
+            self.prefill(doc);
         }
         // The PDB or the Windows metadata has been read since: resolve again.
         let changed = self.target.as_ref().is_some_and(|t| {
@@ -636,6 +648,96 @@ impl CallView {
         self.log.push((
             Level::Info,
             format!("forgot preset {name} of {key} in {}", doc.file_name),
+        ));
+    }
+
+    /// Once the PDB and Windows metadata have been read: writes
+    /// `decls\<file>.h` if there isn't one, every export declared, or brings
+    /// the lines dlli wrote there (and nobody changed) up to date.
+    fn prefill(&mut self, doc: &PeDoc) {
+        let Some(path) = sigs::decl_path(doc) else {
+            return;
+        };
+        let Some((_, s)) = &self.sources else { return };
+        let open = self.decl_editors.get(&path);
+        if open.is_some_and(|e| e.dirty()) {
+            // Yours to save first; refreshing under it would lose an edit.
+            return;
+        }
+        let file = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let (text, msg) = if path.exists() {
+            let Ok(old) = std::fs::read_to_string(&path) else {
+                return;
+            };
+            let changes = generate::refresh(&old, doc, s);
+            if changes.is_empty() {
+                return;
+            }
+            let crlf = old.contains("\r\n");
+            let mut lines: Vec<&str> = old.lines().collect();
+            for (k, line) in &changes {
+                lines[*k] = line;
+            }
+            let nl = if crlf { "\r\n" } else { "\n" };
+            let mut text = lines.join(nl);
+            if old.ends_with('\n') {
+                text.push_str(nl);
+            }
+            let msg = format!(
+                "updated {} declaration{} dlli wrote in decls\\{file} to what {} says now",
+                changes.len(),
+                if changes.len() == 1 { "" } else { "s" },
+                "its PDB or Windows metadata"
+            );
+            (text, msg)
+        } else {
+            let text = generate::generate(doc, s);
+            let n = generate::unedited(&text).len();
+            let msg = format!("declared {n} exports in decls\\{file}: edit them there");
+            (text, msg)
+        };
+        let wrote = path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&path, text));
+        match wrote {
+            Ok(()) => {
+                self.log.push((Level::Info, msg));
+                // Opened again from the file, and the form reads it at once.
+                self.decl_editors.remove(&path);
+                self.checked = None;
+            }
+            Err(e) => self.log.push((
+                Level::Warning,
+                format!("can't write {}: {e}", path.display()),
+            )),
+        }
+    }
+
+    /// Appends the exports nothing declares yet to the file's own
+    /// declarations, in the editor (so it can be undone).
+    pub(super) fn add_undeclared(&mut self, doc: &PeDoc) {
+        self.decls_common = false;
+        let Some(text) = decls::editor(self, doc).map(|e| e.text().to_owned()) else {
+            return;
+        };
+        let Some((_, s)) = &self.sources else { return };
+        // What's typed and not saved yet counts too.
+        let mut db = (*s.common).clone();
+        let _ = cparse::parse(&mut db, &text, cparse::Mode::C);
+        let Some((more, n)) = generate::add_undeclared(doc, s, &db) else {
+            return;
+        };
+        if let Some(ed) = decls::editor(self, doc) {
+            ed.append(more.trim_start_matches('\n'));
+        }
+        self.undeclared = Some(0);
+        self.log.push((
+            Level::Info,
+            format!("added {n} undeclared exports to the declarations"),
         ));
     }
 
