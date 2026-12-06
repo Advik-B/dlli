@@ -12,6 +12,7 @@ use egui::{
 use super::{CallView, decls, form, panel, script, sidebar};
 use crate::config;
 use crate::pe::PeDoc;
+use crate::sigs;
 use crate::tui::grid::{CH, CW, Ink, Term};
 use crate::tui::tabs::{self, tabs};
 use crate::tui::theme::pal;
@@ -161,26 +162,71 @@ pub fn show(
             Pos2::new(main_x, work.min.y),
             Vec2::new(work.max.x - main_x, tabs::ROWS * CH),
         );
-        let picked = ctx.input_mut(|i| {
-            [Key::Num1, Key::Num2, Key::Num3]
-                .into_iter()
-                .position(|k| i.consume_key(Modifiers::COMMAND, k))
+        // Named for what they hold, as VS Code's editor tabs are, with a dot
+        // on a file not yet saved: the export, its declarations, common.h
+        // and its script.
+        let decls_dir = sigs::decls_dir();
+        let dirty = |path: Option<std::path::PathBuf>| {
+            path.and_then(|p| v.decl_editors.get(&p))
+                .is_some_and(|e| e.dirty())
+        };
+        let dot = |d: bool| if d { " ●" } else { "" };
+        let labels = [
+            match &v.target {
+                Some(t) => format!("▷ {}", t.res.sig.name),
+                None => "▷ Call".to_owned(),
+            },
+            match doc {
+                Some(d) => format!("{}.h{}", d.file_name, dot(dirty(sigs::decl_path(d)))),
+                None => "declarations".to_owned(),
+            },
+            format!(
+                "common.h{}",
+                dot(dirty(decls_dir.as_ref().map(|d| d.join("common.h"))))
+            ),
+            match doc {
+                Some(d) => format!(
+                    "{}.lua{}",
+                    d.file_name,
+                    dot(v.script.as_ref().is_some_and(|s| s.editor.dirty()))
+                ),
+                None => "script".to_owned(),
+            },
+        ];
+        let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+        let was = match (v.tab, v.decls_common) {
+            (1, false) => 1,
+            (1, true) => 2,
+            (2, _) => 3,
+            _ => 0,
+        };
+        let mut active = was;
+        // ctrl+1 to 4 picks one, ctrl+tab goes round them.
+        let (picked, next, back) = ctx.input_mut(|i| {
+            (
+                [Key::Num1, Key::Num2, Key::Num3, Key::Num4]
+                    .into_iter()
+                    .position(|k| i.consume_key(Modifiers::COMMAND, k)),
+                i.consume_key(Modifiers::COMMAND, Key::Tab),
+                i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Tab),
+            )
         });
+        if let Some(k) = picked {
+            active = k;
+        }
+        if next {
+            active = (active + 1) % labels.len();
+        }
+        if back {
+            active = (active + labels.len() - 1) % labels.len();
+        }
         // Before the editors see it: TextEdit takes ctrl+w for "delete a word".
         let close_key = ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::W));
-        let was = v.tab;
-        if let Some(k) = picked {
-            v.tab = k;
-        }
-        tabs(
-            ui,
-            tabs_r,
-            Id::unique("call-tabs"),
-            &["Form", "Declarations", "Script"],
-            &mut v.tab,
-        );
-        if v.tab != was {
+        tabs(ui, tabs_r, Id::unique("call-tabs"), &labels, &mut active);
+        if active != was {
             v.save_all();
+            v.tab = [0, 1, 1, 2][active];
+            v.decls_common = active == 2;
         }
         let mut body = Rect::from_min_max(
             Pos2::new(main_x, tabs_r.max.y + CH),
@@ -211,7 +257,7 @@ pub fn show(
                 None => {}
             }
         }
-        hints.push(("ctrl+1 2 3", "tabs"));
+        hints.push(("ctrl+tab", "next tab"));
         hints.push(("ctrl+p", "find export"));
         if !layout.panel_shown {
             hints.push(("ctrl+j", "results and output"));

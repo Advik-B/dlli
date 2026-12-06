@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use egui::{CursorIcon, Id, Pos2, Rect, Sense, Ui, Vec2};
+use egui::{Pos2, Rect, Ui, Vec2};
 
 use super::{CallView, Hints, lens};
 use crate::editor::c::CService;
@@ -135,42 +135,9 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
         return Vec::new();
     };
 
-    // The file row: which file, and how it stands.
+    // The file row: how it stands (which file it is, the tab says).
     let y = rect.min.y;
-    let mut x = term.text(Pos2::new(x0, y), "file ", Ink::new(p.fg_muted));
-    let own = format!("{}.h", doc.file_name);
-    for (k, label) in [own.as_str(), "common.h"].into_iter().enumerate() {
-        let on = v.decls_common == (k == 1);
-        let w = (label.chars().count() + 2) as f32 * CW;
-        let r = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, CH));
-        let resp = ui.interact(r, Id::unique(("decls-file", k)), Sense::click());
-        term.fill(
-            r,
-            if on {
-                p.selection_bg
-            } else if resp.hovered() {
-                p.bg_raised
-            } else {
-                p.bg_control
-            },
-        );
-        term.text(
-            r.min + Vec2::new(CW, 0.0),
-            label,
-            Ink::new(if on { p.selection_fg } else { p.fg }),
-        );
-        if resp.hovered() {
-            ctx.set_cursor_icon(CursorIcon::PointingHand);
-        }
-        if k == 1 {
-            tooltip(&ctx, &resp, "read before every file's own declarations");
-        }
-        if resp.clicked() && v.decls_common != (k == 1) {
-            v.save_all();
-            v.decls_common = k == 1;
-        }
-        x = r.max.x + CW;
-    }
+    let mut x = x0;
     // Exports nothing declares, once what declares them is all read.
     let undeclared = match &v.sources {
         Some((_, s)) if !v.decls_common && s.settled() && v.loading.is_none() => *v

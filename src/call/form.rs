@@ -953,7 +953,7 @@ pub(super) fn ui(
             tooltip(
                 &ctx,
                 &d,
-                &format!("add its declaration to {short} in the Declarations tab"),
+                &format!("add its declaration to {short} in its tab"),
             );
         }
         declare = d.clicked();
