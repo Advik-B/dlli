@@ -19,10 +19,13 @@ use crate::pe::{Kind, PeDoc};
 use crate::runner;
 use crate::tui::grid::{CH, CW, Ink, STROKE_HEAVY, STROKE_LIGHT, Term, truncate, width};
 use crate::tui::input::{input, select_all};
-use crate::tui::list::{ListOpts, list};
+use crate::tui::list::{Fold, ListOpts, list};
+use crate::tui::motion::{self, Ease};
 use crate::tui::pick::{PickItem, PickOut, PickState, pick};
+use crate::tui::presence::{self, Exit, Look};
 use crate::tui::select::Select;
 use crate::tui::theme::pal;
+use crate::tui::tokens;
 use crate::tui::widgets::{Tone, badge, button, spinner, tooltip};
 
 /// Keys for the hint row: (keys, what they do).
@@ -875,12 +878,30 @@ pub(super) fn ui(
         };
         let room = ((rect.max.x - CW - x) / CW) as usize;
         let text = truncate(&fe.text, room.saturating_sub(2).max(8));
+        // A new complaint shakes once, with its message there to say why;
+        // it fades in, and out when it's settled.
+        let key = Id::unique((&fe.path, &fe.text));
+        let now = ctx.input(|i| i.time);
+        let shook: Option<(Id, f64)> = ctx.data(|d| d.get_temp(id.with("field-error-at")));
+        let since = match shook {
+            Some((k, at)) if k == key => at,
+            _ => {
+                ctx.data_mut(|d| d.insert_temp(id.with("field-error-at"), (key, now)));
+                now
+            }
+        };
+        let dx = motion::shake(&ctx, (now - since) as f32);
         let strip = Rect::from_min_size(
-            Pos2::new(x - CW, row.max.y),
+            Pos2::new(x - CW + dx, row.max.y),
             Vec2::new((width(&text) + 2) as f32 * CW, CH),
         );
-        let et =
-            Term::new(ctx.layer_painter(LayerId::new(Order::Foreground, id.with("field-error"))));
+        let layer = LayerId::new(Order::Foreground, id.with("field-error"));
+        presence::keep(
+            &ctx,
+            layer,
+            Look::slide(Vec2::new(0.0, -2.0), Exit::Fade).fast(),
+        );
+        let et = Term::new(ctx.layer_painter(layer));
         et.fill(strip, p.bg_raised);
         et.painter.vline(
             strip.min.x + 1.5,
@@ -1221,6 +1242,9 @@ pub(super) fn results(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: &PeDoc, ge
     v.store(&doc.path);
     let mut reuse = None;
     let runs = v.history.entry(doc.path.clone()).or_default();
+    // The newest run, just made, rises half a row as it fades up.
+    let rise = arrived(&ctx, &doc.path, runs.first().map(|r| r.at))
+        .map(|t| motion::progress(&ctx, t, 0.0, tokens::DURATION_BASE, Ease::Glide));
     // (run, header?) for each line shown.
     let mut lines: Vec<(usize, bool, &Line)> = Vec::new();
     for (k, r) in runs.iter().enumerate() {
@@ -1244,17 +1268,71 @@ pub(super) fn results(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: &PeDoc, ge
         term.text(Pos2::new(x0, rect.min.y), hint, Ink::new(p.fg_faint));
     } else {
         let ink = |r: Role| role_ink(r, &p);
+        // A run opening grows a gap its lines slide into; one closing keeps
+        // a copy of them fading in a gap that shuts.
+        let now = ctx.input(|i| i.time);
+        let visible = (res_r.height() / CH) as usize;
+        let head_of = |k: usize| lines.iter().position(|&(j, h, _)| j == k && h);
+        let opened: Option<(usize, f64)> = ctx.data(|d| d.get_temp(id.with("run-opened")));
+        let closing: Option<(usize, f64, std::sync::Arc<Vec<Line>>)> =
+            ctx.data(|d| d.get_temp(id.with("run-closing")));
+        let mut fold = None;
+        let mut ghost = None;
+        if let Some((k, when)) = opened
+            && runs.get(k).is_some_and(|r| r.open)
+            && let Some(at) = head_of(k)
+        {
+            let len = runs[k].lines.len().saturating_sub(1);
+            let full = len.min(visible) as f32;
+            let g = motion::progress(
+                &ctx,
+                (now - when) as f32,
+                0.0,
+                tokens::DURATION_BASE,
+                Ease::Glide,
+            );
+            if g < 1.0 {
+                fold = Some(Fold {
+                    at,
+                    len,
+                    gap: g * full,
+                    full,
+                });
+            }
+        }
+        if let Some((k, when, kept)) = &closing
+            && runs.get(*k).is_some_and(|r| !r.open)
+            && let Some(at) = head_of(*k)
+        {
+            let g = motion::progress(
+                &ctx,
+                (now - when) as f32,
+                0.0,
+                tokens::DURATION_FAST,
+                Ease::Glide,
+            );
+            if g < 1.0 {
+                let gap = (1.0 - g) * kept.len() as f32;
+                fold = Some(Fold {
+                    at,
+                    len: 0,
+                    gap,
+                    full: 0.0,
+                });
+                ghost = Some((kept.clone(), gap, 1.0 - g));
+            }
+        }
         let opts = ListOpts::new(ui, id.with("results"))
             .focused(false)
             .no_stagger()
-            .bar(egui::Color32::TRANSPARENT, egui::Color32::TRANSPARENT);
+            .bar(egui::Color32::TRANSPARENT, egui::Color32::TRANSPARENT)
+            .fold(fold);
         let sel_id = id.with("results-sel");
         let mut sel: Option<Select> = None;
         // A header row under the pointer offers "Reuse" and "Copy" at its
         // right end.
         let copy_x = res_r.max.x - 9.0 * CW;
         let reuse_x = copy_x - 7.0 * CW;
-        let now = ctx.input(|i| i.time);
         let copied: Option<(usize, f64)> = ctx.data(|d| d.get_temp(sel_id.with("copied")));
         let just_copied = |k: usize| copied.is_some_and(|(c, t)| c == k && now - t < 1.5);
         let out = list(
@@ -1265,6 +1343,15 @@ pub(super) fn results(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: &PeDoc, ge
             opts,
             |term, r, st| {
                 let (k, head, line) = lines[st.index];
+                let mut term = term.clone();
+                let mut r = r;
+                if k == 0
+                    && let Some(a) = rise.filter(|&a| a < 1.0)
+                {
+                    term.painter.multiply_opacity(a);
+                    r = r.translate(Vec2::new(0.0, (1.0 - a) * CH / 2.0));
+                }
+                let term = &term;
                 let mut x = r.min.x + CW;
                 if head {
                     let mark = if runs[k].open { "▾ " } else { "▸ " };
@@ -1298,6 +1385,14 @@ pub(super) fn results(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: &PeDoc, ge
                     } else {
                         ("Copy", p.accent)
                     };
+                    // "Copy" turns into "✓ Copied" and back, the colour fading.
+                    let c = motion::tween(
+                        &ctx,
+                        sel_id.with(("copy-c", k)),
+                        c,
+                        tokens::DURATION_FAST,
+                        Ease::Linear,
+                    );
                     term.text(
                         Pos2::new(copy_x, r.min.y),
                         &format!("{label:>8}"),
@@ -1306,6 +1401,29 @@ pub(super) fn results(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: &PeDoc, ge
                 }
             },
         );
+        // The lines of a run just closed, fading in what's left of their gap.
+        if let (Some((kept, gap, alpha)), Some(y0)) = (ghost, out.fold_y) {
+            let clip = Rect::from_min_max(
+                Pos2::new(res_r.min.x, y0),
+                Pos2::new(res_r.max.x, y0 + gap * CH),
+            )
+            .intersect(res_r);
+            if clip.is_positive() {
+                let mut painter = ui.painter_at(clip);
+                painter.multiply_opacity(alpha);
+                let t = Term::new(painter);
+                for (j, line) in kept.iter().enumerate() {
+                    let mut x = res_r.min.x + CW;
+                    let y = y0 + j as f32 * CH;
+                    if y >= clip.max.y {
+                        break;
+                    }
+                    for (s, role) in line {
+                        x = t.text(Pos2::new(x, y), s, ink(*role));
+                    }
+                }
+            }
+        }
         let line_text =
             |i: usize| -> String { lines[i].2.iter().map(|(s, _)| s.as_str()).collect() };
         let copy_run = sel.and_then(|s| {
@@ -1337,6 +1455,22 @@ pub(super) fn results(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: &PeDoc, ge
         }
         if let Some(k) = toggle {
             runs[k].open = !runs[k].open;
+            ctx.data_mut(|d| {
+                if runs[k].open {
+                    d.insert_temp(id.with("run-opened"), (k, now));
+                    d.remove::<(usize, f64, std::sync::Arc<Vec<Line>>)>(id.with("run-closing"));
+                } else {
+                    let kept: Vec<Line> = runs[k]
+                        .lines
+                        .iter()
+                        .skip(1)
+                        .take(visible)
+                        .cloned()
+                        .collect();
+                    d.insert_temp(id.with("run-closing"), (k, now, std::sync::Arc::new(kept)));
+                    d.remove::<(usize, f64)>(id.with("run-opened"));
+                }
+            });
             Select::clear(ui, sel_id);
         }
     }
@@ -1344,6 +1478,27 @@ pub(super) fn results(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: &PeDoc, ge
     if let Some(k) = reuse {
         v.reuse(doc, generation, k);
     }
+}
+
+/// Seconds since the newest run of `path` arrived, the one at `newest`, or
+/// None when it didn't just arrive (runs read from disk aren't arrivals).
+pub(super) fn arrived(
+    ctx: &egui::Context,
+    path: &std::path::Path,
+    newest: Option<jiff::Timestamp>,
+) -> Option<f32> {
+    let id = Id::unique(("call-run-arrived", path));
+    let now = ctx.input(|i| i.time);
+    let key = newest.map(|t| t.as_nanosecond());
+    let seen: Option<(Option<i128>, Option<f64>)> = ctx.data(|d| d.get_temp(id));
+    let at = match seen {
+        Some((last, at)) if last == key => at,
+        _ => newest
+            .filter(|t| jiff::Timestamp::now().duration_since(*t).as_secs_f64() < 3.0)
+            .map(|_| now),
+    };
+    ctx.data_mut(|d| d.insert_temp(id, (key, at)));
+    at.map(|t| (now - t) as f32)
 }
 
 /// How a part of a run's line is drawn.

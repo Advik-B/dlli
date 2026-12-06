@@ -21,8 +21,10 @@ use crate::sigs::generate::declared_as;
 use crate::tui::grid::{CH, CW, Ink, Term, truncate, width};
 use crate::tui::input::input;
 use crate::tui::list::{ListOpts, ListState, list};
+use crate::tui::motion::{self, Ease};
 use crate::tui::palette::score;
 use crate::tui::theme::pal;
+use crate::tui::tokens;
 use crate::tui::tokens::Palette;
 use crate::tui::widgets::{Level, spinner, tooltip};
 
@@ -155,15 +157,23 @@ pub fn ui(
     let runs = doc.and_then(|d| v.history.get(&d.path)).map_or(0, Vec::len);
     // Each pane is its title, and when open its rows (one for a note when
     // it has none).
-    let pane = |shut: bool, n: usize, most: usize| {
-        CH * if shut {
-            1.0
-        } else {
-            1.0 + n.clamp(1, most) as f32
-        } + 4.0
+    // A pane's rows glide open and shut under its title.
+    let ctx = ui.ctx().clone();
+    let pane = |name: &str, shut: bool, n: usize, most: usize| {
+        let full = n.clamp(1, most) as f32 * CH;
+        motion::reveal(
+            &ctx,
+            Id::unique(("call-side-pane-h", name)),
+            full,
+            !shut,
+            f32::INFINITY,
+        )
     };
-    let below = pane(v.side.presets_shut, presets.len(), PRESET_ROWS)
-        + pane(v.side.history_shut, runs, HISTORY_ROWS);
+    let heights = (
+        pane("PRESETS", v.side.presets_shut, presets.len(), PRESET_ROWS),
+        pane("HISTORY", v.side.history_shut, runs, HISTORY_ROWS),
+    );
+    let below = 2.0 * (CH + 4.0) + heights.0 + heights.1;
     // Exports keep at least a few rows.
     let split = (rect.max.y - below).max(rect.min.y + 6.0 * CH);
     let picked = exports(
@@ -181,6 +191,7 @@ pub fn ui(
             doc,
             generation,
             &presets,
+            heights,
         );
     }
     picked
@@ -245,6 +256,7 @@ fn panes(
     doc: &PeDoc,
     generation: u64,
     presets: &[Preset],
+    (presets_h, history_h): (f32, f32),
 ) {
     let ctx = ui.ctx().clone();
     let p = pal(&ctx);
@@ -265,12 +277,18 @@ fn panes(
         "the open export's kept arguments; click one to fill the form in",
     );
     y += CH;
-    if !v.side.presets_shut {
+    if presets_h > 0.0 {
         let n = presets.len().clamp(1, PRESET_ROWS);
         let body = Rect::from_min_size(
             Pos2::new(rect.min.x, y),
             Vec2::new(rect.width(), n as f32 * CH),
         );
+        let mut clipped = ui.new_child(egui::UiBuilder::new().max_rect(body));
+        clipped.set_clip_rect(Rect::from_min_size(
+            body.min,
+            Vec2::new(body.width(), presets_h),
+        ));
+        let ui = &mut clipped;
         if presets.is_empty() {
             let note = if v.target.is_some() {
                 "none yet"
@@ -333,7 +351,7 @@ fn panes(
                 v.tab = 0;
             }
         }
-        y += n as f32 * CH;
+        y += presets_h;
     }
 
     // HISTORY: the file's runs, newest first.
@@ -358,7 +376,7 @@ fn panes(
         return;
     }
     y += CH;
-    if v.side.history_shut {
+    if history_h <= 0.0 {
         return;
     }
     let n = runs.clamp(1, HISTORY_ROWS);
@@ -366,6 +384,12 @@ fn panes(
         Pos2::new(rect.min.x, y),
         Vec2::new(rect.width(), n as f32 * CH),
     );
+    let mut clipped = ui.new_child(egui::UiBuilder::new().max_rect(body));
+    clipped.set_clip_rect(Rect::from_min_size(
+        body.min,
+        Vec2::new(body.width(), history_h),
+    ));
+    let ui = &mut clipped;
     if runs == 0 {
         Term::new(ui.painter_at(body)).text(
             Pos2::new(x0 + 2.0 * CW, y),
@@ -377,6 +401,16 @@ fn panes(
     let mut side = std::mem::take(&mut v.side);
     let out = {
         let h = &v.history[&doc.path];
+        // A run just made: its ✓ lands with Snap, the one moment here; other
+        // marks only fade in, as errors never bounce.
+        let landed = super::form::arrived(&ctx, &doc.path, h.first().map(|r| r.at)).map(|t| {
+            let ease = if h[0].level == Level::Success {
+                Ease::Snap
+            } else {
+                Ease::Glide
+            };
+            motion::progress(&ctx, t, 0.0, tokens::DURATION_BASE, ease)
+        });
         list(
             ui,
             body,
@@ -388,8 +422,15 @@ fn panes(
             |t, r, st| {
                 let run = &h[st.index];
                 let fg = if st.lit { p.selection_fg } else { p.fg };
-                t.text(
-                    Pos2::new(r.min.x + CW, r.min.y),
+                let (mut mark_t, mut dy) = (t.clone(), 0.0);
+                if st.index == 0
+                    && let Some(k) = landed.filter(|&k| k < 1.0)
+                {
+                    mark_t.painter.multiply_opacity(k.clamp(0.0, 1.0));
+                    dy = -(1.0 - k) * CH / 2.0;
+                }
+                mark_t.text(
+                    Pos2::new(r.min.x + CW, r.min.y + dy),
                     run.level.mark(),
                     Ink::new(run.level.color(&ctx)),
                 );
