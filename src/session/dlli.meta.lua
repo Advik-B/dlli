@@ -5,6 +5,13 @@
 ---@type ffilib
 ffi = {}
 
+--- What `ffi.new` and `ffi.cast` give: a C value. Its fields and
+--- elements are whatever its C type has, which the server can't see from
+--- a string like "SDL_Event" or "int[1]", so any of them reads.
+---@class (partial) ffi.cdata*
+---@field [string] any
+---@field [integer] any
+
 ---@class dlli
 dlli = {}
 
