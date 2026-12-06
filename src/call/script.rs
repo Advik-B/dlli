@@ -411,8 +411,13 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
         )
     });
 
-    // The row of buttons, and how the script stands.
+    // The row of buttons, and how the script stands. The problem count
+    // sits at the right, by Open; the rest of the row fits before it.
     let y = rect.min.y;
+    let end = s
+        .editor
+        .problems_badge(ui, Pos2::new(rect.max.x - 12.0 * CW, y))
+        .unwrap_or(rect.max.x - 10.0 * CW);
     let mut run = run_key || yes_key;
     let mut stop = stop_key;
     let mut x;
@@ -421,11 +426,10 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
             "Runs {}'s DllMain, then your script, in a new process.",
             doc.file_name
         );
-        let w = term.text(
-            Pos2::new(x0, y),
-            &truncate(&msg, cols.saturating_sub(36)),
-            Ink::new(p.warning),
-        );
+        // "Run it" and "Cancel" take 10 columns each, with a gap before
+        // each and one before the count.
+        let room = (((end - x0) / CW) as usize).saturating_sub(23);
+        let w = term.text(Pos2::new(x0, y), &truncate(&msg, room), Ink::new(p.warning));
         let yes = button(ui, Pos2::new(w + CW, y), "Run it", true);
         let no = button(ui, yes.rect.max + Vec2::new(CW, -CH), "Cancel", false);
         run |= yes.clicked();
@@ -511,10 +515,6 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
     } else {
         s.editor.status()
     };
-    let end = s
-        .editor
-        .problems_badge(ui, Pos2::new(rect.max.x - 12.0 * CW, y))
-        .unwrap_or(rect.max.x - 10.0 * CW);
     if let Some(st) = status {
         let room = ((end - x) / CW) as usize;
         if room > 4 {
