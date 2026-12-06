@@ -80,7 +80,6 @@ pub struct Signature {
     pub params: Vec<(usize, usize)>,
     pub param_docs: Vec<Option<String>>,
     pub active: usize,
-    pub doc: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

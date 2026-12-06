@@ -2848,7 +2848,9 @@ fn squiggle(painter: &egui::Painter, x0: f32, x1: f32, y: f32, color: Color32) {
 
 /// Signature help: the signature with the current parameter picked out
 /// (a window of it around that parameter when it's wider than `cols`),
-/// then that parameter's doc and the function's.
+/// then that parameter's doc. The function's own doc is left to hover and
+/// completion, which have just shown it: here it would cover the code
+/// being written.
 fn sig_card(sig: &Signature, p: &Palette, cols: usize) -> Vec<card::Line> {
     let chars: Vec<char> = sig.label.chars().collect();
     let (a, b) = sig.params.get(sig.active).copied().unwrap_or((0, 0));
@@ -2886,18 +2888,12 @@ fn sig_card(sig: &Signature, p: &Palette, cols: usize) -> Vec<card::Line> {
     first.retain(|(t, _)| !t.is_empty());
     let shown = first.iter().map(|(t, _)| width(t)).sum::<usize>();
     let mut out = vec![first];
-    let mut md = String::new();
-    if let Some(Some(d)) = sig.param_docs.get(sig.active) {
-        md.push_str(d);
-        md.push_str("\n\n");
-    }
-    if let Some(d) = &sig.doc {
-        md.push_str(d);
-    }
-    if !md.trim().is_empty() {
-        let w = shown.clamp(20, cols.min(72));
+    if let Some(Some(md)) = sig.param_docs.get(sig.active)
+        && !md.trim().is_empty()
+    {
+        let w = shown.max(40).min(cols.min(72));
         out.push(vec![("─".repeat(w), Ink::new(p.border))]);
-        out.extend(card::layout(&md, w, p));
+        out.extend(card::layout(md, w, p));
     }
     out
 }

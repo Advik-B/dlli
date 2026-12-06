@@ -222,7 +222,6 @@ fn signature(h: SignatureHelp) -> Option<Signature> {
         params,
         param_docs,
         active,
-        doc: doc(s.documentation),
     })
 }
 

@@ -505,7 +505,6 @@ impl CService {
             params,
             param_docs,
             active,
-            doc: docs.map(|d| d.markdown()).filter(|m| !m.trim().is_empty()),
         })
     }
 
