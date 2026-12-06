@@ -22,12 +22,14 @@ use crate::tui::tokens::Palette;
 pub type SpanList = Vec<(Range<usize>, Kind)>;
 pub type Spans = Arc<SpanList>;
 
-/// Positions are relative to the text's top left; line `l` is at
-/// `l * row_h`.
+/// Positions are relative to the text's top left. Line `l` is at row
+/// `l`, moved down a row for each code lens above it (`lens`: the lines
+/// that have one, in order).
 pub struct Laid {
     ctx: Context,
     lines: Lines,
     spans: Spans,
+    lens: Arc<Vec<usize>>,
     p: Palette,
     pub row_h: f32,
     cols: usize,
@@ -36,12 +38,20 @@ pub struct Laid {
 
 impl Laid {
     /// `cols`: the widest line, in cells.
-    pub fn new(ctx: &Context, lines: &Lines, spans: Spans, p: &Palette, cols: usize) -> Self {
+    pub fn new(
+        ctx: &Context,
+        lines: &Lines,
+        spans: Spans,
+        lens: Arc<Vec<usize>>,
+        p: &Palette,
+        cols: usize,
+    ) -> Self {
         let blank = ctx.fonts_mut(|f| f.layout_job(job(" ", &[], p)));
         Self {
             ctx: ctx.clone(),
             lines: lines.clone(),
             spans,
+            lens,
             p: *p,
             row_h: blank.size().y,
             cols,
@@ -54,7 +64,19 @@ impl Laid {
     }
 
     pub fn size(&self) -> Vec2 {
-        Vec2::new(self.cols as f32 * CW, self.count() as f32 * self.row_h)
+        let rows = self.count() + self.lens.len();
+        Vec2::new(self.cols as f32 * CW, rows as f32 * self.row_h)
+    }
+
+    /// The row line `l` is drawn on: its own number, and one more for each
+    /// lens at or above it.
+    pub fn row(&self, l: usize) -> usize {
+        l + self.lens.partition_point(|&x| x <= l)
+    }
+
+    /// The top of line `l`.
+    pub fn y(&self, l: usize) -> f32 {
+        self.row(l) as f32 * self.row_h
     }
 
     /// Line `l` on its own.
@@ -90,7 +112,7 @@ impl Laid {
         let col = idx.saturating_sub(self.lines.line_range(l).start);
         self.line(l)
             .pos_from_cursor(CCursor::new(col))
-            .translate(Vec2::new(0.0, l as f32 * self.row_h))
+            .translate(Vec2::new(0.0, self.y(l)))
     }
 
     /// A caret before char `idx`.
@@ -98,12 +120,24 @@ impl Laid {
         let l = self.lines.line_of(idx);
         let col = idx.saturating_sub(self.lines.line_range(l).start);
         cursor_rect(&self.line(l), &CCursor::new(col), self.row_h)
-            .translate(Vec2::new(0.0, l as f32 * self.row_h))
+            .translate(Vec2::new(0.0, self.y(l)))
     }
 
-    /// The line at `y`, kept to the text.
+    /// The line at `y`, kept to the text. A lens row counts as the line
+    /// before it.
     pub fn line_at(&self, y: f32) -> usize {
-        ((y / self.row_h).floor().max(0.0) as usize).min(self.count() - 1)
+        let r = (y / self.row_h).floor().max(0.0) as usize;
+        // The last line whose row is at or above r.
+        let (mut lo, mut hi) = (0, self.count());
+        while hi - lo > 1 {
+            let mid = (lo + hi) / 2;
+            if self.row(mid) <= r {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
     }
 
     /// The char nearest `rel`.
@@ -128,7 +162,7 @@ impl Laid {
         visuals: &Visuals,
     ) {
         for l in rows.start..rows.end.min(self.count()) {
-            let at = origin + Vec2::new(0.0, l as f32 * self.row_h);
+            let at = origin + Vec2::new(0.0, self.y(l));
             let r = self.lines.line_range(l);
             let mut g = self.line(l);
             for s in sels.iter().filter(|s| !s.is_empty()) {
@@ -187,6 +221,55 @@ pub fn job(text: &str, spans: &[(Range<usize>, Kind)], p: &Palette) -> LayoutJob
     job
 }
 
+/// `spans` over `old`, moved to where their text is in `new`: the
+/// same before the part that changed, shifted after it, and dropped where
+/// they cross it.
+pub fn shift(spans: &[(Range<usize>, Kind)], old: &str, new: &str) -> SpanList {
+    let (a, b) = (old.as_bytes(), new.as_bytes());
+    let n = a.len().min(b.len());
+    // Compared a block at a time: one memcmp each.
+    const BLOCK: usize = 256;
+    let mut p = 0;
+    while p + BLOCK <= n && a[p..p + BLOCK] == b[p..p + BLOCK] {
+        p += BLOCK;
+    }
+    while p < n && a[p] == b[p] {
+        p += 1;
+    }
+    while !new.is_char_boundary(p) {
+        p -= 1;
+    }
+    let most = n - p;
+    let mut s = 0;
+    while s + BLOCK <= most
+        && a[a.len() - s - BLOCK..a.len() - s] == b[b.len() - s - BLOCK..b.len() - s]
+    {
+        s += BLOCK;
+    }
+    while s < most && a[a.len() - s - 1] == b[b.len() - s - 1] {
+        s += 1;
+    }
+    while !new.is_char_boundary(b.len() - s) || !old.is_char_boundary(a.len() - s) {
+        s -= 1;
+    }
+    // In chars: the change is old[from..old_end], now new[from..new_end].
+    let from = new[..p].chars().count();
+    let old_end = from + old[p..a.len() - s].chars().count();
+    let new_end = from + new[p..b.len() - s].chars().count();
+    spans
+        .iter()
+        .filter_map(|(r, k)| {
+            if r.end <= from {
+                Some((r.clone(), *k))
+            } else if r.start >= old_end {
+                Some((r.start - old_end + new_end..r.end - old_end + new_end, *k))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
 /// The widest line in `text`, in cells.
 pub fn widest(text: &str) -> usize {
     text.split('\n')
@@ -208,7 +291,14 @@ mod tests {
         let spans: Spans = Arc::new(vec![(0..12, Kind::Comment), (13..16, Kind::Keyword)]);
         let ctx = Context::default();
         ctx.run_ui(Default::default(), |ui| {
-            let laid = Laid::new(ui.ctx(), &lines, spans.clone(), &tokens::DARK, widest(text));
+            let laid = Laid::new(
+                ui.ctx(),
+                &lines,
+                spans.clone(),
+                Arc::default(),
+                &tokens::DARK,
+                widest(text),
+            );
             assert_eq!(laid.count(), 5);
             assert_eq!(laid.size().x, 14.0 * CW);
             for i in 0..=text.chars().count() {
@@ -222,6 +312,60 @@ mod tests {
             assert_eq!(laid.index_at(Vec2::new(900.0, 0.5 * laid.row_h)), 4);
             assert_eq!(laid.line_at(1e6), 4);
             assert_eq!(laid.line(1).text(), "   b */ int x;");
+        })
+        .textures_delta
+        .clear();
+    }
+
+    #[test]
+    fn colours_follow_an_edit() {
+        let old = "int a; // é\nint b;";
+        let spans = vec![
+            (0..3, Kind::Keyword),
+            (7..11, Kind::Comment),
+            (12..15, Kind::Keyword),
+        ];
+        // Typed into the first line: what's after it moves along.
+        let new = "int ab; // é\nint b;";
+        assert_eq!(
+            shift(&spans, old, new),
+            [
+                (0..3, Kind::Keyword),
+                (8..12, Kind::Comment),
+                (13..16, Kind::Keyword)
+            ]
+        );
+        // A span the edit falls in is dropped until it's coloured again.
+        let new = "int a; /x/ é\nint b;";
+        assert_eq!(
+            shift(&spans, old, new),
+            [(0..3, Kind::Keyword), (13..16, Kind::Keyword)]
+        );
+        assert_eq!(shift(&spans, old, old), spans);
+    }
+
+    #[test]
+    fn lenses_push_their_lines_down() {
+        let text = "a\nb\nc\nd\n";
+        let lines = Lines::new(text);
+        let ctx = Context::default();
+        ctx.run_ui(Default::default(), |ui| {
+            // Lenses over lines 1 and 3.
+            let lens = Arc::new(vec![1, 3]);
+            let laid = Laid::new(ui.ctx(), &lines, Spans::default(), lens, &tokens::DARK, 1);
+            let h = laid.row_h;
+            assert_eq!(
+                (0..5).map(|l| laid.row(l)).collect::<Vec<_>>(),
+                [0, 2, 3, 5, 6]
+            );
+            assert_eq!(laid.size().y, 7.0 * h);
+            // Each line's own row finds it; a lens row, the line before.
+            for l in 0..5 {
+                assert_eq!(laid.line_at(laid.y(l) + 1.0), l);
+            }
+            assert_eq!(laid.line_at(1.5 * h), 0);
+            assert_eq!(laid.line_at(4.5 * h), 2);
+            assert_eq!(laid.index_at(Vec2::new(1.0, laid.y(3) + 1.0)), 6);
         })
         .textures_delta
         .clear();

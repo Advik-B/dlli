@@ -158,6 +158,17 @@ pub struct EditorOut {
     pub saved: bool,
     /// Go to definition landed in another file.
     pub open: Option<Target>,
+    /// A code lens was clicked: (its line, which of its items).
+    pub lens: Option<(usize, usize)>,
+}
+
+/// A code lens: a dim row of clickable items above a line, as VS Code
+/// draws them. The owner sets them (`Editor::set_lenses`) and hears of
+/// clicks in `EditorOut::lens`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lens {
+    pub line: usize,
+    pub items: Vec<String>,
 }
 
 /// What the right-click menu offers.
@@ -247,9 +258,14 @@ pub struct Editor {
     seen: u64,
     spans: (u64, Spans),
     /// Highlighting on a thread: (for version, answer).
-    hl: Option<(u64, Receiver<SpanList>)>,
+    hl: Option<(u64, Arc<str>, Receiver<SpanList>)>,
+    /// The text `spans` colours (moved along with the edits since).
+    spans_text: Arc<str>,
     /// The widest line, in cells, at a version.
     widest: (u64, usize),
+    /// By line, one per line at most; and their lines, for the layout.
+    lenses: Vec<Lens>,
+    lens_lines: Arc<Vec<usize>>,
     /// When the text last changed without the service hearing of it.
     unsent: Option<f64>,
     popup: Option<Popup>,
@@ -350,6 +366,9 @@ impl Editor {
             seen: 0,
             spans: (0, Spans::default()),
             hl: None,
+            spans_text: Arc::from(""),
+            lenses: Vec::new(),
+            lens_lines: Arc::default(),
             widest: (0, 0),
             unsent: None,
             popup: None,
@@ -494,6 +513,42 @@ impl Editor {
         }]);
         self.catch_up();
         self.jump = Some(start..start + added);
+    }
+
+    /// Goes up by one with every change to the text.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// The code lenses to show, replacing any before. Lines past the end
+    /// are dropped, and only the first lens on a line is kept.
+    pub fn set_lenses(&mut self, mut lenses: Vec<Lens>) {
+        let count = self.lines().count();
+        lenses.retain(|l| l.line < count && !l.items.is_empty());
+        lenses.sort_by_key(|l| l.line);
+        lenses.dedup_by_key(|l| l.line);
+        if lenses != self.lenses {
+            self.lens_lines = Arc::new(lenses.iter().map(|l| l.line).collect());
+            self.lenses = lenses;
+        }
+    }
+
+    /// Puts `s` (whole lines) above line `line`, which can be undone, with
+    /// the cursor `caret` chars into it.
+    pub fn insert_above(&mut self, line: usize, s: &str, caret: usize) {
+        let l = self.lines();
+        let at = l.index(Pos {
+            line: line.min(l.count()) as u32,
+            col: 0,
+        });
+        let c = at + caret;
+        self.buf.apply(vec![Change {
+            range: at..at,
+            text: s.to_owned(),
+            select: c..c,
+        }]);
+        self.catch_up();
+        self.jump = Some(c..c);
     }
 
     /// Puts the cursor on `line` (from 0) and shows it.
@@ -1203,13 +1258,16 @@ impl Editor {
     /// on a thread for a big one (seconds of work in a debug build), with
     /// the last colours up until it's done.
     fn highlight(&mut self, ctx: &Context) {
-        if let Some((v, rx)) = &self.hl {
+        if let Some((v, text, rx)) = &self.hl {
             match rx.try_recv() {
                 Ok(spans) => {
                     self.spans = (*v, Arc::new(spans));
+                    self.spans_text = text.clone();
                     self.hl = None;
                 }
                 Err(TryRecvError::Empty) => {
+                    // The colours there are follow the typing meanwhile.
+                    self.shift_spans();
                     ctx.request_repaint_after_secs(0.05);
                     return;
                 }
@@ -1226,18 +1284,33 @@ impl Editor {
         if self.buf.text().len() <= HIGHLIGHT_INLINE {
             let spans = highlight::spans(self.lang, self.buf.text());
             self.spans = (self.version, Arc::new(spans));
+            self.spans_text = Arc::from(self.buf.text());
             return;
         }
+        self.shift_spans();
         let (tx, rx) = mpsc::channel();
-        let (lang, text) = (self.lang, self.buf.text().to_owned());
+        let (lang, text) = (self.lang, self.spans_text.clone());
+        let theirs = text.clone();
         std::thread::Builder::new()
             .name("dlli-highlight".into())
             .spawn(move || {
-                let _ = tx.send(highlight::spans(lang, &text));
+                let _ = tx.send(highlight::spans(lang, &theirs));
             })
             .expect("a thread starts");
-        self.hl = Some((self.version, rx));
+        self.hl = Some((self.version, text, rx));
         ctx.request_repaint_after_secs(0.05);
+    }
+
+    /// Moves the colours over the text's edits since they were made, so
+    /// that until new ones come, the text keeps its own.
+    fn shift_spans(&mut self) {
+        let new = self.buf.text();
+        if *self.spans_text == *new {
+            return;
+        }
+        let spans = layout::shift(&self.spans.1, &self.spans_text, new);
+        self.spans.1 = Arc::new(spans);
+        self.spans_text = Arc::from(new);
     }
 
     /// Draws the editor in `rect`.
@@ -1249,6 +1322,7 @@ impl Editor {
         let mut out = EditorOut {
             open: self.open_target.take(),
             saved,
+            lens: None,
         };
         if self.save_pending() {
             ctx.request_repaint_after(AUTOSAVE);
@@ -1714,7 +1788,14 @@ impl Editor {
         let body = Rect::from_min_max(Pos2::new(gutter.max.x, area.min.y), area.max);
         ui.painter().rect_filled(area, 0.0, p.bg);
         // Laid out a line at a time, as the lines are wanted.
-        let laid = Laid::new(&ctx, &lines, self.spans.1.clone(), &p, self.widest.1);
+        let laid = Laid::new(
+            &ctx,
+            &lines,
+            self.spans.1.clone(),
+            self.lens_lines.clone(),
+            &p,
+            self.widest.1,
+        );
 
         let jump = self.jump.take();
         let quiet = std::mem::take(&mut self.jump_quiet);
@@ -1746,6 +1827,7 @@ impl Editor {
                 let resp = ui.interact(rect, self.id, Sense::click_and_drag());
                 let origin = rect.min + Vec2::new(PAD, 0.0);
                 self.pointer(ui, &resp, &laid, origin);
+                out.lens = self.lens_rows(ui, &laid, &lines, origin, &p);
                 let at = |i: usize| laid.pos(i).translate(origin.to_vec2());
                 if let Some(j) = &jump {
                     ui.scroll_to_rect(
@@ -1777,9 +1859,9 @@ impl Editor {
         // A row is CH rounded to whole pixels, so not quite CH: going by CH,
         // the numbers drift from their lines further down a long file.
         let row_h = laid.row_h;
-        let first = (((clip.min.y - origin.y) / row_h).floor().max(0.0)) as usize;
-        let last = ((((clip.max.y - origin.y) / row_h).ceil()) as usize).min(lines.count());
-        let line_y = |l: usize| origin.y + l as f32 * row_h;
+        let first = laid.line_at(clip.min.y - origin.y);
+        let last = (laid.line_at(clip.max.y - origin.y) + 1).min(lines.count());
+        let line_y = |l: usize| origin.y + laid.y(l);
 
         // Behind the text: the caret's line, the marked line, find hits.
         let mut bg: Vec<Shape> = Vec::new();
@@ -2023,6 +2105,56 @@ impl Editor {
     /// The mouse on the text: a press places the caret (alt adds one,
     /// shift extends the selection), double and triple clicks take a word
     /// and a line, and a drag selects (with alt+shift, a column).
+    /// The code lenses on screen, each on the row above its line, at the
+    /// line's indent: dim, separated by `|`, underlined in the accent
+    /// colour under the pointer. Returns the one clicked.
+    fn lens_rows(
+        &self,
+        ui: &Ui,
+        laid: &Laid,
+        lines: &Lines,
+        origin: Pos2,
+        p: &Palette,
+    ) -> Option<(usize, usize)> {
+        let clip = ui.clip_rect();
+        let (top, bottom) = (clip.min.y - origin.y, clip.max.y - origin.y);
+        let from = self.lenses.partition_point(|l| laid.y(l.line) < top);
+        let term = Term::new(ui.painter().clone());
+        let mut clicked = None;
+        for lens in &self.lenses[from..] {
+            let y = laid.y(lens.line) - laid.row_h;
+            if y > bottom {
+                break;
+            }
+            let indent = width(&lines.indent(lens.line));
+            let mut x = origin.x + indent as f32 * CW;
+            for (k, item) in lens.items.iter().enumerate() {
+                if k > 0 {
+                    term.text(Pos2::new(x, origin.y + y), " | ", Ink::new(p.fg_faint));
+                    x += 3.0 * CW;
+                }
+                let r = Rect::from_min_size(
+                    Pos2::new(x, origin.y + y),
+                    Vec2::new(width(item) as f32 * CW, laid.row_h),
+                );
+                let id = self.id.with(("lens", lens.line, k));
+                let resp = ui.interact(r, id, Sense::click());
+                let c = if resp.hovered() { p.accent } else { p.fg_faint };
+                term.text(r.min, item, Ink::new(c));
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    ui.painter()
+                        .hline(r.x_range(), r.max.y - 2.0, egui::Stroke::new(1.0, c));
+                }
+                if resp.clicked() {
+                    clicked = Some((lens.line, k));
+                }
+                x = r.max.x;
+            }
+        }
+        clicked
+    }
+
     fn pointer(&mut self, ui: &Ui, resp: &egui::Response, laid: &Laid, origin: Pos2) {
         if resp.hovered() || self.drag.is_some() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
@@ -2098,7 +2230,7 @@ impl Editor {
             self.id,
             Some(CCursorRange::two(col(s.anchor), col(s.head))),
             egui::emath::TSTransform::from_translation(
-                origin.to_vec2() + Vec2::new(0.0, l as f32 * laid.row_h),
+                origin.to_vec2() + Vec2::new(0.0, laid.y(l)),
             ),
             &laid.line(l),
         );
