@@ -1,7 +1,7 @@
 //! `decls\<file>.h` filled in from the start: every export's prototype
 //! from the best source there is (the PDB, Windows metadata, the mangled
-//! C++ name, or a guess), the types they use, grouped by where each came
-//! from, ready to edit.
+//! C++ name, its machine code, or a guess), the types they use, grouped by
+//! where each came from, ready to edit.
 //!
 //! Each prototype dlli writes ends in a mark: `// dlli:winmd 3f9a1c`, its
 //! source and a check of the line. While a line is as dlli wrote it, it
@@ -69,10 +69,11 @@ pub const TYPES: &str = "/* Types */";
 
 /// The groups' headings, in the order they're written: what the
 /// declarations under each came from.
-const GROUPS: [&str; 4] = [
+const GROUPS: [&str; 5] = [
     "From its PDB",
     "From Windows metadata",
     "From the C++ (mangled) names",
+    "Read from its machine code: check these",
     "Guessed: nothing says what these take. Check them",
 ];
 
@@ -113,6 +114,7 @@ fn tag(s: Source) -> &'static str {
         Source::Pdb => "pdb",
         Source::Winmd => "winmd",
         Source::Mangled => "mangled",
+        Source::Code => "code",
         Source::Guess => "guess",
     }
 }
@@ -122,6 +124,7 @@ fn from_tag(s: &str) -> Option<Source> {
         "pdb" => Source::Pdb,
         "winmd" => Source::Winmd,
         "mangled" => Source::Mangled,
+        "code" => Source::Code,
         "guess" => Source::Guess,
         _ => return None,
     })
@@ -246,8 +249,8 @@ fn body(
 ) -> Option<String> {
     progress.start(which.len());
     let mut db = base.clone();
-    // [PDB, winmd, mangled, guess]: (name, line).
-    let mut groups: [Vec<(String, String)>; 4] = Default::default();
+    // [PDB, winmd, mangled, code, guess]: (name, line).
+    let mut groups: [Vec<(String, String)>; 5] = Default::default();
     for &i in which {
         if !progress.step() {
             return None;
@@ -265,7 +268,8 @@ fn body(
             Source::Pdb => 0,
             Source::Winmd => 1,
             Source::Mangled => 2,
-            _ => 3,
+            Source::Code => 3,
+            _ => 4,
         };
         groups[k].push((name, line));
     }

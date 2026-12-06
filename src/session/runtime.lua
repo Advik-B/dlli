@@ -4,7 +4,7 @@
 --   __dlli_cdef    its declarations, for ffi.cdef
 --   __dlli_consts  every constant by name
 --   __dlli_unverified  exports left out of the cdef, their declaration
---                  only a guess (name -> true)
+--                  only a guess or read from their code (name -> true)
 --   __dlli_libs    the libraries the script names to dlli.load_from, by
 --                  that name: {path, unverified}
 --   __dlli_find    where a name given to dlli.load_from is
@@ -73,8 +73,8 @@ local function wrap(clib, path, unverified)
             if unverified[k] then
                 error(string.format(
                     "%s: dlli only guessed what it takes, so it isn't declared for scripts. "
-                        .. "Write its declaration in %s (or take the // dlli:guess mark off "
-                        .. "its line there if the guess is right)",
+                        .. "Write its declaration in %s (or take the // dlli:guess or "
+                        .. "// dlli:code mark off its line there if it's right)",
                     k, decls_file(path)), 2)
             end
             local ok, v = pcall(function()

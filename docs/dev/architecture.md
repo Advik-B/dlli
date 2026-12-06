@@ -40,7 +40,16 @@ instead, and the 32-bit build goes the other way to `dlli-x64.exe` or
 - **`sigs/`: where an export's signature comes from.** In priority order:
   the user's C declarations (`decls\<file>.h`, `decls\common.h`), the PDB,
   Windows metadata (`Windows.Win32.winmd`, bundled by `build.rs`), the
-  mangled C++ name, and finally a guess. The first time the Call window
+  mangled C++ name, the export's machine code, and finally a guess.
+  `infer.rs` reads the code with iced-x86 on a thread when the sources
+  load: it walks each export's branches, tail jumps and calls for a few
+  hundred instructions, taking registers read before they're written as
+  parameters (by slot, so integer or float) and what last wrote rax or
+  xmm0 at the `ret`s as the return. Exports that jump through a table the
+  DLL fills (SDL's dynamic API) are read through it, from a sweep of the
+  code for the stores that fill it. Its tests score it against SDL2
+  (`examples\sdl2\shapes.txt`) and against Windows metadata for System32
+  DLLs it wasn't tuned on. The first time the Call window
   sees a file, and once the PDB and metadata are read, `generate.rs` writes
   `decls\<file>.h` with every export declared from those sources, on a
   thread, with a progress bar (`call/prefill.rs`). Each
@@ -63,8 +72,8 @@ instead, and the 32-bit build goes the other way to `dlli-x64.exe` or
   rewrite that would take out a type something uses, or define one the
   header defines itself, is dropped. Hovers, the Call sheet and Lua
   stubs read the docs from the header, like any doc comment. Scripts aren't
-  given the functions whose line is still an unedited guess
-  (`Sources::script`): LuaJIT would trust it and call with junk
+  given the functions whose line is still an unedited guess or read from
+  the code (`Sources::script`): LuaJIT would trust it and call with junk
   arguments. Calling one says so and names the file to fix.
 - **`ctype/`: C types as plain data.** It holds the parser (`cparse`), MSVC
   layout, and the encoding and decoding of values to and from raw memory. It

@@ -49,8 +49,12 @@ every export declared, on a thread with a progress bar. Each line dlli
 wrote ends in a mark such as `// dlli:winmd 3f9a1c`. While the line is as
 dlli wrote it, it follows its source: a PDB that turns up later, or newer
 Windows metadata, rewrites it. Once you change the line, or take the mark
-off, it's yours. Lines marked `// dlli:guess` are guesses: check them
-(see [scripts](scripts.md#declarations)).
+off, it's yours. Lines marked `// dlli:code` were read from the export's
+machine code, which gives the number of parameters, integer or float, and
+the return, but not which pointer or struct. They're grouped under "Read
+from its machine code". Lines marked `// dlli:guess` are guesses. Check
+both (see [scripts](scripts.md#declarations)). In the Call window's list,
+◎ marks one read from the code and ○ a guess.
 
 Functions from Windows metadata get Microsoft's docs in a comment above
 them, and the line's mark ends in `doc:` and a check of that comment.

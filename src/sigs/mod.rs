@@ -6,10 +6,13 @@
 //! - the module's PDB, when it is a private one with types;
 //! - Windows' own metadata (`Windows.Win32.winmd`), for system DLLs;
 //! - the export's mangled C++ name;
+//! - its machine code, which tells how many parameters, integer or float,
+//!   and the return (`infer.rs`);
 //! - a guess: `intptr_t Name(void)`, or `@N` stack bytes on x86.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::SystemTime;
 
 use crate::ctype::cparse::{self, Mode};
@@ -18,6 +21,7 @@ use crate::pe::{Export, PeDoc};
 
 pub mod apidocs;
 pub mod generate;
+pub mod infer;
 mod mangled;
 pub mod pdb;
 pub mod winmd;
@@ -28,6 +32,8 @@ pub enum Source {
     Pdb,
     Winmd,
     Mangled,
+    /// Read from its machine code.
+    Code,
     Guess,
 }
 
@@ -38,8 +44,15 @@ impl Source {
             Source::Pdb => "PDB",
             Source::Winmd => "winmd",
             Source::Mangled => "mangled",
+            Source::Code => "code",
             Source::Guess => "guess",
         }
+    }
+
+    /// Nothing vouches for it: a guess, or what the code seems to take.
+    /// Scripts aren't given these until someone edits the line.
+    pub fn unverified(self) -> bool {
+        matches!(self, Source::Code | Source::Guess)
     }
 }
 
@@ -53,15 +66,18 @@ pub struct Resolved {
 }
 
 /// Every declaration source for one open file at one pointer size.
-type PdbSlot = Arc<std::sync::OnceLock<Result<Option<pdb::Symbols>, String>>>;
+type PdbSlot = Arc<OnceLock<Result<Option<pdb::Symbols>, String>>>;
+/// The exports' shapes read from the code, by RVA, once read.
+type CodeSlot = Arc<OnceLock<HashMap<u32, infer::Shape>>>;
 
 pub struct Sources {
     pub ptr: u32,
     /// The prelude and your declarations.
     pub db: Arc<TypeDb>,
     /// What scripts are given: `db` without the functions dlli only
-    /// guessed (lines still marked `// dlli:guess`). LuaJIT would take a
-    /// guess at its word and call with whatever's in the registers.
+    /// guessed or read from the code (lines still marked `// dlli:guess` or
+    /// `// dlli:code`). LuaJIT would take a guess at its word and call with
+    /// whatever's in the registers.
     pub script: Arc<TypeDb>,
     /// The functions left out of `script`, by name.
     pub unverified: Vec<String>,
@@ -79,6 +95,10 @@ pub struct Sources {
     pdb_id: Option<crate::pe::PdbId>,
     /// Filled by a background thread once the PDB has been read.
     pdb: PdbSlot,
+    /// The file `code` was read from, so a reload can keep it.
+    image: Weak<[u8]>,
+    /// Filled by a background thread once the code has been read.
+    code: CodeSlot,
 }
 
 /// `db` without the functions whose line is a guess dlli wrote and nobody
@@ -90,7 +110,7 @@ fn for_scripts(
     let mut out = db.clone();
     let mut left: Vec<String> = generated
         .iter()
-        .filter(|(n, s)| **s == Source::Guess && db.funcs.contains_key(*n))
+        .filter(|(n, s)| s.unverified() && db.funcs.contains_key(*n))
         .map(|(n, _)| n.clone())
         .collect();
     left.sort();
@@ -176,6 +196,25 @@ impl Sources {
                 slot
             }
         };
+        // The same bytes: the same file, read once.
+        let code = match prev.filter(|p| p.image.ptr_eq(&Arc::downgrade(&doc.bytes))) {
+            Some(p) => p.code.clone(),
+            None => {
+                let slot = CodeSlot::default();
+                let fill = slot.clone();
+                let doc = doc.clone();
+                std::thread::Builder::new()
+                    .name("dlli-code".into())
+                    .spawn(move || {
+                        // A file that trips the reader up says nothing.
+                        let shapes =
+                            std::panic::catch_unwind(|| infer::infer(&doc)).unwrap_or_default();
+                        let _ = fill.set(shapes);
+                    })
+                    .expect("a thread starts");
+                slot
+            }
+        };
         let (script, unverified) = for_scripts(&db, &generated);
         Self {
             ptr,
@@ -189,6 +228,8 @@ impl Sources {
             path: doc.path.clone(),
             pdb_id: doc.pdb_id,
             pdb,
+            image: Arc::downgrade(&doc.bytes),
+            code,
         }
     }
 
@@ -202,10 +243,17 @@ impl Sources {
         self.stamp != stamps(doc)
     }
 
-    /// Whether the PDB and the Windows metadata have both been read (or
-    /// won't be), so what's resolved now won't change by itself.
+    /// Whether the exports' code is still being read.
+    pub fn code_pending(&self) -> bool {
+        self.code.get().is_none()
+    }
+
+    /// Whether the PDB, the Windows metadata and the code have all been
+    /// read (or won't be), so what's resolved now won't change by itself.
     pub fn settled(&self) -> bool {
-        !self.pdb_pending() && winmd::status(self.ptr) != winmd::Status::Loading
+        !self.pdb_pending()
+            && !self.code_pending()
+            && winmd::status(self.ptr) != winmd::Status::Loading
     }
 
     /// Where `name`'s declaration comes from, cheaply (no PDB or metadata
@@ -319,6 +367,19 @@ impl Sources {
             sig.name = raw.clone();
             return (sig, Source::Mangled, join(note, pdb_msg));
         }
+        match self.code.get() {
+            None => pdb_msg = join(pdb_msg, Some("still reading its code".into())),
+            Some(shapes) => {
+                if let Some(s) = e.rva.and_then(|r| shapes.get(&r)) {
+                    let note = "read from its machine code: check it in Declarations";
+                    return (
+                        from_code(&raw, s, self.ptr),
+                        Source::Code,
+                        join(Some(note.into()), pdb_msg),
+                    );
+                }
+            }
+        }
         let note = match &pdb_msg {
             Some(n) => format!("no declaration found ({n}): fix the guess in Declarations"),
             None => "no declaration found: fix the guess in Declarations".into(),
@@ -360,6 +421,33 @@ pub fn candidates(raw: &str, demangled: Option<&str>) -> Vec<String> {
         push(qualified.rsplit("::").next().unwrap_or(qualified));
     }
     out
+}
+
+/// A prototype for what an export's code takes and returns: `int`,
+/// `intptr_t`, `float` or `double` for each, named `arg1` and on.
+fn from_code(raw: &str, s: &infer::Shape, ptr: u32) -> Sig {
+    let ty = |k: infer::Kind| match k {
+        infer::Kind::Int32 => Type::int(4, true),
+        infer::Kind::Int64 if ptr == 8 => Type::alias("intptr_t", Type::int(8, true)),
+        infer::Kind::Int64 => Type::int(8, true),
+        infer::Kind::Float => Type::Float,
+        infer::Kind::Double => Type::Double,
+    };
+    Sig {
+        name: raw.to_owned(),
+        conv: s.conv,
+        ret: s.ret.map_or(Type::Void, ty),
+        params: s
+            .params
+            .iter()
+            .enumerate()
+            .map(|(i, &k)| Param {
+                name: Some(format!("arg{}", i + 1)),
+                ty: ty(k),
+            })
+            .collect(),
+        variadic: s.variadic,
+    }
 }
 
 /// What to call an export nobody declared: no arguments and a pointer-sized

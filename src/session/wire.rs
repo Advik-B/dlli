@@ -22,8 +22,8 @@ pub struct Hello {
     pub script: PathBuf,
     /// Its text, as saved.
     pub chunk: String,
-    /// Exports dlli only guessed the declaration of, so it leaves them
-    /// out: calling one says why.
+    /// Exports dlli only guessed the declaration of (or read from their
+    /// code), so it leaves them out: calling one says why.
     #[serde(default)]
     pub unverified: Vec<String>,
     /// The libraries the script names to `dlli.load_from`, declared in

@@ -165,6 +165,8 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
         match &v.sources {
             Some((_, s)) if !s.settled() => Some(Busy::Wait(if s.pdb_pending() {
                 "reading its PDB"
+            } else if s.code_pending() {
+                "reading its code"
             } else {
                 "indexing Windows metadata"
             })),

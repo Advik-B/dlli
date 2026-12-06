@@ -136,6 +136,7 @@ fn dot(source: Option<Source>, p: &Palette) -> (&'static str, Color32) {
         Some(Source::Pdb) => ("●", p.success),
         Some(Source::Winmd) => ("●", p.info),
         Some(Source::Mangled) => ("●", p.warning),
+        Some(Source::Code) => ("◎", p.warning),
         Some(Source::Guess) => ("○", p.fg_muted),
         None => ("·", p.fg_faint),
     }

@@ -17,7 +17,6 @@ use crate::editor::highlight;
 use crate::panels::shown_name;
 use crate::pe::{Kind, PeDoc};
 use crate::runner;
-use crate::sigs::Source;
 use crate::tui::grid::{CH, CW, Ink, STROKE_HEAVY, STROKE_LIGHT, Term, truncate, width};
 use crate::tui::input::{input, select_all};
 use crate::tui::list::{ListOpts, list};
@@ -251,9 +250,10 @@ pub(super) fn ui(
         &truncate(&name, cols.saturating_sub(24)),
         Ink::new(p.fg).bold(),
     ) + 2.0 * CW;
-    let tone = match t.res.source {
-        Source::Guess => Tone::Muted,
-        _ => Tone::Badge,
+    let tone = if t.res.source.unverified() {
+        Tone::Muted
+    } else {
+        Tone::Badge
     };
     x = badge(&term, &ctx, Pos2::new(x, y), t.res.source.label(), tone) + CW;
     // On the right, links; the chips have what room is left between, the
