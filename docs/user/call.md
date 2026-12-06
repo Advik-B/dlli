@@ -6,8 +6,9 @@ dlli's Exports list to open it on that export. It is laid out like VS Code:
 - **The side bar** lists the exports, with where each one's declaration
   comes from (`pdb`, `winmd`, `mangled` or `guess`). Under them are the
   open export's presets and the file's run history.
-- **The editor tabs** hold the open export, `<file>.h`, `common.h` and
-  `<file>.lua`.
+- **The editor tabs:** Simple Mode calls the open export with arguments
+  you fill in. Declarations is `decls\<file>.h`, Common is
+  `decls\common.h`, and Advanced (Scripting) is `scripts\<file>.lua`.
 - **The panel** underneath has the runs (RESULTS), a script's OUTPUT and
   the editors' PROBLEMS.
 
@@ -21,9 +22,9 @@ dlli's Exports list to open it on that export. It is laid out like VS Code:
 
 ## Calling an export
 
-The export's tab opens on a card with its prototype, where the
-declaration came from, its ordinal, and the first lines of its docs. Its
-arguments are under that, as a tree:
+Simple Mode opens on a card with the export's prototype, where the
+declaration came from, its ordinal, and the first lines of its docs.
+Its arguments are under that, as a tree:
 
 | Key | Does |
 |---|---|

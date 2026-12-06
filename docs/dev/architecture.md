@@ -93,8 +93,9 @@ instead, and the 32-bit build goes the other way to `dlli-x64.exe` or
   viewport), laid out as VS Code's workbench (`window.rs`): a side bar
   listing the exports, the open export's presets and the file's runs
   (`sidebar.rs`; the export rows are made on a thread), editor tabs
-  named for what they hold (the export's form, `<file>.h`, `common.h`
-  and `<file>.lua`; the form opens on a card with the export's
+  named for what they're for (Simple Mode, the export's form;
+  Declarations, `<file>.h`; Common, `common.h`; Advanced (Scripting),
+  `<file>.lua`; the files are in their tooltips; the form opens on a card with the export's
   prototype, coloured and wrapped, and its doc comment, and shows the
   export's last run under its Run button as a notebook cell), the panel under
   them with the runs,

@@ -162,9 +162,8 @@ pub fn show(
             Pos2::new(main_x, work.min.y),
             Vec2::new(work.max.x - main_x, tabs::ROWS * CH),
         );
-        // Named for what they hold, as VS Code's editor tabs are, with a dot
-        // on a file not yet saved: the export, its declarations, common.h
-        // and its script.
+        // Named for what they're for, with a dot on a file not yet saved;
+        // the files they hold are in their tooltips.
         let decls_dir = sigs::decls_dir();
         let dirty = |path: Option<std::path::PathBuf>| {
             path.and_then(|p| v.decl_editors.get(&p))
@@ -172,28 +171,32 @@ pub fn show(
         };
         let dot = |d: bool| if d { " ●" } else { "" };
         let labels = [
-            match &v.target {
-                Some(t) => format!("▷ {}", t.res.sig.name),
-                None => "▷ Call".to_owned(),
-            },
-            match doc {
-                Some(d) => format!("{}.h{}", d.file_name, dot(dirty(sigs::decl_path(d)))),
-                None => "declarations".to_owned(),
-            },
+            "▷ Simple Mode".to_owned(),
             format!(
-                "common.h{}",
+                "Declarations{}",
+                dot(doc.is_some_and(|d| dirty(sigs::decl_path(d))))
+            ),
+            format!(
+                "Common{}",
                 dot(dirty(decls_dir.as_ref().map(|d| d.join("common.h"))))
             ),
-            match doc {
-                Some(d) => format!(
-                    "{}.lua{}",
-                    d.file_name,
-                    dot(v.script.as_ref().is_some_and(|s| s.editor.dirty()))
-                ),
-                None => "script".to_owned(),
-            },
+            format!(
+                "Advanced (Scripting){}",
+                dot(v.script.as_ref().is_some_and(|s| s.editor.dirty()))
+            ),
         ];
         let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+        let file = doc.map(|d| d.file_name.as_str()).unwrap_or("the file");
+        let tips = [
+            match &v.target {
+                Some(t) => format!("Call {} with arguments you fill in", t.res.sig.name),
+                None => "Call an export with arguments you fill in".to_owned(),
+            },
+            format!("decls\\{file}.h: the C declarations of {file}'s exports"),
+            "decls\\common.h: declarations read before every file's own".to_owned(),
+            format!("scripts\\{file}.lua: call {file}'s exports from LuaJIT"),
+        ];
+        let tips: Vec<&str> = tips.iter().map(String::as_str).collect();
         let was = match (v.tab, v.decls_common) {
             (1, false) => 1,
             (1, true) => 2,
@@ -222,7 +225,14 @@ pub fn show(
         }
         // Before the editors see it: TextEdit takes ctrl+w for "delete a word".
         let close_key = ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::W));
-        tabs(ui, tabs_r, Id::unique("call-tabs"), &labels, &mut active);
+        tabs(
+            ui,
+            tabs_r,
+            Id::unique("call-tabs"),
+            &labels,
+            &tips,
+            &mut active,
+        );
         if active != was {
             v.save_all();
             v.tab = [0, 1, 1, 2][active];

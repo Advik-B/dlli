@@ -29,8 +29,16 @@ fn spans(x: f32, labels: &[&str]) -> Vec<(f32, f32)> {
 }
 
 /// Draws the row in the top three rows of `rect`; a click picks a tab.
-/// Returns true when `active` changed.
-pub fn tabs(ui: &mut Ui, rect: Rect, id: Id, labels: &[&str], active: &mut usize) -> bool {
+/// `tips` (empty for none) says more of each, under the pointer. Returns
+/// true when `active` changed.
+pub fn tabs(
+    ui: &mut Ui,
+    rect: Rect,
+    id: Id,
+    labels: &[&str],
+    tips: &[&str],
+    active: &mut usize,
+) -> bool {
     let ctx = ui.ctx().clone();
     let p = pal(&ctx);
     let term = Term::new(ui.painter_at(rect));
@@ -43,6 +51,9 @@ pub fn tabs(ui: &mut Ui, rect: Rect, id: Id, labels: &[&str], active: &mut usize
     for (k, (x0, x1)) in spans(rect.min.x, labels).into_iter().enumerate() {
         let tab = Rect::from_min_max(Pos2::new(x0, rect.min.y), Pos2::new(x1, base));
         let resp = ui.interact(tab, id.with(k), Sense::click());
+        if let Some(t) = tips.get(k).filter(|t| !t.is_empty()) {
+            super::widgets::tooltip(&ctx, &resp, t);
+        }
         if resp.clicked() && *active != k {
             *active = k;
             changed = true;
