@@ -360,22 +360,38 @@ pub fn refresh(
             ..sig
         };
         let now = format!("{};", db.prototype(&sig));
-        if sizes(&db) != before {
+        let changed = now != proto || source != was;
+        if changed && sizes(&db) != before {
             continue;
         }
-        // Headers written before dlli had the docs: a doc comment ends
-        // just above a line that has one.
-        let documented = k > 0 && all[k - 1].trim_end().ends_with("*/");
-        let docs = if source == Source::Winmd && !documented {
+        // Headers written before dlli had the docs.
+        let docs = if source == Source::Winmd && !doc_above(&all, k) {
             docs_for(&sig)
         } else {
             String::new()
         };
-        if now != proto || source != was || !docs.is_empty() {
+        if changed || !docs.is_empty() {
             out.push((k, docs + &marked(&now, source)));
         }
     }
     Some(out)
+}
+
+/// Whether a doc comment (`/** ... */`) ends just above line `k`. Another
+/// comment there, such as a group's heading, doesn't count.
+fn doc_above(lines: &[&str], k: usize) -> bool {
+    if k == 0 || !lines[k - 1].trim_end().ends_with("*/") {
+        return false;
+    }
+    // Up to where that comment opens.
+    lines[..k]
+        .iter()
+        .rev()
+        .find_map(|l| {
+            let at = l.find("/*")?;
+            Some(l[at..].starts_with("/**") && !l[at..].starts_with("/**/"))
+        })
+        .unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -475,6 +491,37 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+        // A header written before the docs gets them all from refresh,
+        // the first line under a group's heading too.
+        if crate::sigs::apidocs::version().is_some() {
+            let mut bare: Vec<&str> = Vec::new();
+            let mut in_doc = false;
+            for l in text.lines() {
+                if l == "/**" {
+                    in_doc = true;
+                    // And the blank line dlli puts before it.
+                    if bare.last() == Some(&"") {
+                        bare.pop();
+                    }
+                } else if in_doc {
+                    in_doc = l != " */";
+                } else {
+                    bare.push(l);
+                }
+            }
+            let bare = bare.join("\n") + "\n";
+            assert!(!bare.contains("@see https://"));
+            let changes = refresh(&bare, &doc, &sources, &Progress::default()).unwrap();
+            let mut lines: Vec<String> = bare.lines().map(str::to_owned).collect();
+            for (k, l) in changes {
+                lines[k] = l;
+            }
+            let mut again = (*sources.common).clone();
+            cparse::parse(&mut again, &(lines.join("\n") + "\n"), Mode::C).unwrap();
+            let docs = |db: &TypeDb| db.docs.keys().filter(|n| db.funcs.contains_key(*n)).count();
+            assert_eq!(docs(&again), docs(&db));
+            assert!(again.docs.contains_key("ActivateActCtx"));
+        }
         // LuaJIT takes what scripts are given: one definition per tag.
         let lua = crate::session::new_lua().unwrap();
         let cdef = crate::ctype::cdef::cdef(&db);
@@ -486,6 +533,25 @@ mod tests {
             let _ = std::fs::write(&at, &cdef);
             panic!("LuaJIT won't take it ({}): {e}", at.display());
         }
+    }
+
+    #[test]
+    fn only_doc_comments_count_as_docs() {
+        let lines = [
+            "/* From Windows metadata */",
+            "BOOL A(void);",
+            "/**",
+            " * Does B.",
+            " */",
+            "BOOL B(void);",
+            "/** Does C. */",
+            "BOOL C(void);",
+            "/* not a doc */",
+            "BOOL D(void);",
+        ];
+        let above: Vec<bool> = [1, 5, 7, 9].iter().map(|&k| doc_above(&lines, k)).collect();
+        assert_eq!(above, [false, true, true, false]);
+        assert!(!doc_above(&lines, 0));
     }
 
     #[test]
