@@ -103,9 +103,10 @@ instead, and the 32-bit build goes the other way to `dlli-x64.exe` or
   key hints with the status on their right. The side bar's width and the panel's height are kept in
   `dlli.toml` (`[call_layout]`). It drives `runner` and
   `session`, and keeps presets and history in `calls\<file>.toml`
-  (`store.rs`). Over each prototype in a `.h` tab is a lens:
-  `▷ Call` to open it in the Form, its runs, and `+ doc` to start a doc
-  comment (`call/lens.rs`, which finds the prototypes on a thread).
+  (`store.rs`). By each prototype in a `.h` tab is a `▷` in
+  the gutter, shown on the cursor's line and the pointer's, that opens
+  it in Simple Mode. Its right-click menu adds "Add doc comment"
+  (`call/glyphs.rs`, which finds the prototypes on a thread).
 - **`editor/` and `lsp/`: the editor.** The editor is dlli's own text
   widget on ropey 2, not egui's TextEdit. Its language services are
   emmylua_ls for Lua, run through `dlli --lua-ls`, and an in-house service
@@ -114,8 +115,9 @@ instead, and the 32-bit build goes the other way to `dlli-x64.exe` or
   the editor lays out only the lines on screen (`editor/layout.rs`), and a
   big file is highlighted and parsed for the C service on threads. Until
   new colours come, the old ones are shifted over each edit
-  (`layout::shift`). The owner can set code lenses (`Lens`): rows of
-  links above a line, which the layout counts as rows of their own.
+  (`layout::shift`). The owner can set glyphs (`Glyph`): a `▷` in a
+  column of the gutter by a line, whose acts the right-click menu on that
+  line offers too. They take no rows, so nothing moves when they come.
 - **`panels/`: one view of the `PeDoc` each.** The views are overview,
   headers, sections, imports, exports, resources and so on. `preview/`
   draws dialog wireframes, menus and string tables. `dlgrender.rs` makes

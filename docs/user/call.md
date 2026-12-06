@@ -61,10 +61,12 @@ and the block's length and check. While the block is as dlli wrote it,
 dlli writes it again whenever its sources change. Edit the block, or
 delete it, and dlli leaves it alone.
 
-Above each prototype is a row of links: `▷ Call` opens the export,
-`N runs` shows its history, and `+ doc` starts a doc comment. When the
-DLL has exports the header doesn't declare, `+ Add N undeclared` at the
-top declares them at the end.
+A `▷` shows in the gutter by the prototype on the cursor's line and the
+one under the pointer. Click it, or press F5 on the line, to open the
+export in Simple Mode. Its tooltip counts the export's runs. Right-click
+a prototype for the same, and for "Add doc comment" when it has no doc
+comment yet. When the DLL has exports the header doesn't declare,
+`+ Add N undeclared` at the top declares them at the end.
 
 Hover a name to see its declaration and docs. The card stays while the
 pointer is on the name or the card, and you can select and copy its text.

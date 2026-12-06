@@ -1,8 +1,10 @@
-//! Code lenses over the prototypes in `decls/<file>.h`: `▷ Call` opens the
-//! export in the Form, `N runs` its history there, and `+ doc` starts a
-//! doc comment when there's none. Finding the prototypes reads the whole
-//! file, so it's done on a thread, again whenever the text has changed
-//! since; the lenses from before stay up meanwhile.
+//! The gutter's `▷` by each prototype in `decls/<file>.h` that declares an
+//! export: a click (or F5 on its line) opens the export in Simple Mode,
+//! and its tooltip counts the runs. The right-click menu on the line has
+//! that too, and "Add doc comment" when there's no doc comment. Finding
+//! the prototypes reads the whole file, so it's done on a thread, again
+//! whenever the text has changed since; the glyphs from before stay up
+//! meanwhile.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -10,7 +12,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use crate::ctype::{Sig, Type};
-use crate::editor::view::{Editor, Lens};
+use crate::editor::view::{Editor, Glyph};
 use crate::pe::PeDoc;
 use crate::pe::model::Export;
 use crate::sigs::generate::declared_as;
@@ -21,14 +23,14 @@ pub struct Found {
     /// Its first line.
     pub line: usize,
     pub name: String,
-    /// A comment is right above it.
+    /// A doc comment (`/** */` or `///`) is right above it.
     pub doc: bool,
 }
 
-/// What clicking a lens item does.
+/// What a glyph's items do.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Act {
-    /// Open export `i` in the Form.
+    /// Open export `i` in Simple Mode.
     Call(usize),
     /// Start a doc comment above the prototype on this line.
     Doc(usize),
@@ -41,22 +43,22 @@ type Names = Arc<HashMap<String, usize>>;
 type Answer = Receiver<(Names, Vec<Found>)>;
 
 #[derive(Default)]
-pub struct Lenses {
+pub struct Glyphs {
     /// The file and text version `found` is for.
     at: Option<(PathBuf, u64)>,
     found: Arc<Vec<Found>>,
     /// Finding them in this file at this version.
     job: Option<(PathBuf, u64, Answer)>,
     names: Option<(PathBuf, Names)>,
-    /// What the lenses were last made from: the file, its version, and the
+    /// What the glyphs were last made from: the file, its version, and the
     /// runs (history is capped, so its length alone can stay the same).
     built: Option<(PathBuf, u64, Vec<String>)>,
-    /// The acts behind each lens's items, by line.
+    /// The acts behind each glyph's items, by line.
     acts: HashMap<usize, Vec<Act>>,
 }
 
-impl Lenses {
-    /// Brings `ed`'s lenses up to date with its text, a frame or so behind.
+impl Glyphs {
+    /// Brings `ed`'s glyphs up to date with its text, a frame or so behind.
     /// `runs`: the run history's export keys. True while a thread is at it.
     pub fn update(&mut self, ed: &mut Editor, doc: &PeDoc, runs: &[&str]) -> bool {
         let path = ed.path().to_owned();
@@ -88,7 +90,7 @@ impl Lenses {
             let exports = names.is_none().then(|| doc.exports.clone());
             let (tx, rx) = mpsc::channel();
             let spawned = std::thread::Builder::new()
-                .name("dlli-lenses".into())
+                .name("dlli-glyphs".into())
                 .spawn(move || {
                     let names =
                         names.unwrap_or_else(|| Arc::new(by_name(&exports.unwrap_or_default())));
@@ -116,38 +118,35 @@ impl Lenses {
                 *counts.entry(k).or_default() += 1;
             }
             self.acts.clear();
-            let mut lenses = Vec::new();
+            let mut glyphs = Vec::new();
             for f in self.found.iter() {
                 let Some(&i) = names.get(&f.name) else {
                     continue;
                 };
-                let mut items = vec!["▷ Call".to_owned()];
+                let runs = match counts.get(key(&doc.exports[i]).as_str()) {
+                    Some(1) => " · 1 run".to_owned(),
+                    Some(n) => format!(" · {n} runs"),
+                    None => String::new(),
+                };
+                let mut items = vec![format!("Call {}", f.name)];
                 let mut acts = vec![Act::Call(i)];
-                let key = key(&doc.exports[i]);
-                match counts.get(key.as_str()) {
-                    Some(1) => items.push("1 run".into()),
-                    Some(n) => items.push(format!("{n} runs")),
-                    None => {}
-                }
-                if items.len() > 1 {
-                    acts.push(Act::Call(i));
-                }
                 if !f.doc {
-                    items.push("+ doc".into());
+                    items.push("Add doc comment".into());
                     acts.push(Act::Doc(f.line));
                 }
                 self.acts.insert(f.line, acts);
-                lenses.push(Lens {
+                glyphs.push(Glyph {
                     line: f.line,
+                    tip: format!("Call {} in Simple Mode (F5){runs}", f.name),
                     items,
                 });
             }
-            ed.set_lenses(lenses);
+            ed.set_glyphs(glyphs);
         }
         self.job.is_some()
     }
 
-    /// What item `k` of the lens on `line` does.
+    /// What item `k` of the glyph on `line` does.
     pub fn act(&self, line: usize, k: usize) -> Option<Act> {
         self.acts.get(&line)?.get(k).copied()
     }
@@ -200,24 +199,30 @@ pub fn prototypes(text: &str) -> Vec<Found> {
     let mut depth = 0usize;
     // The last line with code on it left a statement open.
     let mut open = false;
-    // The last line that wasn't blank ended a comment.
-    let mut after_comment = false;
+    // The line before ended a doc comment.
+    let mut after_doc = false;
     for (l, raw) in text.lines().enumerate() {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
+            // A doc comment is right above what it's for.
+            after_doc &= in_comment;
             continue;
         }
         if !in_comment && trimmed.starts_with('#') {
             open = trimmed.ends_with('\\');
-            after_comment = false;
+            after_doc = false;
             continue;
         }
         let was_in_comment = in_comment;
         let code = strip_comments(raw, &mut in_comment);
         let code = code.trim();
         if code.is_empty() {
-            after_comment =
-                was_in_comment || trimmed.starts_with("/*") || trimmed.starts_with("//");
+            // A comment's first line says what it is: a heading such as
+            // `/* From Windows metadata */` isn't a doc.
+            if !was_in_comment {
+                after_doc = (trimmed.starts_with("/**") && !trimmed.starts_with("/**/"))
+                    || trimmed.starts_with("///");
+            }
             continue;
         }
         let starts = depth == 0 && !open;
@@ -228,7 +233,7 @@ pub fn prototypes(text: &str) -> Vec<Found> {
             out.push(Found {
                 line: l,
                 name: name.to_owned(),
-                doc: after_comment,
+                doc: after_doc,
             });
         }
         for c in code.chars() {
@@ -239,7 +244,7 @@ pub fn prototypes(text: &str) -> Vec<Found> {
             }
         }
         open = !code.ends_with([';', '{', '}']);
-        after_comment = false;
+        after_doc = false;
     }
     out
 }
@@ -310,10 +315,23 @@ int Two(int a,
         int b);
 /* a
    long one */
-
-void Bare(void);
+void Plain(void);
 // int NotThis(void);
 void *Alloc(size_t n);
+
+/* From Windows metadata */
+/**
+ * Sleeps.
+
+ */
+void Sleep(DWORD ms);
+/// Beeps.
+BOOL Beep(DWORD f, DWORD d);
+/** Apart. */
+
+int Apart(void);
+/* Guessed: nothing says what these take. Check them */
+int First(void);
 ";
         let found = prototypes(text);
         let got: Vec<(usize, &str, bool)> = found
@@ -325,8 +343,12 @@ void *Alloc(size_t n);
             [
                 (2, "CloseHandle", true),
                 (8, "Two", false),
-                (13, "Bare", true),
-                (15, "Alloc", true),
+                (12, "Plain", false),
+                (14, "Alloc", false),
+                (21, "Sleep", true),
+                (23, "Beep", true),
+                (26, "Apart", false),
+                (28, "First", false),
             ]
         );
     }

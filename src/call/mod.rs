@@ -27,7 +27,7 @@ use crate::tui::widgets::Level;
 pub mod args;
 mod decls;
 mod form;
-mod lens;
+mod glyphs;
 mod panel;
 mod prefill;
 pub(crate) mod runs;
@@ -101,8 +101,8 @@ pub struct CallView {
     job: Option<prefill::Job>,
     /// The declarations being read on another thread, for this generation.
     loading: Option<(u64, std::sync::mpsc::Receiver<Sources>)>,
-    /// Code lenses over the prototypes in the Declarations tab.
-    lenses: lens::Lenses,
+    /// The gutter's `▷` by the prototypes in the Declarations tab.
+    glyphs: glyphs::Glyphs,
     /// The side bar's state.
     side: sidebar::Sidebar,
     /// The bottom panel's state.

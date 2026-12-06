@@ -158,16 +158,19 @@ pub struct EditorOut {
     pub saved: bool,
     /// Go to definition landed in another file.
     pub open: Option<Target>,
-    /// A code lens was clicked: (its line, which of its items).
-    pub lens: Option<(usize, usize)>,
+    /// A glyph's act was picked: (its line, which of its items).
+    pub glyph: Option<(usize, usize)>,
 }
 
-/// A code lens: a dim row of clickable items above a line, as VS Code
-/// draws them. The owner sets them (`Editor::set_lenses`) and hears of
-/// clicks in `EditorOut::lens`.
+/// A `▷` in the gutter by a line, as VS Code's run buttons are: it shows
+/// on the cursor's line and the one under the pointer, says `tip` under
+/// the pointer, and a click on it picks the first of `items`. The
+/// right-click menu on its line has them all. The owner sets them
+/// (`Editor::set_glyphs`) and hears of picks in `EditorOut::glyph`.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Lens {
+pub struct Glyph {
     pub line: usize,
+    pub tip: String,
     pub items: Vec<String>,
 }
 
@@ -182,6 +185,8 @@ enum MenuAct {
     Outdent,
     Definition,
     Find,
+    /// Item `.1` of the glyph on line `.0`.
+    Glyph(usize, usize),
 }
 
 /// What the keys pressed this frame ask for.
@@ -263,9 +268,13 @@ pub struct Editor {
     spans_text: Arc<str>,
     /// The widest line, in cells, at a version.
     widest: (u64, usize),
-    /// By line, one per line at most; and their lines, for the layout.
-    lenses: Vec<Lens>,
-    lens_lines: Arc<Vec<usize>>,
+    /// By line, one per line at most.
+    glyphs: Vec<Glyph>,
+    /// The gutter has a column for them (kept while they're worked out,
+    /// so the text doesn't move when they come).
+    glyph_column: bool,
+    /// One of their items the right-click menu picked.
+    glyph_picked: Option<(usize, usize)>,
     /// When the text last changed without the service hearing of it.
     unsent: Option<f64>,
     popup: Option<Popup>,
@@ -288,9 +297,6 @@ pub struct Editor {
     jump: Option<Range<usize>>,
     /// The jump leaves the keys where they are (Find shows a match as it's typed).
     jump_quiet: bool,
-    /// The last jump, and when: lenses that come in just after it move the
-    /// text under it, so it's brought into view again.
-    jumped: Option<(Range<usize>, Instant)>,
     /// An edit made here moved the cursor: keep it in view, scrolling no more
     /// than that takes.
     follow: Option<usize>,
@@ -370,8 +376,9 @@ impl Editor {
             spans: (0, Spans::default()),
             hl: None,
             spans_text: Arc::from(""),
-            lenses: Vec::new(),
-            lens_lines: Arc::default(),
+            glyphs: Vec::new(),
+            glyph_column: false,
+            glyph_picked: None,
             widest: (0, 0),
             unsent: None,
             popup: None,
@@ -384,7 +391,6 @@ impl Editor {
             mark: None,
             jump: None,
             jump_quiet: false,
-            jumped: None,
             queued: None,
             menu_open: false,
             follow: None,
@@ -529,25 +535,25 @@ impl Editor {
         self.version
     }
 
-    /// The code lenses to show, replacing any before. Lines past the end
-    /// are dropped, and only the first lens on a line is kept.
-    pub fn set_lenses(&mut self, mut lenses: Vec<Lens>) {
+    /// The glyphs to show, replacing any before. Lines past the end are
+    /// dropped, and only the first glyph on a line is kept.
+    pub fn set_glyphs(&mut self, mut glyphs: Vec<Glyph>) {
         let count = self.lines().count();
-        lenses.retain(|l| l.line < count && !l.items.is_empty());
-        lenses.sort_by_key(|l| l.line);
-        lenses.dedup_by_key(|l| l.line);
-        if lenses != self.lenses {
-            self.lens_lines = Arc::new(lenses.iter().map(|l| l.line).collect());
-            self.lenses = lenses;
-            // While the cursor is still where a jump just left it.
-            if let Some((r, at)) = &self.jumped
-                && at.elapsed() < Duration::from_secs(3)
-                && self.buf.primary().head == r.end
-            {
-                self.jump = Some(r.clone());
-                self.jump_quiet = true;
-            }
-        }
+        glyphs.retain(|g| g.line < count && !g.items.is_empty());
+        glyphs.sort_by_key(|g| g.line);
+        glyphs.dedup_by_key(|g| g.line);
+        self.glyphs = glyphs;
+    }
+
+    /// Keeps a column of the gutter for glyphs, whether there are any yet
+    /// or not.
+    pub fn set_glyph_column(&mut self, on: bool) {
+        self.glyph_column = on;
+    }
+
+    fn glyph_at(&self, line: usize) -> Option<&Glyph> {
+        let i = self.glyphs.binary_search_by_key(&line, |g| g.line).ok()?;
+        Some(&self.glyphs[i])
     }
 
     /// Puts `s` (whole lines) above line `line`, which can be undone, with
@@ -703,6 +709,11 @@ impl Editor {
 
     pub fn focus(&self, ctx: &Context) {
         ctx.memory_mut(|m| m.request_focus(self.id));
+    }
+
+    /// The keys come here.
+    pub fn has_focus(&self, ctx: &Context) -> bool {
+        ctx.memory(|m| m.has_focus(self.id))
     }
 
     fn changed(&mut self) {
@@ -1339,7 +1350,7 @@ impl Editor {
         let mut out = EditorOut {
             open: self.open_target.take(),
             saved,
-            lens: None,
+            glyph: None,
         };
         if self.save_pending() {
             ctx.request_repaint_after(AUTOSAVE);
@@ -1797,7 +1808,9 @@ impl Editor {
         }
         let lines = self.lines().clone();
         let digits = lines.count().to_string().len().max(3);
-        let gutter_cols = digits + 3;
+        // Glyphs go in a column of their own, left of the numbers.
+        let lead = if self.glyph_column { 2 } else { 0 };
+        let gutter_cols = lead + digits + 3;
         let gutter = Rect::from_min_max(
             area.min,
             Pos2::new(area.min.x + gutter_cols as f32 * CW, area.max.y),
@@ -1805,21 +1818,13 @@ impl Editor {
         let body = Rect::from_min_max(Pos2::new(gutter.max.x, area.min.y), area.max);
         ui.painter().rect_filled(area, 0.0, p.bg);
         // Laid out a line at a time, as the lines are wanted.
-        let laid = Laid::new(
-            &ctx,
-            &lines,
-            self.spans.1.clone(),
-            self.lens_lines.clone(),
-            &p,
-            self.widest.1,
-        );
+        let laid = Laid::new(&ctx, &lines, self.spans.1.clone(), &p, self.widest.1);
 
         let jump = self.jump.take();
         let quiet = std::mem::take(&mut self.jump_quiet);
         let follow = self.follow.take();
         if let Some(j) = &jump {
             self.set_cursor(j.clone());
-            self.jumped = Some((j.clone(), Instant::now()));
             self.moved_at = now;
             if !quiet {
                 self.focus(&ctx);
@@ -1845,7 +1850,6 @@ impl Editor {
                 let resp = ui.interact(rect, self.id, Sense::click_and_drag());
                 let origin = rect.min + Vec2::new(PAD, 0.0);
                 self.pointer(ui, &resp, &laid, origin);
-                out.lens = self.lens_rows(ui, &laid, &lines, origin, &p);
                 let at = |i: usize| laid.pos(i).translate(origin.to_vec2());
                 if let Some(j) = &jump {
                     ui.scroll_to_rect(
@@ -2014,15 +2018,44 @@ impl Editor {
             );
         }
 
-        // The gutter: numbers, and a mark on lines with something to say.
+        // The gutter: glyphs, numbers, and a mark on lines with something
+        // to say.
         let gp = ui.painter_at(gutter);
         let term = Term::new(gp.clone());
         term.fill(gutter, p.bg);
+        let pointed = ui
+            .input(|i| i.pointer.hover_pos())
+            .filter(|at| area.contains(*at))
+            .map(|at| laid.line_at(at.y - origin.y));
+        let from = self.glyphs.partition_point(|g| g.line < first);
+        for g in self.glyphs[from..].iter().take_while(|g| g.line < last) {
+            let r = Rect::from_min_size(
+                Pos2::new(gutter.min.x, line_y(g.line)),
+                Vec2::new(3.0 * CW, laid.row_h),
+            );
+            let resp = ui.interact(r, self.id.with(("glyph", g.line)), Sense::click());
+            if !(resp.hovered() || pointed == Some(g.line) || cursor_line == g.line) {
+                continue;
+            }
+            let c = if resp.hovered() { p.accent } else { p.fg_faint };
+            term.text(Pos2::new(r.min.x + CW, r.min.y), "▷", Ink::new(c));
+            if resp.hovered() {
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                crate::tui::widgets::tooltip(&ctx, &resp, &g.tip);
+            }
+            if resp.clicked() {
+                out.glyph = Some((g.line, 0));
+            }
+        }
         for l in first..last {
             let y = line_y(l);
             let num = format!("{:>digits$}", l + 1);
             let ink = Ink::new(if l == cursor_line { p.fg } else { p.fg_faint });
-            term.text(Pos2::new(gutter.min.x + CW, y), &num, ink);
+            term.text(
+                Pos2::new(gutter.min.x + (lead + 1) as f32 * CW, y),
+                &num,
+                ink,
+            );
             let worst = self
                 .diags
                 .iter()
@@ -2037,7 +2070,7 @@ impl Editor {
             };
             if let Some((s, c)) = sign {
                 term.text(
-                    Pos2::new(gutter.min.x + (digits + 1) as f32 * CW, y),
+                    Pos2::new(gutter.min.x + (lead + digits + 1) as f32 * CW, y),
                     s,
                     Ink::new(c),
                 );
@@ -2117,62 +2150,15 @@ impl Editor {
         self.hover_card(&ctx, &p, &resp, &laid, origin, &lines, screen);
         self.context_menu(&ctx, &resp, &laid, origin);
         self.rename_box(&ctx, &p, &laid, origin);
+        if let Some(g) = self.glyph_picked.take() {
+            out.glyph = Some(g);
+        }
         out
     }
 
     /// The mouse on the text: a press places the caret (alt adds one,
     /// shift extends the selection), double and triple clicks take a word
     /// and a line, and a drag selects (with alt+shift, a column).
-    /// The code lenses on screen, each on the row above its line, at the
-    /// line's indent: dim, separated by `|`, underlined in the accent
-    /// colour under the pointer. Returns the one clicked.
-    fn lens_rows(
-        &self,
-        ui: &Ui,
-        laid: &Laid,
-        lines: &Lines,
-        origin: Pos2,
-        p: &Palette,
-    ) -> Option<(usize, usize)> {
-        let clip = ui.clip_rect();
-        let (top, bottom) = (clip.min.y - origin.y, clip.max.y - origin.y);
-        let from = self.lenses.partition_point(|l| laid.y(l.line) < top);
-        let term = Term::new(ui.painter().clone());
-        let mut clicked = None;
-        for lens in &self.lenses[from..] {
-            let y = laid.y(lens.line) - laid.row_h;
-            if y > bottom {
-                break;
-            }
-            let indent = width(&lines.indent(lens.line));
-            let mut x = origin.x + indent as f32 * CW;
-            for (k, item) in lens.items.iter().enumerate() {
-                if k > 0 {
-                    term.text(Pos2::new(x, origin.y + y), " | ", Ink::new(p.fg_faint));
-                    x += 3.0 * CW;
-                }
-                let r = Rect::from_min_size(
-                    Pos2::new(x, origin.y + y),
-                    Vec2::new(width(item) as f32 * CW, laid.row_h),
-                );
-                let id = self.id.with(("lens", lens.line, k));
-                let resp = ui.interact(r, id, Sense::click());
-                let c = if resp.hovered() { p.accent } else { p.fg_faint };
-                term.text(r.min, item, Ink::new(c));
-                if resp.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    ui.painter()
-                        .hline(r.x_range(), r.max.y - 2.0, egui::Stroke::new(1.0, c));
-                }
-                if resp.clicked() {
-                    clicked = Some((lens.line, k));
-                }
-                x = r.max.x;
-            }
-        }
-        clicked
-    }
-
     fn pointer(&mut self, ui: &Ui, resp: &egui::Response, laid: &Laid, origin: Pos2) {
         if resp.hovered() || self.drag.is_some() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
@@ -2554,7 +2540,7 @@ impl Editor {
             ctx.memory_mut(|m| m.surrender_focus(self.id));
             self.menu_open = true;
             self.hover = None;
-            let items = vec![
+            let mut items = vec![
                 MItem::new("Cut", MenuAct::Cut)
                     .key("ctrl+x")
                     .enabled(inside),
@@ -2570,6 +2556,15 @@ impl Editor {
                 MItem::new("Go to definition", MenuAct::Definition).key("F12"),
                 MItem::new("Find", MenuAct::Find).key("ctrl+f"),
             ];
+            // What the owner offers on this line goes first.
+            let line = self.lines().line_of(idx);
+            if let Some(g) = self.glyph_at(line) {
+                let mut own: Vec<_> = (g.items.iter().enumerate())
+                    .map(|(k, t)| MItem::new(t, MenuAct::Glyph(line, k)))
+                    .collect();
+                own.push(MItem::Separator);
+                items.splice(0..0, own);
+            }
             open = Some((ptr, items));
         }
         let chosen = context_menu(ctx, self.id.with("menu"), open);
@@ -2580,16 +2575,20 @@ impl Editor {
             self.focus(ctx);
         }
         if let Some(m) = chosen {
-            self.queued = Some(match m {
-                MenuAct::Cut => Act::Cut,
-                MenuAct::Copy => Act::Copy,
-                MenuAct::Paste => Act::Paste,
-                MenuAct::Comment => Act::Comment,
-                MenuAct::Indent => Act::Shift(false),
-                MenuAct::Outdent => Act::Shift(true),
-                MenuAct::Definition => Act::Definition,
-                MenuAct::Find => Act::Bar(BarMode::Find),
-            });
+            self.queued = match m {
+                MenuAct::Cut => Some(Act::Cut),
+                MenuAct::Copy => Some(Act::Copy),
+                MenuAct::Paste => Some(Act::Paste),
+                MenuAct::Comment => Some(Act::Comment),
+                MenuAct::Indent => Some(Act::Shift(false)),
+                MenuAct::Outdent => Some(Act::Shift(true)),
+                MenuAct::Definition => Some(Act::Definition),
+                MenuAct::Find => Some(Act::Bar(BarMode::Find)),
+                MenuAct::Glyph(line, k) => {
+                    self.glyph_picked = Some((line, k));
+                    None
+                }
+            };
             ctx.request_repaint();
         }
     }
@@ -2613,8 +2612,8 @@ impl Editor {
         lines: &Lines,
         screen: Rect,
     ) {
-        // Not over the rename field.
-        if self.rename.is_some() {
+        // Not over the rename field, nor over the right-click menu.
+        if self.rename.is_some() || self.menu_open {
             self.hover = None;
             return;
         }

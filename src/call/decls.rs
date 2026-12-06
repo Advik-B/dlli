@@ -4,9 +4,9 @@
 
 use std::path::{Path, PathBuf};
 
-use egui::{Pos2, Rect, Ui, Vec2};
+use egui::{Key, Modifiers, Pos2, Rect, Ui, Vec2};
 
-use super::{CallView, Hints, lens};
+use super::{CallView, Hints, glyphs};
 use crate::editor::c::CService;
 use crate::editor::view::Editor;
 use crate::panels::thousands;
@@ -110,15 +110,22 @@ pub(super) fn editor<'a>(v: &'a mut CallView, doc: &PeDoc) -> Option<&'a mut Edi
     v.decl_editors.get_mut(&path)
 }
 
-/// The lenses for the file shown: none over common.h. True while they're
+/// The glyphs for the file shown: none in common.h. True while they're
 /// being worked out.
-fn update_lenses(ed: &mut Editor, lenses: &mut lens::Lenses, doc: &PeDoc, runs: &[String]) -> bool {
-    if sigs::decls_dir().is_some_and(|d| ed.path() == d.join("common.h")) {
-        ed.set_lenses(Vec::new());
+fn update_glyphs(
+    ed: &mut Editor,
+    glyphs: &mut glyphs::Glyphs,
+    doc: &PeDoc,
+    runs: &[String],
+) -> bool {
+    let common = sigs::decls_dir().is_some_and(|d| ed.path() == d.join("common.h"));
+    ed.set_glyph_column(!common);
+    if common {
+        ed.set_glyphs(Vec::new());
         return false;
     }
     let runs: Vec<&str> = runs.iter().map(String::as_str).collect();
-    lenses.update(ed, doc, &runs)
+    glyphs.update(ed, doc, &runs)
 }
 
 pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>) -> Hints {
@@ -167,9 +174,9 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
         .get(&doc.path)
         .map(|h| h.iter().map(|r| r.export.clone()).collect())
         .unwrap_or_default();
-    let mut lenses = std::mem::take(&mut v.lenses);
+    let mut glyphs = std::mem::take(&mut v.glyphs);
     let Some(ed) = editor(v, doc) else {
-        v.lenses = lenses;
+        v.glyphs = glyphs;
         term.text(
             Pos2::new(x, y),
             "can't find dlli.exe's folder",
@@ -177,7 +184,7 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
         );
         return Vec::new();
     };
-    if update_lenses(ed, &mut lenses, doc, &runs) {
+    if update_glyphs(ed, &mut glyphs, doc, &runs) {
         ctx.request_repaint_after(std::time::Duration::from_millis(50));
     }
     let mut reload = false;
@@ -289,7 +296,17 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
         Pos2::new(rect.min.x, y + 2.0 * CH),
         Pos2::new(rect.max.x, rect.max.y - CH),
     );
-    let out = ed.show(ui, body);
+    let mut out = ed.show(ui, body);
+    // F5 on a prototype's line calls it, as in Simple Mode.
+    let line = ed.cursor_line_col().0 as usize - 1;
+    let callable = glyphs.act(line, 0).is_some();
+    if out.glyph.is_none()
+        && callable
+        && ed.has_focus(&ctx)
+        && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F5))
+    {
+        out.glyph = Some((line, 0));
+    }
     if let Some(t) = out.open {
         // Into the prelude or common.h: show that file.
         if sigs::decls_dir().is_some_and(|d| t.path == d.join("common.h")) {
@@ -315,15 +332,15 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
     if add {
         v.add_undeclared(doc);
     }
-    if let Some((line, k)) = out.lens {
-        match lenses.act(line, k) {
-            Some(lens::Act::Call(i)) => {
+    if let Some((line, k)) = out.glyph {
+        match glyphs.act(line, k) {
+            Some(glyphs::Act::Call(i)) => {
                 v.save_all();
                 v.pick_export(i);
                 v.tab = 0;
             }
-            Some(lens::Act::Doc(line)) => {
-                let name = lenses.at_line(line).map(|f| f.name.clone());
+            Some(glyphs::Act::Doc(line)) => {
+                let name = glyphs.at_line(line).map(|f| f.name.clone());
                 let sig = name.and_then(|n| {
                     let (_, s) = v.sources.as_ref()?;
                     s.db.funcs.get(&n).cloned()
@@ -338,7 +355,7 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
                         .take_while(|c| c.is_whitespace())
                         .collect();
                     let (text, at) = match &sig {
-                        Some(s) => lens::skeleton(s, &indent),
+                        Some(s) => glyphs::skeleton(s, &indent),
                         None => (
                             format!("{indent}/**\n{indent} * \n{indent} */\n"),
                             indent.chars().count() + 7,
@@ -351,7 +368,7 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
             None => {}
         }
     }
-    v.lenses = lenses;
+    v.glyphs = glyphs;
     if let Some(e) = problem {
         term.text(
             Pos2::new(x0, rect.max.y - CH),
@@ -362,12 +379,16 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
             Ink::new(p.error),
         );
     }
-    vec![
+    let mut hints = vec![
         ("ctrl+s", "save"),
         ("ctrl+space", "complete"),
         ("F12", "definition"),
         ("F8", "next problem"),
         ("ctrl+f", "find"),
         ("ctrl+/", "comment"),
-    ]
+    ];
+    if callable {
+        hints.insert(0, ("F5", "call"));
+    }
+    hints
 }
