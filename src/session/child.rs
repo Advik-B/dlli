@@ -114,6 +114,11 @@ fn set_up(lua: &Lua, hello: &Hello) -> mlua::Result<()> {
         consts.set(n.as_str(), *v)?;
     }
     g.set("__dlli_consts", consts)?;
+    let unverified = lua.create_table()?;
+    for n in &hello.unverified {
+        unverified.set(n.as_str(), true)?;
+    }
+    g.set("__dlli_unverified", unverified)?;
     g.set(
         "__dlli_print",
         lua.create_function(|_, text: String| {

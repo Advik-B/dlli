@@ -46,7 +46,10 @@ instead, and the 32-bit build goes the other way to `dlli-x64.exe` or
   thread, with a progress bar (`call/prefill.rs`). Each
   line it writes ends in `// dlli:<source> <check>`. While the check
   matches, the line follows its source (and is rewritten when the source
-  changes). Once the line is edited, it is the user's own.
+  changes). Once the line is edited, it is the user's own. Scripts aren't
+  given the functions whose line is still an unedited guess
+  (`Sources::script`): LuaJIT would trust it and call with junk
+  arguments. Calling one says so and names the file to fix.
 - **`ctype/`: C types as plain data.** It holds the parser (`cparse`), MSVC
   layout, and the encoding and decoding of values to and from raw memory. It
   also generates Lua `ffi.cdef` text and type stubs (`cdef`, `luameta`).

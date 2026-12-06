@@ -132,11 +132,7 @@ fn crash_text(
 
 pub fn start(
     helper: &Path,
-    module: &Path,
-    cdef: &str,
-    consts: Vec<(String, i64)>,
-    script: &Path,
-    chunk: &str,
+    script: super::Script<'_>,
     wake: impl Fn() + Send + Sync + 'static,
 ) -> Result<(Inner, Receiver<Event>), String> {
     static N: AtomicU64 = AtomicU64::new(0);
@@ -171,6 +167,7 @@ pub fn start(
     let job = Job::new().ok_or("couldn't create a job")?;
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let module = script.module;
     let folder = module
         .parent()
         .map(Path::to_path_buf)
@@ -205,10 +202,11 @@ pub fn start(
     let hello = Hello {
         module: module.to_path_buf(),
         pipe: name,
-        cdef: cdef.to_owned(),
-        consts,
-        script: script.to_path_buf(),
-        chunk: chunk.to_owned(),
+        cdef: script.cdef.to_owned(),
+        consts: script.consts,
+        script: script.path.to_path_buf(),
+        chunk: script.chunk.to_owned(),
+        unverified: script.unverified,
     };
     if let Some(stdin) = &mut inner.stdin {
         let line = serde_json::to_string(&hello).map_err(|e| e.to_string())? + "\n";

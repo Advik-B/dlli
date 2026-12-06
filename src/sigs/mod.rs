@@ -58,6 +58,12 @@ pub struct Sources {
     pub ptr: u32,
     /// The prelude and your declarations.
     pub db: Arc<TypeDb>,
+    /// What scripts are given: `db` without the functions dlli only
+    /// guessed (lines still marked `// dlli:guess`). LuaJIT would take a
+    /// guess at its word and call with whatever's in the registers.
+    pub script: Arc<TypeDb>,
+    /// The functions left out of `script`, by name.
+    pub unverified: Vec<String>,
     /// The prelude and common.h: what the file's own declarations are read
     /// after.
     pub common: Arc<TypeDb>,
@@ -72,6 +78,25 @@ pub struct Sources {
     pdb_id: Option<crate::pe::PdbId>,
     /// Filled by a background thread once the PDB has been read.
     pdb: PdbSlot,
+}
+
+/// `db` without the functions whose line is a guess dlli wrote and nobody
+/// has changed, and their names.
+fn for_scripts(
+    db: &TypeDb,
+    generated: &std::collections::HashMap<String, Source>,
+) -> (TypeDb, Vec<String>) {
+    let mut out = db.clone();
+    let mut left: Vec<String> = generated
+        .iter()
+        .filter(|(n, s)| **s == Source::Guess && db.funcs.contains_key(*n))
+        .map(|(n, _)| n.clone())
+        .collect();
+    left.sort();
+    for n in &left {
+        out.funcs.remove(n);
+    }
+    (out, left)
 }
 
 /// `decls` beside dlli.exe.
@@ -150,10 +175,13 @@ impl Sources {
                 slot
             }
         };
+        let (script, unverified) = for_scripts(&db, &generated);
         Self {
             ptr,
             common: common.unwrap_or_else(|| Arc::new(db.clone())),
             db: Arc::new(db),
+            script: Arc::new(script),
+            unverified,
             errors,
             generated,
             stamp: stamps(doc),

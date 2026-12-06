@@ -260,7 +260,7 @@ impl CallView {
         }
         if let Some(s) = &mut self.script {
             if let (Some(doc), Some((_, src))) = (doc, &self.sources) {
-                s.follow(doc, &src.db);
+                s.follow(doc, src);
             }
             s.editor.poll();
             if s.editor.save_pending() {

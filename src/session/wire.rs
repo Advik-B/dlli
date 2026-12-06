@@ -22,6 +22,10 @@ pub struct Hello {
     pub script: PathBuf,
     /// Its text, as saved.
     pub chunk: String,
+    /// Exports dlli only guessed the declaration of, so it leaves them
+    /// out: calling one says why.
+    #[serde(default)]
+    pub unverified: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

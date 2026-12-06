@@ -3,6 +3,8 @@
 --   __dlli_module  the module's full path
 --   __dlli_cdef    its declarations, for ffi.cdef
 --   __dlli_consts  every constant by name
+--   __dlli_unverified  exports left out of the cdef, their declaration
+--                  only a guess (name -> true)
 --   __dlli_print   sends a line to dlli
 --   __dlli_pump    runs waiting window messages; errors when stopped
 --   __dlli_sleep   waits, pumping messages; errors when stopped
@@ -17,8 +19,9 @@ local ffi = ffi
 jit.off()
 
 local module, cdef, consts = __dlli_module, __dlli_cdef, __dlli_consts
+local unverified = __dlli_unverified or {}
 local send, pump, sleep = __dlli_print, __dlli_pump, __dlli_sleep
-__dlli_module, __dlli_cdef, __dlli_consts = nil, nil, nil
+__dlli_module, __dlli_cdef, __dlli_consts, __dlli_unverified = nil, nil, nil, nil
 __dlli_print, __dlli_pump, __dlli_sleep = nil, nil, nil
 
 dlli = {
@@ -29,6 +32,11 @@ dlli = {
 }
 
 local lib
+
+-- decls\SDL2.dll.h, for messages.
+local function decls_file()
+    return "decls\\" .. (module:match("[^\\/]+$") or module) .. ".h"
+end
 
 function dlli.load()
     if lib then
@@ -43,7 +51,22 @@ function dlli.load()
             if c ~= nil then
                 return c
             end
-            return clib[k]
+            if unverified[k] then
+                error(string.format(
+                    "%s: dlli only guessed what it takes, so it isn't declared for scripts. "
+                        .. "Write its declaration in %s (or take the // dlli:guess mark off "
+                        .. "its line there if the guess is right)",
+                    k, decls_file()), 2)
+            end
+            local ok, v = pcall(function()
+                return clib[k]
+            end)
+            if not ok then
+                error(string.format("%s isn't declared: add it to %s", tostring(k), decls_file()), 2)
+            end
+            -- Looked up once.
+            rawset(lib, k, v)
+            return v
         end,
         __tostring = function()
             return "dlli.lib: " .. module

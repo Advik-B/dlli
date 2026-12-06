@@ -17,6 +17,7 @@ use crate::editor::view::Editor;
 use crate::pe::PeDoc;
 use crate::runner;
 use crate::session::{Event, Run, Script};
+use crate::sigs::Sources;
 use crate::tui::grid::{CH, CW, Ink, Term, truncate};
 use crate::tui::select::Select;
 use crate::tui::theme::pal;
@@ -67,6 +68,8 @@ pub struct ScriptTab {
     stub_for: Option<(PathBuf, usize)>,
     cdef: String,
     consts: Vec<(String, i64)>,
+    /// Exports left out of `cdef`: their declaration is only a guess.
+    unverified: Vec<String>,
 }
 
 fn starter(doc: &PeDoc) -> String {
@@ -105,6 +108,7 @@ impl ScriptTab {
             confirm: false,
             stub_for: None,
             cdef: String::new(),
+            unverified: Vec::new(),
             consts: Vec::new(),
         })
     }
@@ -119,7 +123,8 @@ impl ScriptTab {
 
     /// Keeps the stub, the cdef and the open file in step with the module
     /// and its declarations.
-    pub(super) fn follow(&mut self, doc: &PeDoc, db: &Arc<TypeDb>) {
+    pub(super) fn follow(&mut self, doc: &PeDoc, src: &Sources) {
+        let db = &src.script;
         let key = (doc.path.clone(), Arc::as_ptr(db) as usize);
         if self.stub_for.as_ref() == Some(&key) {
             return;
@@ -130,6 +135,7 @@ impl ScriptTab {
             self.editor.service().files_changed(&changed);
         }
         self.cdef = cdef::cdef(db);
+        self.unverified.clone_from(&src.unverified);
         self.consts = cdef::consts(db).into_iter().collect();
         self.consts.sort();
         if module_changed {
@@ -307,6 +313,7 @@ impl ScriptTab {
                 consts: self.consts.clone(),
                 path: self.editor.path(),
                 chunk: self.editor.text(),
+                unverified: self.unverified.clone(),
             },
             move || c.request_repaint(),
         );
@@ -375,12 +382,12 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
         term.text_center(rect, &msg, Ink::new(p.fg_muted));
         return Vec::new();
     }
-    let Some(db) = v.sources.as_ref().map(|(_, s)| s.db.clone()) else {
+    let Some(src) = v.sources.as_ref().map(|(_, s)| s.clone()) else {
         term.text_center(rect, "Reading the declarations…", Ink::new(p.fg_muted));
         return Vec::new();
     };
     if v.script.is_none() {
-        match ScriptTab::new(&ctx, doc, &db) {
+        match ScriptTab::new(&ctx, doc, &src.script) {
             Ok(s) => v.script = Some(s),
             Err(e) => {
                 term.text_center(rect, &e, Ink::new(p.error));
@@ -394,7 +401,7 @@ pub(super) fn ui(ui: &mut Ui, rect: Rect, v: &mut CallView, doc: Option<&PeDoc>)
     let Some(s) = &mut v.script else {
         return Vec::new();
     };
-    s.follow(doc, &db);
+    s.follow(doc, &src);
     if let Some(line) = add {
         s.editor.append(&line);
     }

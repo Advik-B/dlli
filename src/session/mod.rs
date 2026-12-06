@@ -68,6 +68,8 @@ pub struct Script<'a> {
     /// The script's file and its text.
     pub path: &'a Path,
     pub chunk: &'a str,
+    /// Exports left out of `cdef` because their declaration is a guess.
+    pub unverified: Vec<String>,
 }
 
 /// A script running. Dropping it ends the process.
@@ -87,20 +89,9 @@ impl Run {
     ) -> Result<Self, String> {
         #[cfg(windows)]
         {
-            let (inner, rx) = parent::start(
-                &helper,
-                script.module,
-                script.cdef,
-                script.consts,
-                script.path,
-                script.chunk,
-                wake,
-            )?;
-            Ok(Self {
-                rx,
-                inner,
-                module: script.module.to_path_buf(),
-            })
+            let module = script.module.to_path_buf();
+            let (inner, rx) = parent::start(&helper, script, wake)?;
+            Ok(Self { rx, inner, module })
         }
         #[cfg(not(windows))]
         {
@@ -170,6 +161,15 @@ mod tests {
         /// Every event of one run of `chunk` against this build's kernel32,
         /// up to `Ended`. `stop_after` asks it to stop after that long.
         fn run(chunk: &str, stop_after: Option<Duration>) -> Vec<Event> {
+            run_with(chunk, stop_after, Vec::new())
+        }
+
+        /// As `run`, with these exports left out as guesses.
+        fn run_with(
+            chunk: &str,
+            stop_after: Option<Duration>,
+            unverified: Vec<String>,
+        ) -> Vec<Event> {
             // This build's own kernel32: the 32-bit one lives in SysWOW64.
             let dir = if cfg!(target_pointer_width = "64") {
                 "System32"
@@ -190,6 +190,7 @@ mod tests {
                     consts,
                     path: &script,
                     chunk,
+                    unverified,
                 },
                 || {},
             )
@@ -251,6 +252,38 @@ mod tests {
                 events.last(),
                 Some(&Event::Ended("the process ended".into()))
             );
+        }
+
+        #[test]
+        fn guessed_and_undeclared_exports_say_so() {
+            let events = run_with(
+                "local k = dlli.load()
+return k.GetLastError()",
+                None,
+                vec!["GetLastError".into()],
+            );
+            let Event::Error { message, line, .. } = end(&events) else {
+                panic!("{events:?}")
+            };
+            assert!(
+                message.contains("GetLastError: dlli only guessed"),
+                "{message}"
+            );
+            assert!(message.contains(r"decls\kernel32.dll.h"), "{message}");
+            assert_eq!(*line, Some(2));
+            let events = run(
+                "local k = dlli.load()
+return k.Nope",
+                None,
+            );
+            let Event::Error { message, line, .. } = end(&events) else {
+                panic!("{events:?}")
+            };
+            assert!(
+                message.contains(r"Nope isn't declared: add it to decls\kernel32.dll.h"),
+                "{message}"
+            );
+            assert_eq!(*line, Some(2));
         }
 
         #[test]
@@ -336,6 +369,7 @@ mod sdl {
                 consts: cdef::consts(&db).into_iter().collect(),
                 path: Path::new("hello.lua"),
                 chunk: include_str!("../../examples/sdl2/hello.lua"),
+                unverified: Vec::new(),
             },
             || {},
         )
