@@ -8,6 +8,7 @@ pub mod fonts;
 pub mod frame;
 pub mod grid;
 pub mod gridlint;
+pub mod icons;
 pub mod input;
 pub mod list;
 pub mod menubar;

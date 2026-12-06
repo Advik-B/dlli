@@ -6,19 +6,10 @@ use super::{Cx, Nav, PanelId, Sel, thousands};
 use crate::pe::PeDoc;
 use crate::tui::dock::BodyOut;
 use crate::tui::grid::Ink;
+use crate::tui::icons::{CODE, DATABASE, HASH, INFO, LINK, MEDIA, PACKAGE, TAG};
 use crate::tui::list::ListOpts;
 use crate::tui::theme::pal;
 use crate::tui::tree::{TreeRow, tree};
-
-// Nerd Font codepoints, as named in TUI.icons.
-const INFO: char = '\u{F449}';
-const HASH: char = '\u{F4DF}';
-const DATABASE: char = '\u{F472}';
-const PACKAGE: char = '\u{F487}';
-const LINK: char = '\u{F44C}';
-const MEDIA: char = '\u{F40F}';
-const TAG: char = '\u{F412}';
-const CODE: char = '\u{F44F}';
 
 #[derive(Clone)]
 enum Go {
