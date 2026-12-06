@@ -416,6 +416,8 @@ impl Toasts {
         let r = rect.translate(Vec2::new(0.0, (1.0 - enter) * CH));
         let mut term = Term::new(ctx.layer_painter(layer));
         term.painter.multiply_opacity(enter * (1.0 - leave));
+        // A newer toast takes its place while this one fades.
+        presence::keep(ctx, layer, Look::exit(Exit::Fade));
         let color = t.level.color(ctx);
         frame::draw(
             &term,
@@ -549,6 +551,9 @@ pub fn tooltip(ctx: &Context, resp: &Response, text: &str) {
         text,
         Ink::new(p.fg),
     );
+    // Fades as it goes. Straight over to another target it stays, as one
+    // layer, so nothing fades.
+    presence::keep(ctx, layer, Look::exit(Exit::Fade));
 }
 
 /// TUI Switch: a one-cell knob on a heavy four-column track, `█━━━` off and

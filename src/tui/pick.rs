@@ -3,14 +3,13 @@
 //! items, so it can rank them). ↑↓, page keys and the wheel move; Enter or a
 //! click picks; Escape or a click anywhere else closes it.
 
-use egui::{Area, Context, Id, Key, Modifiers, Order, Pos2, Rect, Sense, Vec2};
+use egui::{Area, Context, Id, Key, LayerId, Modifiers, Order, Pos2, Rect, Sense, Vec2};
 
 use super::frame::{self, Border, BoxStyle};
 use super::grid::{CH, CW, Ink, Term, truncate, width};
 use super::input::input;
-use super::motion::{self, Ease};
+use super::presence::{self, Exit, Look};
 use super::theme::pal;
-use super::tokens;
 
 pub struct PickItem {
     pub label: String,
@@ -128,15 +127,18 @@ pub fn pick(
     }
     st.top = st.top.min(n.saturating_sub(shown));
 
-    let since = motion::enter(ctx, id.with("open"));
-    let t = motion::progress(ctx, since, 0.0, tokens::DURATION_FAST, Ease::Glide);
+    // Unfolds from what opened it, and folds back up as it goes.
+    presence::keep(
+        ctx,
+        LayerId::new(Order::Foreground, id),
+        Look::slide(Vec2::new(0.0, -4.0), Exit::Rise(4.0)).fast(),
+    );
     let area = Area::new(id)
         .order(Order::Foreground)
         .fixed_pos(rect.min)
         .show(ctx, |ui| {
             ui.set_min_size(rect.size());
-            let mut term = Term::new(ui.painter().clone());
-            term.painter.multiply_opacity(t);
+            let term = Term::new(ui.painter().clone());
             // Catch clicks and the wheel over the whole box, so nothing under it gets them.
             let back = ui.interact(rect, id.with("back"), Sense::click());
             frame::draw(

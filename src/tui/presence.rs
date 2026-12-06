@@ -52,6 +52,8 @@ pub struct Look {
     /// appears at once (its owner animates it, or it shouldn't move).
     pub enter: Option<Vec2>,
     pub enter_ease: Ease,
+    /// How long the entrance takes: `DURATION_BASE` unless set.
+    pub enter_dur: f32,
     pub exit: Exit,
 }
 
@@ -61,6 +63,7 @@ impl Look {
         Self {
             enter: None,
             enter_ease: Ease::Glide,
+            enter_dur: tokens::DURATION_BASE,
             exit,
         }
     }
@@ -70,12 +73,21 @@ impl Look {
         Self {
             enter: Some(from),
             enter_ease: Ease::Glide,
+            enter_dur: tokens::DURATION_BASE,
             exit,
         }
     }
 
     pub fn ease(self, enter_ease: Ease) -> Self {
         Self { enter_ease, ..self }
+    }
+
+    /// A quicker entrance, for small surfaces: menus and dropdowns.
+    pub fn fast(self) -> Self {
+        Self {
+            enter_dur: tokens::DURATION_FAST,
+            ..self
+        }
     }
 }
 
@@ -189,8 +201,7 @@ fn end_pass(ctx: &Context) {
         if reduced {
             continue;
         }
-        let p =
-            ((now - k.opened) as f32 / (tokens::DURATION_BASE * motion::slow())).clamp(0.0, 1.0);
+        let p = ((now - k.opened) as f32 / (k.look.enter_dur * motion::slow())).clamp(0.0, 1.0);
         if p >= 1.0 {
             continue;
         }

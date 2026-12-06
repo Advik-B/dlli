@@ -8,7 +8,10 @@ use egui::{
 };
 
 use crate::tui::grid::{CH, CW, Ink, RADIUS_OVERLAY, STROKE_HEAVY, STROKE_LIGHT, Term, width};
+use crate::tui::motion::{self, Ease};
+use crate::tui::presence::{self, Exit, Look};
 use crate::tui::theme::pal;
+use crate::tui::tokens;
 use crate::tui::widgets::button;
 
 /// The parts of the window a step can point at, where they are this frame.
@@ -110,7 +113,7 @@ pub fn show(ctx: &Context, k: usize, areas: &Areas) -> Out {
     let p = pal(ctx);
     let screen = ctx.content_rect();
     let step = &STEPS[k.min(LEN - 1)];
-    let target = match step.target {
+    let goal = match step.target {
         Target::Center => areas.center,
         Target::Left => areas.left,
         Target::Bottom => areas.bottom,
@@ -120,12 +123,22 @@ pub fn show(ctx: &Context, k: usize, areas: &Areas) -> Out {
     // A part that isn't on screen: the card stands in the middle.
     .unwrap_or_else(|| Rect::from_center_size(screen.center(), Vec2::ZERO))
     .intersect(screen);
+    // The ring springs from part to part (the tour is a moment, so Snap).
+    let target = motion::tween(
+        ctx,
+        Id::unique("tour-ring"),
+        goal,
+        tokens::DURATION_BASE,
+        Ease::Snap,
+    );
 
     // Everything but the part is washed out (`veil`), and nothing under it takes
     // a click. The part keeps full contrast and a `highlight` ring with a glow, so
     // it reads apart from the `accent` border of a focused panel.
-    let shade =
-        Term::new(ctx.layer_painter(LayerId::new(Order::Foreground, Id::unique("tour-shade"))));
+    let shade_layer = LayerId::new(Order::Foreground, Id::unique("tour-shade"));
+    // The veil fades in and out.
+    presence::keep(ctx, shade_layer, Look::slide(Vec2::ZERO, Exit::Fade));
+    let shade = Term::new(ctx.layer_painter(shade_layer));
     for r in [
         Rect::from_min_max(screen.min, Pos2::new(screen.max.x, target.min.y)),
         Rect::from_min_max(Pos2::new(screen.min.x, target.max.y), screen.max),
@@ -177,16 +190,16 @@ pub fn show(ctx: &Context, k: usize, areas: &Areas) -> Out {
     // The card: beside the part if there's room, else below or above it.
     let rows = step.text.len() + 6;
     let size = Vec2::new(COLS as f32 * CW, rows as f32 * CH);
-    let room_right = screen.max.x - target.max.x;
-    let room_left = target.min.x - screen.min.x;
+    let room_right = screen.max.x - goal.max.x;
+    let room_left = goal.min.x - screen.min.x;
     let mut at = if room_right >= size.x + 2.0 * CW {
-        Pos2::new(target.max.x + 2.0 * CW, target.min.y)
+        Pos2::new(goal.max.x + 2.0 * CW, goal.min.y)
     } else if room_left >= size.x + 2.0 * CW {
-        Pos2::new(target.min.x - 2.0 * CW - size.x, target.min.y)
-    } else if screen.max.y - target.max.y >= size.y + CH {
-        Pos2::new(target.min.x, target.max.y + CH)
+        Pos2::new(goal.min.x - 2.0 * CW - size.x, goal.min.y)
+    } else if screen.max.y - goal.max.y >= size.y + CH {
+        Pos2::new(goal.min.x, goal.max.y + CH)
     } else {
-        Pos2::new(target.min.x, target.min.y - CH - size.y)
+        Pos2::new(goal.min.x, goal.min.y - CH - size.y)
     };
     at.x = at.x.clamp(
         screen.min.x + CW,
@@ -196,9 +209,22 @@ pub fn show(ctx: &Context, k: usize, areas: &Areas) -> Out {
         screen.min.y + CH,
         (screen.max.y - size.y - CH).max(screen.min.y),
     );
+    // The card follows it.
+    let at = motion::tween(
+        ctx,
+        Id::unique("tour-card-at"),
+        at,
+        tokens::DURATION_BASE,
+        Ease::Snap,
+    );
     let card = Rect::from_min_size(at, size);
 
     let mut out = Out::Stay;
+    presence::keep(
+        ctx,
+        LayerId::new(Order::Tooltip, Id::unique("tour-card")),
+        Look::slide(Vec2::new(0.0, 6.0), Exit::Fade).ease(Ease::Snap),
+    );
     Area::new(Id::unique("tour-card"))
         .order(Order::Tooltip)
         .fixed_pos(card.min)

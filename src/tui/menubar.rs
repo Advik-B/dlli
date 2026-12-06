@@ -1,12 +1,15 @@
 //! MenuBar and Menu: Qt's QMenuBar with QMenus, drawn as TUI.
 //! Labels take `&` before the mnemonic letter; Alt+letter opens, F10 opens the first.
 
-use egui::{Area, Context, Id, Key, Modifiers, Order, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+use egui::{
+    Area, Context, Id, Key, LayerId, Modifiers, Order, Pos2, Rect, Sense, Stroke, Ui, Vec2,
+};
 
 use super::frame::{self, Border, BoxStyle};
 use super::grid::{CH, CW, Ink, STROKE_LIGHT, Term, width};
 use super::icons;
 use super::motion::{self, Ease};
+use super::presence::{self, Exit, Look};
 use super::theme::pal;
 use super::tokens;
 
@@ -184,6 +187,21 @@ pub fn menubar<A: Clone>(
         } else {
             (p.fg_bar, p.bg_bar)
         };
+        // Hover and open colours ease over rather than flip.
+        let fg = motion::tween(
+            &ctx,
+            id.with(("title-fg", mi)),
+            fg,
+            tokens::DURATION_FAST,
+            Ease::Glide,
+        );
+        let bg = motion::tween(
+            &ctx,
+            id.with(("title-bg", mi)),
+            bg,
+            tokens::DURATION_FAST,
+            Ease::Glide,
+        );
         term.fill(r, bg);
         let mut cx = tx + CW;
         for (ci, ch) in label.chars().enumerate() {
@@ -372,16 +390,18 @@ fn dropdown<A: Clone>(
     st.top = st.top.min(items.len() - shown);
     let top = st.top;
 
-    let since = motion::enter(ctx, id.with("open"));
-    let t = motion::progress(ctx, since, 0.0, tokens::DURATION_FAST, Ease::Glide);
-
+    // Unfolds from what opened it, and folds back up as it goes.
+    presence::keep(
+        ctx,
+        LayerId::new(Order::Foreground, id),
+        Look::slide(Vec2::new(0.0, -4.0), Exit::Rise(4.0)).fast(),
+    );
     Area::new(id)
         .order(Order::Foreground)
         .fixed_pos(rect.min)
         .show(ctx, |ui| {
             ui.set_min_size(rect.size());
-            let mut term = Term::new(ui.painter().clone());
-            term.painter.multiply_opacity(t);
+            let term = Term::new(ui.painter().clone());
             frame::draw(
                 &term,
                 rect,

@@ -2171,10 +2171,13 @@ impl eframe::App for App {
         }
         // A drop target while files hover over the window.
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
-            let painter = ctx.layer_painter(egui::LayerId::new(
-                egui::Order::Foreground,
-                egui::Id::unique("drop"),
-            ));
+            let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop"));
+            crate::tui::presence::keep(
+                &ctx,
+                layer,
+                crate::tui::presence::Look::slide(Vec2::ZERO, crate::tui::presence::Exit::Fade),
+            );
+            let painter = ctx.layer_painter(layer);
             painter.rect_filled(dock_r, 0.0, p.scrim);
             let t = Term::new(painter);
             t.text_center(dock_r, "Drop to open", Ink::new(p.accent).bold());
