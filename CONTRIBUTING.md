@@ -66,16 +66,20 @@ passes. The following tests need setup:
 |---|---|
 | `large_file_timing` | `#[ignore]`: run by hand with `-- --ignored`; it needs a Godot exe under `D:\SDK` |
 | `sdl_hello` | `#[ignore]` because it opens a window: `cargo test sdl_hello -- --ignored`. It uses `examples\sdl2\SDL2.dll`, which is in Git LFS: run `git lfs pull` if the file is only a pointer |
-| `sdl2_shapes` | Scores what `sigs::infer` reads from `examples\sdl2\SDL2.dll` against `examples\sdl2\shapes.txt`. Needs `git lfs pull` like `sdl_hello` |
+| `sdl2_shapes`, `glfw_shapes`, `raylib_shapes`, `csfml_shapes` | Score what `sigs::infer` reads from the DLLs in `examples\<library>` against its `shapes.txt`. Need `git lfs pull` like `sdl_hello`. Run with `-- --nocapture` for the scores and misses |
+| `shapes_from_a_header` | `#[ignore]`: writes `shapes.txt` lines from a header already preprocessed with `cl /EP`, named by `DLLI_SHAPES_FROM`. Give `cl` empty stand-ins for the standard headers (`/X /I <stubs>`, with `typedef char* va_list;` in `stdarg.h`), since dlli's prelude has those types |
 | `windows_shapes`, `windows_shapes_x86` | Score `sigs::infer` against Windows metadata on DLLs in System32 and SysWOW64. They print the scores, so run them with `-- --nocapture` |
 | `an_x86_chpe_file` | Set `DLLI_CHPE_X86` to an x86 CHPE DLL (ARM64 Windows' `SyChpe32`). [Winbindex](https://github.com/m417z/winbindex)'s ARM64 data lists them, and Microsoft's symbol server serves them |
 | Runner tests | Call through the test binary. Set `DLLI_HELPER` to a real build to test the shipped `--call` path |
 | Lua language server | `DLLI_LUA_LS_LOG` sets where emmylua_ls logs |
 
 Don't commit Microsoft binaries or other third-party files as test data.
-The one exception is `examples\sdl2\SDL2.dll` (SDL 2.28.5, zlib licence,
-in Git LFS), so the SDL example runs anywhere, with `shapes.txt` beside it:
-SDL's function shapes, made from SDL's headers.
+The exceptions are the zlib-licensed libraries in `examples\` (in Git
+LFS): SDL 2.28.5 (`sdl2`, so the SDL example runs anywhere), GLFW 3.4
+(`glfw`, the lib-vc2022 build), raylib 5.5 (`raylib`, win64_msvc16) and
+CSFML 2.6.1 (`csfml`, SFML's C binding: SFML itself exports C++ names,
+which dlli reads from the names, not the code). Each has `shapes.txt`
+beside it: its functions' shapes, made from its own headers.
 
 `src/pe/fuzz.rs` feeds damaged files to the parser. Tests build with overflow
 checks on, so arithmetic that wraps fails there too. A damaged file must

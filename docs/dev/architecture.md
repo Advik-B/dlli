@@ -47,9 +47,9 @@ instead, and the 32-bit build goes the other way to `dlli-x64.exe` or
   parameters (by slot, so integer or float) and what last wrote rax or
   xmm0 at the `ret`s as the return. Exports that jump through a table the
   DLL fills (SDL's dynamic API) are read through it, from a sweep of the
-  code for the stores that fill it. Its tests score it against SDL2
-  (`examples\sdl2\shapes.txt`) and against Windows metadata for System32
-  DLLs it wasn't tuned on. The first time the Call window
+  code for the stores that fill it. Its tests score it against SDL2,
+  GLFW, raylib and CSFML (`examples\<library>\shapes.txt`) and against
+  Windows metadata for System32 DLLs. It was tuned on SDL2 only. The first time the Call window
   sees a file, and once the PDB and metadata are read, `generate.rs` writes
   `decls\<file>.h` with every export declared from those sources, on a
   thread, with a progress bar (`call/prefill.rs`). Each

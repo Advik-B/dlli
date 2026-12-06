@@ -1767,31 +1767,44 @@ mod tests {
         assert_eq!((short(&s), s.conv), ("i ii".to_owned(), Conv::Cdecl));
     }
 
-    /// SDL 2.28.5's exports, read from `examples\sdl2\SDL2.dll`, scored
-    /// against `shapes.txt`, from SDL's own headers. Returns early when the
-    /// DLL isn't there or is still a Git LFS pointer.
-    #[test]
-    fn sdl2_shapes() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/sdl2");
-        let path = dir.join("SDL2.dll");
-        if !std::fs::read(&path).is_ok_and(|b| b.starts_with(b"MZ")) {
-            eprintln!("no SDL2.dll (run git lfs pull): skipped");
-            return;
+    /// How many of a library's functions are read right.
+    struct Score {
+        n: usize,
+        count: usize,
+        whole: usize,
+    }
+
+    /// Reads `dlls` in `examples/<dir>` and scores them against its
+    /// `shapes.txt`, made from the library's own headers. None when a DLL
+    /// isn't there or is still a Git LFS pointer.
+    fn score(dir: &str, dlls: &[&str]) -> Option<Score> {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("examples")
+            .join(dir);
+        // (shape, or None when the export wasn't read) by name.
+        let mut got: HashMap<String, Option<Shape>> = HashMap::new();
+        for dll in dlls {
+            let path = dir.join(dll);
+            if !std::fs::read(&path).is_ok_and(|b| b.starts_with(b"MZ")) {
+                eprintln!("no {} (run git lfs pull): skipped", path.display());
+                return None;
+            }
+            let doc = crate::pe::parse::load(&path).unwrap();
+            let start = std::time::Instant::now();
+            let shapes = infer(&doc);
+            eprintln!(
+                "{dll}: read {} of {} exports in {} ms",
+                shapes.len(),
+                doc.exports.len(),
+                start.elapsed().as_millis()
+            );
+            for e in &doc.exports {
+                if let (Some(name), Some(rva)) = (&e.name, e.rva) {
+                    got.insert(name.clone(), shapes.get(&rva).cloned());
+                }
+            }
         }
-        let doc = crate::pe::parse::load(&path).unwrap();
-        let start = std::time::Instant::now();
-        let shapes = infer(&doc);
-        eprintln!(
-            "read {} exports in {} ms",
-            shapes.len(),
-            start.elapsed().as_millis()
-        );
         let truth = std::fs::read_to_string(dir.join("shapes.txt")).unwrap();
-        let by_name: HashMap<&str, u32> = doc
-            .exports
-            .iter()
-            .filter_map(|e| Some((e.name.as_deref()?, e.rva?)))
-            .collect();
         let (mut n, mut count, mut kinds, mut ret, mut whole) = (0, 0, 0, 0, 0);
         let mut wrong = Vec::new();
         for line in truth.lines().filter(|l| !l.starts_with('#')) {
@@ -1800,12 +1813,12 @@ mod tests {
             else {
                 continue;
             };
-            let Some(rva) = by_name.get(name) else {
+            let Some(shape) = got.get(name) else {
                 continue;
             };
             n += 1;
             let want_params = want_params.trim_start_matches('-');
-            let (got_ret, got_params) = match shapes.get(rva) {
+            let (got_ret, got_params) = match shape {
                 Some(s) => (
                     match s.ret {
                         None => "v",
@@ -1832,19 +1845,117 @@ mod tests {
                 ));
             }
         }
-        let pct = |x: usize| 100.0 * x as f64 / n as f64;
+        let pct = |x: usize| 100.0 * x as f64 / n.max(1) as f64;
         eprintln!("{n} scored");
         eprintln!("  parameter count right : {count} ({:.1}%)", pct(count));
         eprintln!("  parameter kinds right : {kinds} ({:.1}%)", pct(kinds));
         eprintln!("  return kind right     : {ret} ({:.1}%)", pct(ret));
         eprintln!("  whole shape right     : {whole} ({:.1}%)", pct(whole));
+        wrong.sort();
         for w in wrong.iter().take(40) {
             eprintln!("    {w}");
         }
-        assert!(n > 800, "only {n} scored");
+        Some(Score { n, count, whole })
+    }
+
+    /// SDL2 2.28.5 (`examples/sdl2`), the library the rules were tuned on.
+    #[test]
+    fn sdl2_shapes() {
+        let Some(s) = score("sdl2", &["SDL2.dll"]) else {
+            return;
+        };
+        assert!(s.n > 800, "only {} scored", s.n);
         // 795 and 705 when this was written.
-        assert!(count >= 780, "parameter counts: {count}");
-        assert!(whole >= 680, "whole shapes: {whole}");
+        assert!(s.count >= 780, "parameter counts: {}", s.count);
+        assert!(s.whole >= 680, "whole shapes: {}", s.whole);
+    }
+
+    /// GLFW 3.4, which the rules weren't tuned on.
+    #[test]
+    fn glfw_shapes() {
+        let Some(s) = score("glfw", &["glfw3.dll"]) else {
+            return;
+        };
+        assert!(s.n > 100, "only {} scored", s.n);
+        // 111 and 79 when this was written.
+        assert!(s.count >= 105, "parameter counts: {}", s.count);
+        assert!(s.whole >= 75, "whole shapes: {}", s.whole);
+    }
+
+    /// raylib 5.5, which the rules weren't tuned on.
+    #[test]
+    fn raylib_shapes() {
+        let Some(s) = score("raylib", &["raylib.dll"]) else {
+            return;
+        };
+        assert!(s.n > 500, "only {} scored", s.n);
+        // 550 and 414 when this was written.
+        assert!(s.count >= 530, "parameter counts: {}", s.count);
+        assert!(s.whole >= 400, "whole shapes: {}", s.whole);
+    }
+
+    /// CSFML 2.6.1, SFML's C binding, which the rules weren't tuned on.
+    #[test]
+    fn csfml_shapes() {
+        let dlls = ["system", "window", "graphics", "audio", "network"]
+            .map(|m| format!("csfml-{m}-2.dll"));
+        let Some(s) = score("csfml", &dlls.each_ref().map(String::as_str)) else {
+            return;
+        };
+        assert!(s.n > 700, "only {} scored", s.n);
+        // 775 and 586 when this was written.
+        assert!(s.count >= 750, "parameter counts: {}", s.count);
+        assert!(s.whole >= 565, "whole shapes: {}", s.whole);
+    }
+
+    /// Writes `shapes.txt` lines for the functions a header declares, as
+    /// the x64 convention passes them: a struct of 1, 2, 4 or 8 bytes in a
+    /// register, a bigger one by address, and a bigger one returned through
+    /// a hidden first parameter. The header must be preprocessed already
+    /// (`cl /EP`). `DLLI_SHAPES_FROM=<file.i> cargo test shapes_from_a_header
+    /// -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn shapes_from_a_header() {
+        use crate::ctype::{TypeDb, cparse};
+        let Ok(path) = std::env::var("DLLI_SHAPES_FROM") else {
+            return;
+        };
+        let text = std::fs::read_to_string(path).unwrap();
+        let mut db = TypeDb::with_prelude(8);
+        if let Err(e) = cparse::parse(&mut db, &text, cparse::Mode::C) {
+            for e in e.iter().take(10) {
+                eprintln!("{e}");
+            }
+        }
+        let by_address = |t: &crate::ctype::Type| {
+            matches!(t.bare(), crate::ctype::Type::Record(_))
+                && !matches!(db.size_of(t), 1 | 2 | 4 | 8)
+        };
+        let kind = |t: &crate::ctype::Type| match t.bare() {
+            crate::ctype::Type::Float | crate::ctype::Type::Double => 'f',
+            _ => 'i',
+        };
+        let mut names: Vec<&String> = db.funcs.keys().collect();
+        names.sort();
+        for n in names {
+            let s = &db.funcs[n];
+            let mut params = String::new();
+            let ret = match s.ret.bare() {
+                crate::ctype::Type::Void => 'v',
+                _ if by_address(&s.ret) => {
+                    params.push('i');
+                    'i'
+                }
+                _ => kind(&s.ret),
+            };
+            params.extend(s.params.iter().map(|p| kind(&p.ty)));
+            if params.is_empty() {
+                params.push('-');
+            }
+            let dots = if s.variadic { " ..." } else { "" };
+            println!("{n} {ret} {params}{dots}");
+        }
     }
 
     /// Exports of Windows DLLs that weren't used to tune the rules, scored

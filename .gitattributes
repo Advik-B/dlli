@@ -1,1 +1,4 @@
 examples/sdl2/*.dll filter=lfs diff=lfs merge=lfs -text
+examples/glfw/*.dll filter=lfs diff=lfs merge=lfs -text
+examples/raylib/*.dll filter=lfs diff=lfs merge=lfs -text
+examples/csfml/*.dll filter=lfs diff=lfs merge=lfs -text
