@@ -1,0 +1,89 @@
+# Contributing to dlli
+
+dlli is a Windows PE/DLL inspector written in Rust with egui. It can also call
+a DLL's exports and run Lua scripts against them. Read
+[docs/dev/architecture.md](docs/dev/architecture.md) for how the parts fit
+together.
+
+## Setup
+
+- Windows with the MSVC build tools. The vendored LuaJIT build runs
+  `cl` and `link`.
+- Rust (edition 2024) and the 32-bit target:
+  `rustup target add i686-pc-windows-msvc`.
+- 7-Zip, only for `build-helpers.ps1 -Dist`.
+
+## Building
+
+```powershell
+cargo build                     # x64 debug: target\debug\dlli.exe
+.\build-helpers.ps1             # x64 and x86 release builds, each beside the other
+.\build-helpers.ps1 -Debug      # the same, debug profile
+.\build-helpers.ps1 -Dist       # release, then dist\dlli\ and dist\dlli.7z
+```
+
+dlli is two executables. `dlli.exe` (x64) calls 32-bit modules through
+`dlli-x86.exe` beside it, and the other way round. Use `build-helpers.ps1`
+when you need calls or scripts to work in both bitnesses.
+
+Two build failures have nothing to do with your change:
+
+- **"'minilua' is not recognized" while LuaJIT builds:** the environment
+  variable `NoDefaultCurrentDirectoryInExePath` is set. Clear it with
+  `Remove-Item Env:NoDefaultCurrentDirectoryInExePath` in PowerShell, or run
+  cargo through `env -u NoDefaultCurrentDirectoryInExePath` in bash.
+  `build-helpers.ps1` clears it for you.
+- **The exe is locked:** a running dlli holds it. Close dlli first.
+
+## Checks
+
+Run these before every commit:
+
+```powershell
+cargo fmt
+cargo clippy --all-targets
+cargo test
+```
+
+To run one test, or the tests of one module:
+
+```powershell
+cargo test an_x86_chpe_file
+cargo test pe::hybrid
+```
+
+Most tests read real Windows files such as `System32\kernel32.dll` or the
+Windows SDK's `Redist`. A test whose file isn't there returns early and
+passes. The following tests need setup:
+
+| What | How |
+|---|---|
+| `large_file_timing`, `session` SDL test | `#[ignore]`: run by hand with `-- --ignored`; they need files under `D:\SDK` |
+| `an_x86_chpe_file` | Set `DLLI_CHPE_X86` to an x86 CHPE DLL (ARM64 Windows' `SyChpe32`). [Winbindex](https://github.com/m417z/winbindex)'s ARM64 data lists them, and Microsoft's symbol server serves them |
+| Runner tests | Call through the test binary. Set `DLLI_HELPER` to a real build to test the shipped `--call` path |
+| Lua language server | `DLLI_LUA_LS_LOG` sets where emmylua_ls logs |
+
+Don't commit Microsoft binaries or other third-party files as test data.
+
+`src/pe/fuzz.rs` feeds damaged files to the parser. Tests build with overflow
+checks on, so arithmetic that wraps fails there too. A damaged file must
+never panic: it opens with warnings, or it fails to open and says why.
+
+## Conventions
+
+- **Commit messages:** one short line, `Area: what changed`. Write it for a
+  user where you can, for example `Editor: autosave` or
+  `Hybrid: read x86 CHPE metadata`. Add a body only when the line can't hold
+  something a reviewer needs, and then keep it to a sentence or two.
+- **Crates first:** before writing a parser, renderer or algorithm yourself,
+  look on crates.io. Binary size doesn't matter. The C declaration parser
+  (`src/ctype/cparse.rs`) is in-house on purpose.
+- **Portable:** dlli writes only beside its exe: `dlli.toml`, `decls\`,
+  `scripts\` and `calls\`. Nothing goes in AppData or the registry.
+- **The look:** the UI follows the TUI design system in `TUI/`. Its
+  `README.md` sets the rules: everything on the 9 × 18 px cell grid,
+  sentence case, and status words as well as colour.
+  [docs/dev/architecture.md](docs/dev/architecture.md#ui) lists where dlli
+  deliberately differs from it.
+- **Docs:** docs for users go in `docs/user/`, docs for developers in
+  `docs/dev/`. Code comments explain what a reader can't see in the code.

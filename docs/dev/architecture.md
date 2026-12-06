@@ -1,0 +1,94 @@
+# Architecture
+
+dlli opens one PE file and shows it in panels around a dock. It can also run
+the file's code: calling its exports, running Lua scripts against it, and
+showing its dialogs and menus live. Anything that runs foreign code runs in
+a separate process.
+
+## One exe, many roles
+
+`src/main.rs` reads the first argument and decides what this process is:
+
+| Flag | Role | Module |
+|---|---|---|
+| (none, or a path) | the app | `app` |
+| `--preview` | a live dialog or menu preview | `dlglive` |
+| `--call` | one call into an export | `runner` |
+| `--session` | one run of a Lua script | `session` |
+| `--lua-ls` | the Lua language server (emmylua_ls), on stdio | `lsp` |
+| `--default-settings <file>` | writes a fresh `dlli.toml` for the download | `config` |
+
+Child processes go into Windows job objects (`jobs`, and a job per call or
+run), so nothing a module starts outlives dlli or the run that started it.
+
+A process can only load a module of its own bitness. When the module is
+32-bit, `runner::helper` and `session` start `dlli-x86.exe` beside the exe
+instead, and the 32-bit build goes the other way to `dlli-x64.exe` or
+`dlli.exe`. `build-helpers.ps1` builds the pair.
+
+## Layers
+
+- **`pe/`: parsing, with no UI.** `parse.rs` turns pelite's view into a
+  `PeDoc` (`model.rs`). It is one body, written as a macro and expanded for
+  PE32 and PE32+. After that, `finish` fills in the parts that don't depend
+  on bitness: `hybrid` (the CHPE metadata of ARM64X, ARM64EC and x86 CHPE
+  files), `insight` (imphash, overlay, Rich header, TLS), `sign`
+  (Authenticode, checked in the background) and `res/` (resource decoders).
+  Strings and block entropy come later from a background scan (`scan.rs`),
+  so big files are usable at once. A damaged file must open with warnings,
+  never panic (`fuzz.rs`).
+- **`sigs/`: where an export's signature comes from.** In priority order:
+  the user's C declarations (`decls\<file>.h`, `decls\common.h`), the PDB,
+  Windows metadata (`Windows.Win32.winmd`, bundled by `build.rs`), the
+  mangled C++ name, and finally a guess.
+- **`ctype/`: C types as plain data.** It holds the parser (`cparse`), MSVC
+  layout, and the encoding and decoding of values to and from raw memory. It
+  also generates Lua `ffi.cdef` text and type stubs (`cdef`, `luameta`).
+  Neither the runner nor the session parse C themselves.
+- **`runner/`, `session/` and `dlglive/`: the child sides.** Each has a
+  `parent` half and a `child` half that talk over a pipe with a small wire
+  format (`wire.rs`). The runner encodes arguments and calls through a thunk
+  (`thunk.rs`). `session/runtime.lua` is the Lua side of a script run.
+- **`call/`: the Call window.** It is a separate OS window (an egui
+  viewport) with Form, Declarations and Script tabs. It drives `runner` and
+  `session`, and keeps presets and history in `calls\<file>.toml`
+  (`store.rs`).
+- **`editor/` and `lsp/`: the editor.** The editor is dlli's own text
+  widget on ropey 2, not egui's TextEdit. Its language services are
+  emmylua_ls for Lua, run through `dlli --lua-ls`, and an in-house service
+  on `ctype` for C (`editor/c.rs`). Both are compiled into dlli, so nothing
+  needs installing.
+- **`panels/`: one view of the `PeDoc` each.** The views are overview,
+  headers, sections, imports, exports, resources and so on. `preview/`
+  draws dialog wireframes, menus and string tables. `dlgrender.rs` makes
+  native snapshots of dialogs, with the module loaded as data only.
+- **`app.rs`: the window.** It holds the open file, the dock, the menus,
+  search (`search.rs`), the tour (`tour.rs`) and the custom title bar
+  (`win.rs`).
+
+## UI
+
+`tui/` is the design system in `TUI/` (web), ported to egui. `build.rs`
+turns `TUI/tokens.json` into a `Palette` for each theme (dark, light and
+phosphor), with the motion timings, and converts `TUI/fonts/*.woff2` to TTF.
+Everything lays out on a 9 × 18 px cell grid (`tui::grid::{CW, CH}`). The
+dock (`tui/dock/`) has left, right, bottom and centre regions. A floating
+panel becomes an OS window of its own once it crosses the edge of the main
+window.
+
+dlli deliberately differs from `TUI/README.md` in these ways:
+
+- **Ligatures are on.** Hex dumps, offsets and extracted strings use a
+  `-plain` face without GSUB. Kerning (GPOS) is always stripped.
+- **The title bar is custom but native.** `win.rs` answers `WM_NCHITTEST`,
+  so Snap Layouts, edge snap, resizing and the DWM shadow keep working.
+- **Tooltips follow the pointer.** They are a floating box near the
+  pointer, not a strip under the target.
+
+## Settings and files
+
+dlli is portable. `config.rs` keeps every setting in a human-readable
+`dlli.toml` beside the exe, edited in place with toml_edit, so comments
+survive and hand edits reload while dlli runs. `decls\`, `scripts\` and
+`calls\` sit beside it too. Nothing goes in AppData or the registry, and
+eframe's persistence is off.
