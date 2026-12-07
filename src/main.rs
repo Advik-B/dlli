@@ -14,6 +14,7 @@ mod lsp;
 mod opendlg;
 mod panels;
 mod pe;
+mod render;
 mod runner;
 mod search;
 mod session;
@@ -81,25 +82,28 @@ fn main() -> eframe::Result {
             .with_maximized(w.maximized);
         centered = false;
     }
-    // Renderers, best first:
-    //   1. wgpu on a graphics card (DX12, Vulkan or its own OpenGL);
-    //   2. glow, for older cards that have only an OpenGL driver;
-    //   3. wgpu on the CPU (WARP on Windows): slow, but dlli still opens.
-    // wgpu would take the CPU adapter by itself when there's no card, so
-    // the first try turns it down to give glow its go.
+    // Renderers, best first (see render.rs for why this order):
+    //   1. wgpu on DirectX 12, on a graphics card;
+    //   2. wgpu on Vulkan, on a graphics card;
+    //   3. glow, for cards that have only an OpenGL driver;
+    //   4. wgpu on the CPU (WARP): slow, but dlli still opens.
+    // The `renderer` setting moves one of them to the front.
     // Whichever renderer gets as far as making the app takes the state.
+    let choice = settings.renderer;
     let state = std::cell::RefCell::new(Some((path, settings, config, problem)));
-    let run = |renderer, cpu: bool| {
+    let run = |attempt: render::Attempt, failed: Vec<render::Failed>| {
         let mut options = eframe::NativeOptions {
             viewport: viewport.clone(),
             centered,
-            renderer,
+            renderer: attempt.renderer(),
             ..Default::default()
         };
-        if !cpu {
-            no_cpu_adapter(&mut options.wgpu_options);
-        }
-        no_debug_messages_in_x86(&mut options.wgpu_options);
+        attempt.configure(&mut options.wgpu_options);
+        let start = render::Start {
+            choice,
+            attempt,
+            failed,
+        };
         eframe::run_native(
             "dlli",
             options,
@@ -108,63 +112,29 @@ fn main() -> eframe::Result {
                     .borrow_mut()
                     .take()
                     .expect("the app is made only once");
-                Ok(Box::new(app::App::new(cc, path, settings, config, problem)))
+                let render = render::Active::read(cc, start);
+                Ok(Box::new(app::App::new(
+                    cc, path, settings, config, problem, render,
+                )))
             }),
         )
     };
     // Only a start that failed before the app was made goes on to the next
     // renderer; a failure later, after the user has been working, ends it.
     let unmade = || state.borrow().is_some();
-    let mut result = run(eframe::Renderer::Wgpu, false);
-    if result.is_err() && unmade() {
-        result = run(eframe::Renderer::Glow, false);
-    }
-    if result.is_err() && unmade() {
-        result = run(eframe::Renderer::Wgpu, true);
+    let mut failed = Vec::new();
+    let mut result = Ok(());
+    for attempt in render::attempts(choice) {
+        result = run(attempt, failed.clone());
+        match &result {
+            Err(e) if unmade() => failed.push(render::Failed {
+                attempt,
+                error: e.to_string(),
+            }),
+            _ => break,
+        }
     }
     result
-}
-
-/// A debug build asks Vulkan for its debug messages, and in a 32-bit
-/// build wgpu-hal reads them through a pointer that trips Rust's debug
-/// checks: dlli-x86.exe aborts as it starts. Validation stays on.
-fn no_debug_messages_in_x86(wgpu: &mut eframe::egui_wgpu::WgpuConfiguration) {
-    if cfg!(target_pointer_width = "32")
-        && let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut wgpu.wgpu_setup
-    {
-        setup
-            .instance_descriptor
-            .flags
-            .remove(eframe::wgpu::InstanceFlags::DEBUG);
-    }
-}
-
-/// Has wgpu pick as it would, but never a CPU adapter: that's left to
-/// the last try, once glow has failed too.
-fn no_cpu_adapter(wgpu: &mut eframe::egui_wgpu::WgpuConfiguration) {
-    use eframe::wgpu::DeviceType;
-    let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut wgpu.wgpu_setup else {
-        return;
-    };
-    setup.native_adapter_selector = Some(std::sync::Arc::new(|adapters, surface| {
-        adapters
-            .iter()
-            .filter(|a| surface.is_none_or(|s| a.is_surface_supported(s)))
-            .filter_map(|a| {
-                let rank = match a.get_info().device_type {
-                    DeviceType::DiscreteGpu => 0,
-                    DeviceType::IntegratedGpu => 1,
-                    DeviceType::VirtualGpu => 2,
-                    DeviceType::Other => 3,
-                    DeviceType::Cpu => return None,
-                };
-                Some((rank, a))
-            })
-            // The first of the best, as wgpu's own pick does.
-            .min_by_key(|&(rank, _)| rank)
-            .map(|(_, a)| a.clone())
-            .ok_or_else(|| "no graphics card adapter".to_owned())
-    }));
 }
 
 /// The window's size the first time: 132 × 40 cells, trimmed to whole cells

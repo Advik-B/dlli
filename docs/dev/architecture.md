@@ -226,6 +226,26 @@ dlli deliberately differs from `TUI/README.md` in these ways:
   on a card keeps it until Esc or a click off it. Its text can be
   selected and copied (`editor/card.rs`).
 
+## Rendering
+
+`render.rs` picks what draws the windows. `main.rs` tries each start in
+turn, and the first that gets as far as making the app wins. In order:
+wgpu on DirectX 12, wgpu on Vulkan, eframe's glow (OpenGL), then wgpu
+on WARP (DirectX 12 on the CPU). The `renderer` setting moves one of them
+to the front and the rest follow, so a setting the machine can't do
+still starts. It takes over from `WGPU_BACKEND`. A start that fails
+leaves a Warning in the Log, and the winner leaves an Info line naming
+the adapter.
+
+The order matters because every window shares one egui renderer: one
+vertex buffer and one index buffer. Each paint copies into them, then
+draws. Older Intel graphics lose the sync between the two on Vulkan and
+on wgpu's own OpenGL. The draw then reads another frame's or another
+window's shapes: torn text, long triangles, blank panes, mostly once the
+Call window is open. wgpu lists Vulkan before DX12, so dlli asks for one
+backend per try instead of letting wgpu choose. It never uses wgpu's GL
+backend, because glow covers OpenGL with the driver's own sync.
+
 ## Settings and files
 
 dlli is portable. `config.rs` keeps every setting in a human-readable

@@ -12,6 +12,7 @@ use crate::config::{self, Config, Event, RECENT_MAX, Settings, default_layout};
 use crate::panels::{self, Cx, LogLine, Nav, PanelId, Sel, Views};
 use crate::pe::PeDoc;
 use crate::pe::deps::{Dep, DepCache, SearchPath};
+use crate::render::Renderer;
 use crate::tui::dock::{self, BodyOut, Panel};
 use crate::tui::grid::{CH, CW, Ink, Term, truncate, width};
 use crate::tui::icons;
@@ -35,6 +36,8 @@ pub enum Cmd {
     Show(PanelId),
     ResetLayout,
     Theme(Theme),
+    /// The `renderer` setting: it applies on the next start.
+    Renderer(crate::render::Renderer),
     Ligatures,
     MenuIcons,
     Powerline,
@@ -113,6 +116,8 @@ pub struct App {
     confirm: Option<Cmd>,
     gridlint: bool,
     title_sent: String,
+    /// What dlli is drawing with.
+    render: crate::render::Active,
 }
 
 impl App {
@@ -122,6 +127,7 @@ impl App {
         s: Settings,
         config: Config,
         problem: Option<String>,
+        render: crate::render::Active,
     ) -> Self {
         let ctx = &cc.egui_ctx;
         ctx.set_fonts(fonts::definitions(s.ligatures));
@@ -162,11 +168,19 @@ impl App {
             confirm: None,
             gridlint: false,
             title_sent: String::new(),
+            render,
         };
         app.log(
             Level::Info,
             "dlli ready. Open a DLL with ctrl+o or drop one on the window.",
         );
+        for f in app.render.start.failed.clone() {
+            app.log(
+                Level::Warning,
+                format!("renderer: {} didn't start: {}", f.attempt.name(), f.error),
+            );
+        }
+        app.log(Level::Info, format!("renderer: {}", app.render.summary));
         if let Some(p) = &app.config.path {
             app.log(Level::Info, format!("settings: {}", p.display()));
         }
@@ -192,6 +206,23 @@ impl App {
         motion::set_reduced(ctx, self.s.reduced_motion);
         icons::set_menu_icons(ctx, self.s.menu_icons);
         icons::set_powerline(ctx, self.s.powerline);
+        if old.renderer != self.s.renderer {
+            self.renderer_changed(ctx);
+        }
+    }
+
+    /// The renderer is picked as dlli starts, so a new one waits for that.
+    fn renderer_changed(&mut self, ctx: &Context) {
+        let msg = if self.s.renderer == self.render.start.choice {
+            format!("Renderer: back to {}", self.s.renderer.name())
+        } else {
+            format!(
+                "Renderer: {} from the next time dlli starts",
+                self.s.renderer.name()
+            )
+        };
+        self.log(Level::Info, msg.clone());
+        self.toasts.push(ctx, Level::Info, msg);
     }
 
     /// Writes changed settings and picks up hand edits of `dlli.toml`.
@@ -671,6 +702,12 @@ impl App {
             Cmd::Theme(t) => {
                 self.s.theme = t;
                 crate::tui::crossfade::switch(ctx, t);
+            }
+            Cmd::Renderer(r) => {
+                if r != self.s.renderer {
+                    self.s.renderer = r;
+                    self.renderer_changed(ctx);
+                }
             }
             Cmd::Ligatures => {
                 self.s.ligatures = !self.s.ligatures;
@@ -1162,6 +1199,11 @@ impl App {
         {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
+        let render_now = self.render.summary.clone();
+        let renderer_step = |r: Renderer, d: i32| {
+            let i = Renderer::ALL.iter().position(|&x| x == r).unwrap_or(0) as i32;
+            Renderer::ALL[(i + d).clamp(0, Renderer::ALL.len() as i32 - 1) as usize]
+        };
         let theme_step = |t: Theme, d: i32| {
             let i = Theme::ALL.iter().position(|&x| x == t).unwrap_or(0) as i32;
             Theme::ALL[(i + d).clamp(0, Theme::ALL.len() as i32 - 1) as usize]
@@ -1228,6 +1270,7 @@ impl App {
                 R::Gap => ("", String::new()),
                 R::Head(h) => (h, String::new()),
                 R::Theme => ("Theme", "Dark, light or green phosphor.".into()),
+                R::Renderer => ("Renderer", format!("What draws dlli's windows: Auto, DirectX 12, Vulkan, OpenGL or the CPU. Try another if text tears or flickers. Applies the next time dlli starts; now {render_now}.")),
                 R::Switch(t) => (toggle(t).0, toggle(t).1.into()),
                 R::Editor => ("Editor command", "Opens a script or header in your editor; {file}, {line} and {col} are filled in. Empty: dlli's own.".into()),
                 R::CallTimeout => ("Call time-out", "A called function is stopped after this long.".into()),
@@ -1343,6 +1386,18 @@ impl App {
                                 run.push(Cmd::Theme(Theme::ALL[j]));
                             } else if keys && step != 0 {
                                 run.push(Cmd::Theme(theme_step(s.theme, step)));
+                            }
+                        }
+                        R::Renderer => {
+                            let names = Renderer::ALL.map(Renderer::short);
+                            let cur = Renderer::ALL
+                                .iter()
+                                .position(|&r| r == s.renderer)
+                                .unwrap_or(0);
+                            if let Some(j) = widgets::segmented(ui, at, &names, cur, id) {
+                                run.push(Cmd::Renderer(Renderer::ALL[j]));
+                            } else if keys && step != 0 {
+                                run.push(Cmd::Renderer(renderer_step(s.renderer, step)));
                             }
                         }
                         R::Switch(t) => {
@@ -2256,6 +2311,7 @@ enum SettingsRow {
     Gap,
     Head(&'static str),
     Theme,
+    Renderer,
     Switch(Toggle),
     Editor,
     CallTimeout,
@@ -2280,11 +2336,12 @@ enum Toggle {
     FloatsStay,
 }
 
-const SETTINGS_ROWS: [SettingsRow; 24] = {
+const SETTINGS_ROWS: [SettingsRow; 25] = {
     use SettingsRow::*;
     [
         Head("Appearance"),
         Theme,
+        Renderer,
         Switch(Toggle::Ligatures),
         Switch(Toggle::MenuIcons),
         Switch(Toggle::Powerline),

@@ -9,6 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use toml_edit::{DocumentMut, Item, Table, Value};
 
 use crate::panels::PanelId;
+use crate::render::Renderer;
 use crate::tui::dock::{Floating, Layout, Region};
 use crate::tui::theme::Theme;
 
@@ -22,6 +23,9 @@ const HEADER: &str = "\
 # Keys that are missing take their defaults.
 #
 # theme           \"dark\", \"light\" or \"phosphor\"
+# renderer        what draws the windows: \"auto\", \"dx12\", \"vulkan\", \"gl\"
+#                 or \"cpu\"; try another if text tears or flickers. Applies
+#                 the next time dlli starts
 # ligatures       join -> == != in names (hex, offsets and strings never do)
 # menu_icons      icons beside menu items
 # powerline       powerline arrows between the status bar's segments
@@ -93,6 +97,8 @@ pub struct Window {
 #[serde(default)]
 pub struct Settings {
     pub theme: Theme,
+    /// What draws the windows; read once, as dlli starts.
+    pub renderer: Renderer,
     pub ligatures: bool,
     pub menu_icons: bool,
     pub powerline: bool,
@@ -126,6 +132,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: Theme::Dark,
+            renderer: Renderer::Auto,
             ligatures: true,
             menu_icons: true,
             powerline: true,
@@ -580,6 +587,16 @@ height = 600
     #[test]
     fn errors_name_the_line() {
         let e = from_text("help = true\ntheme = \"purple\"\n").unwrap_err();
+        assert!(e.contains("line 2"), "{e}");
+    }
+
+    #[test]
+    fn renderer_reads_and_writes() {
+        assert_eq!(from_text("").unwrap().renderer, Renderer::Auto);
+        let s = from_text("renderer = \"dx12\"\n").unwrap();
+        assert_eq!(s.renderer, Renderer::Dx12);
+        assert_eq!(from_text(&to_text(&s)).unwrap().renderer, Renderer::Dx12);
+        let e = from_text("help = true\nrenderer = \"opengl\"\n").unwrap_err();
         assert!(e.contains("line 2"), "{e}");
     }
 
