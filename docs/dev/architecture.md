@@ -246,6 +246,19 @@ Call window is open. wgpu lists Vulkan before DX12, so dlli asks for one
 backend per try instead of letting wgpu choose. It never uses wgpu's GL
 backend, because glow covers OpenGL with the driver's own sync.
 
+## System info
+
+`diag` puts together the report users send. Help › System info hands it a
+snapshot of what only the UI thread knows: the renderer, the windows, the
+settings and the Log. The rest it collects on a thread, because listing
+every adapter on every backend takes seconds in a debug build. That
+includes the OS, CPU, memory and monitors (sysinfo and Win32). `dlli
+--system-info [file]` writes the same report with no window.
+`diag::install` runs first thing in `main`. It keeps the newest 500
+`log` records, which nothing showed before: warnings from anyone, info
+from wgpu and eframe. It also writes the last panic to `crash.txt`
+beside the exe. `DLLI_GIT`, from `build.rs`, is the commit.
+
 ## Settings and files
 
 dlli is portable. `config.rs` keeps every setting in a human-readable

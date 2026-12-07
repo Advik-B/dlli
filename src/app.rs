@@ -54,6 +54,8 @@ pub enum Cmd {
     FocusNext,
     Fullscreen,
     About,
+    /// Help › System info: a report to send when something's wrong.
+    SystemInfo,
     /// Help › User guide.
     Guide,
     RunExport,
@@ -118,6 +120,16 @@ pub struct App {
     title_sent: String,
     /// What dlli is drawing with.
     render: crate::render::Active,
+    /// Help › System info, while it's open.
+    sysinfo: Option<SysInfo>,
+}
+
+/// The System info dialog: the report, once the thread has it.
+struct SysInfo {
+    job: Option<crate::diag::report::Job>,
+    text: Result<String, String>,
+    lines: Vec<String>,
+    list: ListState,
 }
 
 impl App {
@@ -169,6 +181,7 @@ impl App {
             gridlint: false,
             title_sent: String::new(),
             render,
+            sysinfo: None,
         };
         app.log(
             Level::Info,
@@ -434,6 +447,7 @@ impl App {
             "bmp" => "Bitmap",
             "manifest" => "Manifest",
             "html" => "HTML",
+            "txt" => "Text",
             _ => "Data",
         };
         let spec = format!("*.{ext}");
@@ -595,6 +609,7 @@ impl App {
                 .key("?")
                 .icon(icons::KEYBOARD),
             Item::new("Tour", Cmd::Tour).icon(icons::ROCKET),
+            Item::new("System info…", Cmd::SystemInfo).icon(icons::GEAR),
             Item::new("About dlli", Cmd::About).icon(icons::INFO),
         ];
         vec![
@@ -757,6 +772,7 @@ impl App {
                 ctx.send_viewport_cmd(ViewportCommand::Maximized(!max));
             }
             Cmd::About => self.about = true,
+            Cmd::SystemInfo => self.start_sysinfo(ctx),
             Cmd::Guide => self.guide.open_at(crate::guide::PAGES[0].0),
             Cmd::RunExport => match self.sel {
                 Sel::Export(i) => self.call.open_on(i),
@@ -1135,6 +1151,7 @@ impl App {
             || self.goto.is_some()
             || self.settings.is_some()
             || self.about
+            || self.sysinfo.is_some()
             || self.confirm.is_some()
             || self.tour.is_some()
             || self.search.open
@@ -1643,7 +1660,7 @@ impl App {
         let out = Dialog::new(egui::Id::unique("about"), "About")
             .icon(icons::INFO, p.accent)
             .body(46, 9)
-            .actions(&["Close", "User guide"])
+            .actions(&["Close", "User guide", "System info"])
             .hints(&[("esc", "close")])
             .show(ctx, |ui, r| {
                 let c = ui.ctx();
@@ -1708,8 +1725,182 @@ impl App {
         if out.action == Some(1) {
             self.run(ctx, Cmd::Guide);
         }
+        if out.action == Some(2) {
+            self.run(ctx, Cmd::SystemInfo);
+        }
         if out.close || out.action.is_some() {
             self.about = false;
+        }
+    }
+
+    /// Help › System info: hands what only this thread knows to the
+    /// collector, which does the slow part (every graphics adapter) apart.
+    fn start_sysinfo(&mut self, ctx: &Context) {
+        let windows = ctx.input(|i| {
+            i.raw
+                .viewports
+                .values()
+                .map(|v| {
+                    let size = v
+                        .inner_rect
+                        .map(|r| format!("{:.0}x{:.0} pt", r.width(), r.height()))
+                        .unwrap_or_else(|| "unknown size".into());
+                    let scale = v.native_pixels_per_point.unwrap_or(1.0);
+                    let state = match (v.minimized, v.maximized) {
+                        (Some(true), _) => ", minimised",
+                        (_, Some(true)) => ", maximised",
+                        _ => "",
+                    };
+                    let title = v.title.as_deref().unwrap_or("?");
+                    format!("window \"{title}\": {size}, scale {scale}{state}")
+                })
+                .collect()
+        });
+        let log = self
+            .log
+            .iter()
+            .rev()
+            .take(300)
+            .rev()
+            .map(|l| format!("{} {}", l.level.mark(), l.text))
+            .collect();
+        let snap = crate::diag::report::Snapshot {
+            render: Some(self.render.clone()),
+            setting: self.s.renderer,
+            windows,
+            open_file: self.doc.as_ref().map(|d| d.file_name.clone()),
+            settings: config::settings_text(&self.s),
+            settings_path: self.config.path.clone(),
+            settings_problem: self.config.error.clone(),
+            helpers: helpers_row().0,
+            winmd: winmd_row().0,
+            docs: docs_row().0,
+            log,
+        };
+        let c = ctx.clone();
+        self.sysinfo = Some(SysInfo {
+            job: Some(crate::diag::report::Job::start(snap, move || {
+                c.request_repaint()
+            })),
+            text: Err(String::new()),
+            lines: Vec::new(),
+            list: ListState::default(),
+        });
+    }
+
+    /// The System info dialog: the renderer first, since it's what a report
+    /// is most often about, then the whole report to scroll, copy or save.
+    fn sysinfo_dialog(&mut self, ctx: &Context) {
+        let Some(mut si) = self.sysinfo.take() else {
+            return;
+        };
+        if let Some(r) = si.job.as_ref().and_then(|j| j.poll()) {
+            si.job = None;
+            if let Ok(t) = &r {
+                si.lines = t.lines().map(str::to_owned).collect();
+            }
+            si.text = r;
+        }
+        let p = pal(ctx);
+        let cols = 72;
+        let mut run = Vec::new();
+        let out = Dialog::new(egui::Id::unique("sysinfo"), "System info")
+            .icon(icons::GEAR, p.accent)
+            .body(cols, 24)
+            .actions(&["Copy", "Save…", "Close"])
+            .hints(&[("esc", "close")])
+            .show(ctx, |ui, r| {
+                let t = Term::new(ui.painter().clone());
+                let x = r.min.x;
+                let mut y = r.min.y;
+                let label = 10.0 * CW;
+                t.text(Pos2::new(x, y), "Renderer", Ink::new(p.fg_muted));
+                t.text(
+                    Pos2::new(x + label, y),
+                    &truncate(&self.render.summary, cols - 10),
+                    Ink::new(p.accent).bold(),
+                );
+                y += CH;
+                t.text(Pos2::new(x, y), "Setting", Ink::new(p.fg_muted));
+                let names = Renderer::ALL.map(Renderer::short);
+                let cur = Renderer::ALL
+                    .iter()
+                    .position(|&r| r == self.s.renderer)
+                    .unwrap_or(0);
+                let id = egui::Id::unique("sysinfo-renderer");
+                if let Some(j) = widgets::segmented(ui, Pos2::new(x + label, y), &names, cur, id) {
+                    run.push(Cmd::Renderer(Renderer::ALL[j]));
+                }
+                if self.s.renderer != self.render.start.choice {
+                    let seg = names.iter().map(|n| width(n)).max().unwrap_or(0) + 4;
+                    t.text(
+                        Pos2::new(x + label + (seg * names.len() + 2) as f32 * CW, y),
+                        "next start",
+                        Ink::new(p.warning),
+                    );
+                }
+                y += 2.0 * CH;
+                let body = Rect::from_min_max(Pos2::new(x, y), r.max);
+                match (&si.job, &si.text) {
+                    (Some(_), _) => {
+                        let s = format!("{} collecting…", widgets::spinner(ctx));
+                        t.text(Pos2::new(x, y), &s, Ink::new(p.fg_muted));
+                    }
+                    (None, Err(e)) => {
+                        t.text(Pos2::new(x, y), e, Ink::new(p.error));
+                    }
+                    (None, Ok(_)) => {
+                        let lines = &si.lines;
+                        let opts = ListOpts {
+                            bar: p.bg_raised,
+                            bar_unfocused: p.bg_raised,
+                            ..ListOpts::new(ui, egui::Id::unique("sysinfo-list"))
+                                .focused(true)
+                                .no_stagger()
+                        };
+                        list(ui, body, lines.len(), &mut si.list, opts, |t, row, st| {
+                            let line = &lines[st.index];
+                            let ink = if line.starts_with("## ") {
+                                Ink::new(p.accent).bold()
+                            } else {
+                                Ink::new(p.fg)
+                            };
+                            let room = (row.width() / CW) as usize;
+                            t.text(row.min, &truncate(line, room), ink);
+                        });
+                    }
+                }
+            });
+        let changed = !run.is_empty();
+        for c in run {
+            self.run(ctx, c);
+        }
+        if changed {
+            // The report says what the setting is: collect it again.
+            let list = si.list;
+            self.start_sysinfo(ctx);
+            if let Some(new) = &mut self.sysinfo {
+                new.list = list;
+            }
+            return;
+        }
+        let ready = si.text.as_ref().ok().cloned();
+        match (out.action, ready) {
+            (Some(0), Some(text)) => {
+                ctx.copy_text(text);
+                self.toasts.push(ctx, Level::Success, "System info copied");
+            }
+            (Some(1), Some(text)) => {
+                self.save_file(ctx, "dlli-system-info.txt", text.as_bytes());
+            }
+            (Some(0 | 1), None) => {
+                self.toasts
+                    .push(ctx, Level::Info, "System info is still being collected");
+            }
+            _ => {}
+        }
+        if !(out.close || out.action == Some(2)) {
+            self.sysinfo = Some(si);
         }
     }
 
@@ -1728,7 +1919,7 @@ impl App {
 }
 
 /// The Settings row for the helper builds: which are there, and what for.
-fn helpers_row() -> (String, &'static str) {
+pub(crate) fn helpers_row() -> (String, &'static str) {
     let needed: &[u16] = match crate::runner::own_machine() {
         0x8664 => &[0x014c],
         0x014c => &[0x8664],
@@ -1760,13 +1951,13 @@ fn helpers_row() -> (String, &'static str) {
 
 /// The Settings row for Windows API metadata: (value, about, a newer version
 /// Enter would download).
-fn winmd_row() -> (String, String, Option<String>) {
+pub(crate) fn winmd_row() -> (String, String, Option<String>) {
     use crate::sigs::winmd;
     update_row(winmd::version(), winmd::update(), winmd::download_state())
 }
 
 /// The same for Microsoft's docs for the Windows API.
-fn docs_row() -> (String, String, Option<String>) {
+pub(crate) fn docs_row() -> (String, String, Option<String>) {
     use crate::sigs::apidocs;
     update_row(
         apidocs::version(),
@@ -2203,6 +2394,9 @@ impl eframe::App for App {
         }
         if self.settings.is_some() {
             self.settings_dialog(&ctx);
+        }
+        if self.sysinfo.is_some() {
+            self.sysinfo_dialog(&ctx);
         }
         if self.about {
             self.about_dialog(&ctx);

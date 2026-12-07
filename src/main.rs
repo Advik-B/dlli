@@ -5,6 +5,7 @@ mod app;
 mod call;
 mod config;
 mod ctype;
+mod diag;
 mod dlglive;
 mod dlgrender;
 mod editor;
@@ -44,6 +45,38 @@ fn main() -> eframe::Result {
     // The Lua language server, for the editor or an outside one (see lsp).
     if flag.as_ref().is_some_and(|a| a == lsp::LUA_FLAG) {
         std::process::exit(lsp::lua_main());
+    }
+    // Library log records and panics, for Help › System info. (The child
+    // processes above report their own panics to the app.)
+    diag::install();
+    // `dlli --system-info <file>`: the System info report with no window,
+    // for when dlli's window is too broken to reach the Help menu.
+    if flag.as_ref().is_some_and(|a| a == "--system-info") {
+        // The monitors' real sizes and scales, as the app (winit) sees them.
+        #[cfg(windows)]
+        // SAFETY: a process-wide flag, set before any window exists.
+        unsafe {
+            windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
+                windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+            );
+        }
+        let (config, settings, problem) = config::Config::load();
+        let snap = diag::report::Snapshot {
+            setting: settings.renderer,
+            settings: config::settings_text(&settings),
+            settings_path: config.path.clone(),
+            settings_problem: problem,
+            helpers: app::helpers_row().0,
+            winmd: app::winmd_row().0,
+            docs: app::docs_row().0,
+            ..Default::default()
+        };
+        // A release build has no console to print to: it's always a file.
+        let out = std::env::args_os()
+            .nth(2)
+            .unwrap_or_else(|| "dlli-system-info.txt".into());
+        let ok = std::fs::write(out, diag::report::collect(&snap)).is_ok();
+        std::process::exit(if ok { 0 } else { 1 });
     }
     // `dlli --default-settings <file>`: what a fresh copy starts with, for
     // the download (build-helpers.ps1 -Dist).

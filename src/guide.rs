@@ -24,9 +24,13 @@ use crate::win;
 
 /// The pages, in order: their files' names (as links give them), and
 /// their text. Every page in `docs/user` is here (a test sees to it).
-pub const PAGES: [(&str, &str); 2] = [
+pub const PAGES: [(&str, &str); 3] = [
     ("call.md", include_str!("../docs/user/call.md")),
     ("scripts.md", include_str!("../docs/user/scripts.md")),
+    (
+        "troubleshooting.md",
+        include_str!("../docs/user/troubleshooting.md"),
+    ),
 ];
 
 const TITLE: &str = "Guide · dlli";

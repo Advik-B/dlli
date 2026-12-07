@@ -154,6 +154,19 @@ impl Default for Settings {
     }
 }
 
+/// The settings as TOML for System info: no header, and the recent files
+/// only counted, since their paths are the user's business.
+pub fn settings_text(s: &Settings) -> Option<String> {
+    let mut s = s.clone();
+    let n = std::mem::take(&mut s.recent).len();
+    let text = toml::to_string_pretty(&s).ok()?;
+    Some(text.replacen(
+        "recent = []",
+        &format!("recent = []  # {n} files, not listed"),
+        1,
+    ))
+}
+
 pub fn default_layout() -> Layout<PanelId> {
     use PanelId::*;
     Layout {

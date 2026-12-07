@@ -182,6 +182,33 @@ fn main() {
 
     winmd::bundle(out);
     win32docs::bundle(out);
+    git_commit();
+}
+
+/// The commit dlli is built from, as `DLLI_GIT`, for System info.
+/// "unknown" without git. It reruns when HEAD moves, not on every edit.
+fn git_commit() {
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .args(args)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+    };
+    if let Some(dir) = git(&["rev-parse", "--git-dir"]) {
+        let dir = Path::new(&dir);
+        // A path that doesn't exist would rerun this every build.
+        let mut watch = vec![dir.join("HEAD"), dir.join("packed-refs")];
+        if let Some(r) = git(&["symbolic-ref", "-q", "HEAD"]) {
+            watch.push(dir.join(r));
+        }
+        for p in watch.into_iter().filter(|p| p.exists()) {
+            println!("cargo:rerun-if-changed={}", p.display());
+        }
+    }
+    let hash = git(&["rev-parse", "--short=10", "HEAD"]).unwrap_or_else(|| "unknown".into());
+    println!("cargo:rustc-env=DLLI_GIT={hash}");
 }
 
 /// Windows' API metadata, built into dlli so the Call panel knows the

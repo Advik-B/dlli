@@ -181,29 +181,54 @@ pub struct Active {
     pub start: Start,
     /// One line for the log, e.g. "DirectX 12 · Intel(R) HD Graphics 620".
     pub summary: String,
+    /// Everything known about it, for System info.
+    pub details: Vec<(&'static str, String)>,
 }
 
 impl Active {
     pub fn read(cc: &eframe::CreationContext<'_>, start: Start) -> Self {
         let mut summary = start.attempt.name().to_owned();
+        let mut details = Vec::new();
         if let Some(rs) = &cc.wgpu_render_state {
             let info = rs.adapter.get_info();
             summary = format!("{summary} · {}", info.name);
             if !info.driver_info.is_empty() {
                 summary = format!("{summary} · driver {}", info.driver_info);
             }
+            details = vec![
+                ("Adapter", info.name.clone()),
+                ("Backend", info.backend.to_str().to_owned()),
+                ("Type", format!("{:?}", info.device_type)),
+                (
+                    "Vendor:device",
+                    format!("{:04X}:{:04X}", info.vendor, info.device),
+                ),
+                ("Driver", info.driver.clone()),
+                ("Driver info", info.driver_info.clone()),
+                ("Surface format", format!("{:?}", rs.target_format)),
+            ];
         } else if let Some(gl) = &cc.gl {
             use eframe::glow::{self, HasContext as _};
             // SAFETY: plain string queries on eframe's current context.
-            let (renderer, version) = unsafe {
+            let (vendor, renderer, version) = unsafe {
                 (
+                    gl.get_parameter_string(glow::VENDOR),
                     gl.get_parameter_string(glow::RENDERER),
                     gl.get_parameter_string(glow::VERSION),
                 )
             };
             summary = format!("{summary} · {renderer} · {version}");
+            details = vec![
+                ("GL vendor", vendor),
+                ("GL renderer", renderer),
+                ("GL version", version),
+            ];
         }
-        Self { start, summary }
+        Self {
+            start,
+            summary,
+            details,
+        }
     }
 }
 
