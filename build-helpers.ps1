@@ -5,7 +5,7 @@
 # -Debug builds the debug profile instead (what `cargo run` uses).
 # -Dist then makes the download: dist\dlli\ with both builds, the settings a
 # fresh copy starts with, empty decls\, scripts\ and calls\, the SDL2
-# example, and dist\dlli.7z of it all.
+# example, the licenses, and dist\dlli.7z of it all.
 param([switch]$Debug, [switch]$Dist)
 $ErrorActionPreference = 'Stop'
 if ($Debug -and $Dist) { throw '-Dist is a release build: leave out -Debug' }
@@ -48,6 +48,9 @@ if ($Dist) {
         New-Item -ItemType Directory "$out\$d" | Out-Null
     }
     Copy-Item -Recurse 'examples\sdl2' "$out\examples\sdl2"
+    Copy-Item 'LICENSE-MIT', 'LICENSE-APACHE' $out
+    # the fonts built into the exe
+    Copy-Item -Recurse 'TUI\licenses' "$out\licenses"
     # A windowed program: & wouldn't wait for it.
     $p = Start-Process "$PWD\$out\dlli.exe" -ArgumentList '--default-settings', "`"$PWD\$out\dlli.toml`"" -Wait -PassThru
     if ($p.ExitCode) { throw "dlli.exe --default-settings failed ($($p.ExitCode))" }
