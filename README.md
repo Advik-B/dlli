@@ -30,7 +30,7 @@ against the whole library.
 1. Get `dlli-<version>-windows.zip` from the
    [latest release](https://github.com/Advik-B/dlli/releases/latest).
 2. Unzip it anywhere, such as a folder on a USB stick.
-3. Run `dlli.exe`. Drop a DLL or EXE on the window, or press ctrl+o.
+3. Run `dlli.exe`. Drop a DLL or EXE on the window, or press <kbd>Ctrl</kbd>+<kbd>O</kbd>.
 
 dlli is portable. It writes only to the folder it's in: its settings
 (`dlli.toml`), the declarations it generates (`decls\`), your scripts
@@ -60,14 +60,14 @@ look around.
 
 ![Exports of shell32.dll filtered to SHGet, with the selected export's address and first bytes](docs/images/exports.webp)
 
-Type `/` in any list to filter it. Select a row and the Details panel on
+Type <kbd>/</kbd> in any list to filter it. Select a row and the Details panel on
 the right shows its RVA, file offset, section and first bytes.
 
 ![The Dependencies tree beside the imports of msvcp_win.dll, with C++ names demangled](docs/images/deps.webp)
 
 Dependencies shows every DLL the file loads, and what those load in turn,
 with where each one was found on this machine. API sets (`api-ms-win-*`)
-are marked as such. C++ names are shown as they were declared. ctrl+d switches
+are marked as such. C++ names are shown as they were declared. <kbd>Ctrl</kbd>+<kbd>D</kbd> switches
 that off.
 
 ### Resources
@@ -76,7 +76,7 @@ that off.
 
 Dialogs are drawn by Windows itself, from the file's own template, without
 running any of its code. You can also see a dialog as a wireframe, list its
-controls, or press `o` to open it live in a separate process.
+controls, or press <kbd>O</kbd> to open it live in a separate process.
 
 <details>
 <summary>The same dialog as a wireframe</summary>
@@ -95,24 +95,24 @@ ID. String tables, accelerators, version info and the rest are listed too.
 ![The hex view at a UTF-16 string, with the Strings panel below it](docs/images/hex-strings.webp)
 
 Strings lists every ASCII and UTF-16 string with its offset and section.
-Press enter on one to see it in the hex view. ctrl+g goes to any offset.
+Press <kbd>Enter</kbd> on one to see it in the hex view. <kbd>Ctrl</kbd>+<kbd>G</kbd> goes to any offset.
 Details shows the selected bytes as 8-, 16-, 32- and 64-bit numbers.
 
 ### Search everything
 
 ![Search everything, finding KnownFolder in strings, exports and imports](docs/images/search.webp)
 
-ctrl+shift+f searches strings, exports, imports and the rest in one go.
+<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> searches strings, exports, imports and the rest in one go.
 
 Every panel can be dragged to another side of the window, or floated out
-into a window of its own (alt+shift+f). dlli remembers where you put them.
+into a window of its own (<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd>). dlli remembers where you put them.
 
 ## Call a function
 
 ![The Call window: GetSystemMetrics with its argument set to SM_CXSCREEN, and the result 1463](docs/images/call.webp)
 
-Press alt+8 for the Call window, or `r` on an export. Pick a function, fill
-in its arguments and press F5. Enums and flags offer their values. Structs
+Press <kbd>Alt</kbd>+<kbd>8</kbd> for the Call window, or <kbd>R</kbd> on an export. Pick a function, fill
+in its arguments and press <kbd>F5</kbd>. Enums and flags offer their values. Structs
 unfold into their fields. The result, `GetLastError` and the arguments
 show under the Run button, and each run is kept in the history.
 
@@ -155,7 +155,7 @@ local user32 = dlli.load_from("user32.dll")
 print(user32.GetSystemMetrics(user32.SM_CXSCREEN))
 ```
 
-Press ctrl+enter to run the script. Each run starts a new process, so
+Press <kbd>Ctrl</kbd>+<kbd>Enter</kbd> to run the script. Each run starts a new process, so
 nothing a script does stays behind. The editor completes and documents the
 library's functions, constants and types as you type. The release includes
 `examples\sdl2`, the SDL example in the screenshot above. See
@@ -191,23 +191,23 @@ bar and reduced motion.
 ## Keys
 
 Every key is also in a menu, and the line along the bottom of the window
-shows the ones that work where you are (`?` hides it).
+shows the ones that work where you are (<kbd>?</kbd> hides it).
 
 | Key | Does |
 |---|---|
-| ctrl+o | open a file |
-| ctrl+shift+f | search everything |
-| ctrl+g | go to an offset |
-| ctrl+k | every command, by name |
-| alt+8 | the Call window |
-| F6, ctrl+tab | next panel, next tab |
-| alt+shift+f | float the panel |
-| ctrl+, | settings |
-| F1 | the user guide |
+| <kbd>Ctrl</kbd>+<kbd>O</kbd> | open a file |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> | search everything |
+| <kbd>Ctrl</kbd>+<kbd>G</kbd> | go to an offset |
+| <kbd>Ctrl</kbd>+<kbd>K</kbd> | every command, by name |
+| <kbd>Alt</kbd>+<kbd>8</kbd> | the Call window |
+| <kbd>F6</kbd>, <kbd>Ctrl</kbd>+<kbd>Tab</kbd> | next panel, next tab |
+| <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> | float the panel |
+| <kbd>Ctrl</kbd>+<kbd>,</kbd> | settings |
+| <kbd>F1</kbd> | the user guide |
 
 ![The built-in user guide](docs/images/guide.webp)
 
-The guide (F1) is built in: [the Call window](docs/user/call.md),
+The guide (<kbd>F1</kbd>) is built in: [the Call window](docs/user/call.md),
 [scripts](docs/user/scripts.md) and
 [what to do when something looks wrong](docs/user/troubleshooting.md).
 
