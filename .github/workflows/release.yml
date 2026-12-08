@@ -1,0 +1,58 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to release, such as v0.1.0 (it must exist)'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          # dist ships examples\sdl2\SDL2.dll, which is in LFS
+          lfs: true
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: i686-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+
+      - name: Check the tag against Cargo.toml
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"$').Matches[0].Groups[1].Value
+          if ("v$version" -ne $env:TAG) { throw "tag $env:TAG doesn't match version $version in Cargo.toml" }
+
+      - name: Build
+        shell: pwsh
+        run: ./build-helpers.ps1 -Dist
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $name = "dlli-$env:TAG-windows"
+          Compress-Archive -Path dist\dlli -DestinationPath "dist\$name.zip"
+          Move-Item dist\dlli.7z "dist\$name.7z"
+
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $name = "dlli-$env:TAG-windows"
+          gh release create $env:TAG "dist\$name.zip" "dist\$name.7z" --title "dlli $env:TAG" --generate-notes --verify-tag

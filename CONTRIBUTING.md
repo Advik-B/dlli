@@ -85,6 +85,21 @@ beside it: its functions' shapes, made from its own headers.
 checks on, so arithmetic that wraps fails there too. A damaged file must
 never panic: it opens with warnings, or it fails to open and says why.
 
+## Releasing
+
+`.github/workflows/release.yml` makes a GitHub release from a tag. It
+builds both bitnesses with `build-helpers.ps1 -Dist` and attaches
+`dlli-<tag>-windows.zip` and `.7z`.
+
+1. Set `version` in `Cargo.toml` and commit it.
+2. Tag the commit `v<version>`, such as `v0.2.0`. The workflow fails if
+   the tag and the version differ.
+3. Push the commit, then the tag.
+
+To run it again for a tag that already exists, delete that tag's
+release, then start the workflow by hand from the Actions tab with the
+tag's name.
+
 ## Conventions
 
 - **Commit messages:** one short line, `Area: what changed`. Write it for a
